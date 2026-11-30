@@ -10,6 +10,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/iot v1.73.0
 	github.com/aws/aws-sdk-go-v2/service/iotdataplane v1.32.24
 	github.com/aws/aws-sdk-go-v2/service/lambdamicrovms v1.11.4
+	github.com/aws/aws-sdk-go-v2/service/scheduler v1.18.9
 )
 
 require (

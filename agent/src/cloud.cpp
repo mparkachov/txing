@@ -127,6 +127,12 @@ std::int64_t saved_launch_lifetime_end(const std::string& text, const std::strin
     return deadline + request.GetMaximumDurationInSeconds();
 }
 
+std::int64_t saved_launch_deadline(const std::string& text, const std::string& run_id) {
+    const auto request = parse_request(text, run_id);
+    const Json hook(request.GetRunHookPayload());
+    return std::stoll(field(hook.View(), "deadline"));
+}
+
 CloudMicrovms::CloudMicrovms(std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials,
                              Aws::Client::ClientConfiguration config)
     : client_(credentials, config) {}

@@ -21,13 +21,15 @@ std::int64_t now_seconds() {
 std::string read_status(CloudMicrovms&, const CloudRun&);
 class AwsBackend final : public ReconcileBackend {
 public:
-    AwsBackend(AwsDevice& device, CloudMicrovms& cloud, const ControllerConfig& config, std::string thing)
-        : device_(device), cloud_(cloud), config_(config), thing_(std::move(thing)) {}
+    AwsBackend(AwsDevice& device, CloudMicrovms& cloud, ControllerTimers& timers,
+               const ControllerConfig& config, std::string thing, bool enabled)
+        : device_(device), cloud_(cloud), timers_(timers), config_(config), thing_(std::move(thing)), enabled_(enabled) {}
     ControllerSnapshot read() override { return parse_controller_shadow(device_.agent_shadow(thing_)); }
     bool save(const ControllerSnapshot& snapshot, std::int64_t now, std::int64_t verified) override {
         return device_.update_agent_shadow(thing_, controller_shadow_patch(snapshot, now, verified));
     }
     std::optional<bool> supported() override {
+        if (!enabled_) return false;
         try { type_ = device_.agent_device_type(thing_); return !type_.empty(); }
         catch (...) { return {}; }
     }
@@ -56,14 +58,31 @@ public:
         return make_cloud_request(config_.cloud, thing_, run_id, activation.id, activation.deadline, now,
                                   type_ == "virtual-quad");
     }
+    void arm_launch(const RunReservation& run, std::int64_t deadline, std::int64_t now) override {
+        const auto work = followup_for(thing_, run);
+        timers_.deadline(work, deadline, now);
+        timers_.followup(work, now);
+    }
+    void arm_fenced_cleanup(const RunReservation& run, std::int64_t now) override {
+        timers_.followup(followup_for(thing_, run, true), now);
+    }
+    void run_finished(const RunReservation& run) override {
+        try {
+            timers_.cancel_deadline(followup_for(thing_, run), saved_launch_deadline(run.request, run.run_id));
+        } catch (const std::exception& error) {
+            std::cerr << "agent deadline cleanup: " << error.what() << '\n';
+        }
+    }
     CloudRun launch(const RunReservation& run) override { return cloud_.launch(run.request, run.run_id); }
     CloudRun get(const std::string& id) override { return cloud_.get(id); }
     void terminate(const std::string& id) override { cloud_.terminate(id); }
 private:
     AwsDevice& device_;
     CloudMicrovms& cloud_;
+    ControllerTimers& timers_;
     const ControllerConfig& config_;
     const std::string thing_;
+    bool enabled_;
     std::string type_;
 };
 std::size_t status_body(char* data, std::size_t size, std::size_t count, void* opaque) {
@@ -133,58 +152,58 @@ void note_sample_error(AwsDevice& device, const std::string& thing) {
         device.update_agent_shadow(thing, controller_shadow_patch(snapshot, now_seconds(), snapshot.verified_at));
     } catch (...) { /* Do not replace a healthy run for a diagnostic failure. */ }
 }
-void terminate_confirmed_orphan(AwsDevice& device, CloudMicrovms& cloud, const std::string& id) {
-    // An inventory listing can omit a live assignment while registry contents
-    // are changing. Do not kill an unreachable candidate on that evidence
-    // alone: a later pass or the platform duration cap handles it.
-    const auto host = cloud.get(id);
-    if (host.id != id || host.state != "RUNNING") return;
-    Aws::Utils::Json::JsonValue document(Aws::String(read_status(cloud, host).c_str()));
-    const auto status = document.View();
-    if (!document.WasParseSuccessful() || !status.IsObject() ||
-        !status.ValueExists("thingId") || !status.GetObject("thingId").IsString() ||
-        !status.ValueExists("runId") || !status.GetObject("runId").IsString() ||
-        !status.ValueExists("microvmId") || !status.GetObject("microvmId").IsString() ||
-        status.GetString("microvmId") != id.c_str()) return;
-    const std::string thing = status.GetString("thingId").c_str(), run_id = status.GetString("runId").c_str();
-    if (thing.empty() || thing.size() > 128 || run_id.empty() || run_id.size() > 128 ||
-        thing.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-:") != std::string::npos) return;
-    std::optional<bool> supported;
-    std::optional<ControllerSnapshot> snapshot;
-    bool missing = false;
-    std::string type;
-    try {
-        type = device.agent_device_type(thing);
-        supported = !type.empty();
-        try { snapshot = parse_controller_shadow(device.agent_shadow(thing)); }
-        catch (const ShadowNotFound&) { missing = true; }
-    } catch (const ThingNotFound&) { supported = false; missing = true; }
-    const auto now = now_seconds();
-    if (supported && *supported && snapshot && snapshot->state.run && snapshot->state.run->run_id == run_id &&
-        (snapshot->state.run->microvm_id.empty() || snapshot->state.run->microvm_id == id)) {
-        try { observe_orphan_inactive(*snapshot, device.projection(thing, type), now); }
-        catch (const std::exception&) {
-            // An unreadable projection is not inactivity. Other independent
-            // stop evidence, such as the saved deadline, remains valid.
+std::optional<ControllerSnapshot> read_assignment(AwsDevice& device, const std::string& thing) {
+    try { return parse_controller_shadow(device.agent_shadow(thing)); }
+    catch (const ShadowNotFound&) { return {}; }
+}
+bool same_run(const std::optional<ControllerSnapshot>& snapshot, const RunFollowup& work) {
+    return snapshot && snapshot->state.run && snapshot->state.run->run_id == work.run &&
+           snapshot->state.run->activation_id == work.activation;
+}
+bool resolve_fenced_compute(AwsDevice& device, CloudMicrovms& cloud, const RunFollowup& target) {
+    const auto inventory = cloud.list(target.image);
+    bool uncertain = std::any_of(inventory.begin(), inventory.end(), [](const auto& vm) {
+        return vm.id.empty() || vm.state == "TERMINATING" || vm.state == "UNKNOWN";
+    });
+    for (const auto& id : orphan_candidates(inventory, {})) {
+        try {
+            const auto vm = cloud.describe(id);
+            if (vm.run.id != id || vm.image != target.image) throw std::runtime_error("fenced VM identity mismatch");
+            if (vm.run.state == "TERMINATED") continue;
+            if (vm.run.state != "RUNNING") { uncertain = true; continue; }
+            Aws::Utils::Json::JsonValue document(Aws::String(read_status(cloud, vm.run).c_str()));
+            const auto status = document.View();
+            if (!document.WasParseSuccessful() || !status.IsObject() ||
+                !status.ValueExists("thingId") || !status.GetObject("thingId").IsString() ||
+                !status.ValueExists("runId") || !status.GetObject("runId").IsString() ||
+                !status.ValueExists("microvmId") || !status.GetObject("microvmId").IsString() ||
+                status.GetString("microvmId") != id.c_str()) { uncertain = true; continue; }
+            if (status.GetString("thingId") != target.thing.c_str() || status.GetString("runId") != target.run.c_str())
+                continue;
+
+            uncertain = true;
+            auto assignment = read_assignment(device, target.thing);
+            if (same_run(assignment, target)) {
+                if (assignment->state.run->phase != RunPhase::stopping ||
+                    !bind_stopping_orphan(*assignment, target.run, id)) continue;
+                if (!device.update_agent_shadow(target.thing, controller_shadow_patch(*assignment, now_seconds(), assignment->verified_at))) continue;
+            } else if (assignment && assignment->state.run && assignment->state.run->microvm_id == id) {
+                continue;
+            }
+            cloud.terminate(id);
+        } catch (const std::exception&) {
+            uncertain = true; // An unreachable candidate is not proof of ownership or terminal state.
         }
     }
-    const bool stopped = status.ValueExists("phase") && status.GetObject("phase").IsString() && status.GetString("phase") == "stopped";
-    const auto action = orphan_action(supported, snapshot ? &*snapshot : nullptr, missing, run_id, id, stopped, now);
-    if (action == OrphanAction::fence_then_terminate) {
-        // An ambiguous launch can have no persisted MicroVM ID. Bind the
-        // authenticated runtime identity before termination so normal repair
-        // can observe the terminal state and clear the reservation.
-        if (!bind_stopping_orphan(*snapshot, run_id, id)) return;
-        if (!device.update_agent_shadow(thing, controller_shadow_patch(*snapshot, now_seconds(), snapshot->verified_at))) return;
-    }
-    if (action == OrphanAction::terminate || action == OrphanAction::fence_then_terminate) cloud.terminate(id);
+    return now_seconds() >= target.hosting_cutoff && !uncertain;
 }
-void reconcile_thing(AwsDevice& device, CloudMicrovms& cloud, const ControllerConfig& config,
-                     const std::string& thing, unsigned attempts) {
-    AwsBackend backend(device, cloud, config, thing);
+void reconcile_thing(AwsDevice& device, CloudMicrovms& cloud, ControllerTimers& timers, const ControllerConfig& config,
+                     const std::string& thing, unsigned attempts, const ProjectionObservation* trigger, bool enabled = true) {
+    AwsBackend backend(device, cloud, timers, config, thing, enabled);
     try {
         for (unsigned attempt = 0; attempt < attempts; ++attempt) {
-            const auto result = reconcile(backend, now_seconds(), config.release, now_seconds, config.activation_budget_seconds);
+            const auto result = reconcile(backend, now_seconds(), enabled ? config.release : "disabled", now_seconds,
+                                          enabled ? config.activation_budget_seconds : 3000, trigger, trigger != nullptr);
             if (result == ReconcileResult::settled) return;
             if (attempt + 1 < attempts) std::this_thread::sleep_for(std::chrono::seconds(1));
         }
@@ -207,6 +226,77 @@ void reconcile_thing(AwsDevice& device, CloudMicrovms& cloud, const ControllerCo
             backend.save(snapshot, now_seconds(), snapshot.verified_at);
         } catch (...) { /* Preserve the original failure for Lambda retry. */ }
         throw;
+    }
+}
+RunFollowup parse_followup(Aws::Utils::Json::JsonView event, bool fenced, const std::string& image) {
+    const auto identity = [&](const char* field) {
+        if (!event.ValueExists(field) || !event.GetObject(field).IsString())
+            throw std::invalid_argument("invalid agent follow-up identity");
+        const std::string value = event.GetString(field).c_str();
+        if (value.empty() || value.size() > 128 ||
+            value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-") != std::string::npos)
+            throw std::invalid_argument("invalid agent follow-up identity");
+        return value;
+    };
+    if (image.empty() || !event.ValueExists("image") || !event.GetObject("image").IsString() ||
+        event.GetString("image") != image.c_str() || !event.ValueExists("hostingCutoff") ||
+        !event.GetObject("hostingCutoff").IsIntegerType())
+        throw std::invalid_argument("invalid agent follow-up image or cutoff");
+    const auto cutoff = event.GetInt64("hostingCutoff");
+    if (cutoff <= 0 || cutoff > now_seconds() + 6000)
+        throw std::invalid_argument("invalid agent follow-up cutoff");
+    return {identity("thingName"), identity("activationId"), identity("runId"), image, cutoff, fenced};
+}
+void handle_followup(Aws::Utils::Json::JsonView event, bool fenced, AwsDevice& device, CloudMicrovms& cloud,
+                     ControllerTimers& timers, const ControllerConfig& config, bool enabled) {
+    const auto work = parse_followup(event, fenced, config.cloud.image);
+    const auto original = read_assignment(device, work.thing);
+    if (!fenced && !same_run(original, work)) return;
+    if (same_run(original, work)) {
+        const auto saved = followup_for(work.thing, *original->state.run, fenced);
+        if (saved.image != work.image || saved.hosting_cutoff != work.hosting_cutoff)
+            throw std::invalid_argument("agent follow-up does not match the recorded launch");
+    }
+
+    const auto now = now_seconds();
+    // Arm a successor before remote work. The saved platform lifetime and a
+    // bounded cleanup window fence repeat attempts if the provider is unavailable.
+    const auto next = now < work.hosting_cutoff + 300 ? timers.followup(work, now) : std::string{};
+    if (fenced) {
+        if (resolve_fenced_compute(device, cloud, work)) {
+            if (!next.empty()) timers.cancel(next);
+        } else if (next.empty()) {
+            throw std::runtime_error("superseded agent compute still unresolved after hosting cutoff");
+        }
+        return;
+    }
+
+    const unsigned attempts = original->state.run->phase == RunPhase::running ? 1 : 12;
+    reconcile_thing(device, cloud, timers, config, work.thing, attempts, nullptr, enabled);
+    auto current = read_assignment(device, work.thing);
+    if (same_run(current, work) && current->state.run->phase == RunPhase::stopping &&
+        current->state.run->microvm_id.empty() && resolve_fenced_compute(device, cloud, work)) {
+        current = read_assignment(device, work.thing);
+        if (same_run(current, work) && current->state.run->phase == RunPhase::stopping && current->state.run->microvm_id.empty()) {
+            current->state.run.reset();
+            current->stop_requested_at = 0;
+            if (device.update_agent_shadow(work.thing, controller_shadow_patch(*current, now_seconds(), current->verified_at))) {
+                current.reset();
+                timers.cancel_deadline(work, saved_launch_deadline(original->state.run->request, work.run));
+            }
+        }
+    }
+    if (!same_run(current, work)) {
+        if (!next.empty()) timers.cancel(next);
+        return;
+    }
+    if (next.empty()) throw std::runtime_error("agent compute still unresolved after hosting cutoff");
+    if (enabled) {
+        try { sample_thing(device, cloud, work.thing); }
+        catch (const std::exception& error) {
+            std::cerr << "controller status: " << error.what() << '\n';
+            note_sample_error(device, work.thing);
+        }
     }
 }
 class AwsDrain final : public DrainBackend {
@@ -286,23 +376,6 @@ void controller_dispatch_automation(const std::string& setting, bool configured,
         throw std::invalid_argument(setting == "enabled" ? "controller configuration is incomplete" : "invalid automation setting");
 }
 
-bool controller_sweep_each(const std::vector<std::string>& things, const char* stage,
-                           const std::function<void(const std::string&)>& visit) {
-    bool complete = true;
-    for (const auto& thing : things) {
-        try { visit(thing); }
-        catch (const ShadowNotFound&) {
-            // The missing agent shadow is not an activation. Candidates
-            // must still be independently verified before orphan termination.
-            std::cerr << "controller " << stage << ": agent shadow missing\n";
-        } catch (const std::exception& error) {
-            complete = false;
-            std::cerr << "controller " << stage << ": " << error.what() << '\n';
-        }
-    }
-    return complete;
-}
-
 void controller_event_repair(const std::function<void()>& reconcile,
                              const std::function<void(bool stop_only)>& sample) {
     std::exception_ptr failure;
@@ -318,7 +391,16 @@ void handle_disabled_event(const std::string& event, const ControllerConfig& con
     Aws::Utils::Json::JsonValue body(Aws::String(event.c_str()));
     if (!body.WasParseSuccessful() || !body.View().IsObject()) throw std::invalid_argument("invalid controller event");
     const auto view = body.View();
-    if (!view.ValueExists("source") || !view.GetObject("source").IsString() || view.GetString("source") != "aws.events") return;
+    if (!view.ValueExists("source") || !view.GetObject("source").IsString()) return;
+    const auto source = view.GetString("source");
+    if (source == followup_source || source == fenced_source) {
+        AwsDevice device(credentials, client_config);
+        CloudMicrovms cloud(credentials, client_config);
+        ControllerTimers timers(config.schedules, credentials, client_config);
+        handle_followup(view, source == fenced_source, device, cloud, timers, config, false);
+        return;
+    }
+    if (source != drain_source) return;
     if (config.cloud.image.size() >= 9 &&
         config.cloud.image.compare(config.cloud.image.size() - 9, 9, ":disabled") == 0) return;
     if (config.cloud.region != "eu-central-1") throw std::invalid_argument("invalid drain region");
@@ -350,17 +432,30 @@ void handle_controller_event(const std::string& event, const ControllerConfig& c
     const auto view = body.View();
     AwsDevice device(credentials, client_config);
     CloudMicrovms cloud(credentials, client_config);
+    ControllerTimers timers(config.schedules, credentials, client_config);
+    if (view.ValueExists("source") && view.GetObject("source").IsString()) {
+        const auto source = view.GetString("source");
+        if (source == followup_source || source == fenced_source) {
+            handle_followup(view, source == fenced_source, device, cloud, timers, config, true);
+            return;
+        }
+    }
     if (view.ValueExists("thingName") && view.GetObject("thingName").IsString()) {
         const std::string thing = view.GetString("thingName").c_str();
         if (thing.empty() || thing.size() > 128 || thing.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-:") != std::string::npos)
             throw std::invalid_argument("invalid Thing identity in controller event");
+        std::optional<ProjectionObservation> trigger;
+        if (view.ValueExists("projection")) {
+            trigger = parse_projection_observation(view.GetObject("projection").WriteCompact().c_str(), thing);
+            if (trigger->ready_at_ms <= 0) throw std::invalid_argument("missing committed lifecycle event time");
+        }
         bool skip = false;
         controller_event_repair([&] {
             if (device.agent_device_type(thing).empty()) {
                 try { device.agent_shadow(thing); }
                 catch (const ShadowNotFound&) { skip = true; return; }
             }
-            reconcile_thing(device, cloud, config, thing, 12);
+            reconcile_thing(device, cloud, timers, config, thing, 12, trigger ? &*trigger : nullptr);
         }, [&](bool stop_only) {
             if (skip) return;
             try { sample_thing(device, cloud, thing, stop_only); }
@@ -371,75 +466,6 @@ void handle_controller_event(const std::string& event, const ControllerConfig& c
         });
         return;
     }
-    if (!view.ValueExists("source") || !view.GetObject("source").IsString() || view.GetString("source") != "aws.events")
-        throw std::invalid_argument("unknown controller event source");
-
-    // This image is dedicated to the controller. The assignment inventory is
-    // an optimization, not proof that an unlisted VM is orphaned. Every
-    // candidate is independently verified against current state before being
-    // terminated. CloudFormation keeps controller concurrency at one so a
-    // concurrent invocation cannot launch after the inventory snapshot.
-    const auto things = device.registered_things();
-    bool complete = controller_sweep_each(things, "repair", [&](const auto& thing) {
-        reconcile_thing(device, cloud, config, thing, 1);
-    });
-    // A VM restored by the repair pass must be assigned promptly, not left
-    // waiting for the next minute while its verification deadline expires.
-    // Poll all pending devices in rounds so multiple starts share the wait.
-    for (unsigned round = 0; round < 12; ++round) {
-        bool pending = false;
-        complete = controller_sweep_each(things, "startup", [&](const auto& thing) {
-            const auto snapshot = parse_controller_shadow(device.agent_shadow(thing));
-            if (snapshot.state.run && snapshot.state.run->phase == RunPhase::reserved) {
-                pending = true; reconcile_thing(device, cloud, config, thing, 1);
-            }
-        }) && complete;
-        if (!pending) break;
-        if (round + 1 < 12) std::this_thread::sleep_for(std::chrono::seconds(1));
-    }
-    for (const auto& thing : things) {
-        try { sample_thing(device, cloud, thing); }
-        catch (const ShadowNotFound&) { /* Missing agent shadow has no sample. */ }
-        catch (const std::exception& error) { std::cerr << "controller status: " << error.what() << '\n'; note_sample_error(device, thing); }
-    }
-    std::set<std::string> assigned;
-    complete = controller_sweep_each(things, "inventory", [&](const auto& thing) {
-        const auto snapshot = parse_controller_shadow(device.agent_shadow(thing));
-        if (snapshot.state.run) {
-            if (snapshot.state.run->microvm_id.empty()) {
-                if (snapshot.state.run->phase != RunPhase::stopping) complete = false;
-            } else assigned.insert(snapshot.state.run->microvm_id);
-        }
-    }) && complete;
-    if (!complete) std::cerr << "controller inventory incomplete; verifying orphan candidates independently\n";
-    // An incomplete pass may have failed to fence even a known assignment.
-    // Recheck all hosts individually in that case, including assigned ones.
-    const std::set<std::string> no_exclusions;
-    const auto& exclusions = complete ? assigned : no_exclusions;
-    const auto inventory = cloud.list(config.cloud.image);
-    for (const auto& id : orphan_candidates(inventory, exclusions)) {
-        try { terminate_confirmed_orphan(device, cloud, id); }
-        catch (const std::exception& error) { std::cerr << "controller orphan verification: " << error.what() << '\n'; }
-    }
-    // An unidentified observer stays fenced until its pinned hosting lifetime
-    // has elapsed and a complete inventory contains no unassigned live VM.
-    // This also clears requests that never reached the service.
-    if (complete && std::all_of(inventory.begin(), inventory.end(), [&](const auto& host) {
-        return !host.id.empty() && (host.state == "TERMINATED" || assigned.count(host.id));
-    })) {
-        controller_sweep_each(things, "unidentified observer", [&](const auto& thing) {
-            auto snapshot = parse_controller_shadow(device.agent_shadow(thing));
-            const auto& run = snapshot.state.run;
-            if (!run || run->phase != RunPhase::stopping || !run->microvm_id.empty() ||
-                device.registered_type(thing) != "virtual-quad" ||
-                saved_launch_image(run->request, run->run_id, thing, run->activation_id) != config.cloud.image)
-                return;
-            const auto now = now_seconds();
-            if (now <= saved_launch_lifetime_end(run->request, run->run_id)) return;
-            snapshot.state.run.reset();
-            snapshot.stop_requested_at = 0;
-            device.update_agent_shadow(thing, controller_shadow_patch(snapshot, now, snapshot.verified_at));
-        });
-    }
+    throw std::invalid_argument("unknown controller event source");
 }
 }

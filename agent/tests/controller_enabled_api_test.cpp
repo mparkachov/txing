@@ -36,12 +36,19 @@ Json merge(View current, View patch) {
 }
 
 struct Fixture {
+    static std::int64_t wall_ms() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+    }
     Json shadow{R"({"version":1,"state":{"reported":{"lifecycle":{"state":"stopped"}}}})"};
-    std::int64_t projection_version = 1, source_time = 1000;
+    std::int64_t projection_version = 1, source_time = wall_ms() - 3600000;
+    std::int64_t ingest_time = source_time;
     bool active = false, agent_declared = true, agent_available = true, ambiguous = true, binding_conflict = true;
-    unsigned launch_calls = 0, conflicts = 0, terminations = 0, conditional_writes = 0;
+    bool reject_controller_schedule = true;
+    unsigned launch_calls = 0, conflicts = 0, terminations = 0, conditional_writes = 0, schedule_calls = 0;
     std::map<std::string, std::pair<std::string, std::string>> launches;
     std::map<std::string, std::string> hosts;
+    std::map<std::string, std::string> callbacks, deadlines;
     std::string failure;
     ControllerSnapshot snapshot() const { return parse_controller_shadow(shadow.View().WriteCompact().c_str()); }
     std::string projection() const {
@@ -49,12 +56,25 @@ struct Fixture {
         Json capabilities; capabilities.WithBool("agent", agent_available);
         Json metrics; metrics.WithInteger("redcon", active ? 1 : 4).WithObject("capability", std::move(capabilities));
         Json payload; payload.WithInt64("timestamp", source_time).WithObject("metrics", std::move(metrics));
-        Json reported; reported.WithObject("topic", std::move(topic)).WithObject("payload", std::move(payload));
+        Json ingest; ingest.WithInt64("observedAt", ingest_time);
+        Json reported;
+        reported.WithObject("topic", std::move(topic)).WithObject("payload", std::move(payload))
+                .WithObject("projection", std::move(ingest));
         Json state; state.WithObject("reported", std::move(reported));
         Json result; result.WithInt64("version", projection_version).WithObject("state", std::move(state));
         return result.View().WriteCompact().c_str();
     }
-    void observe(bool value) { active = value; ++projection_version; source_time += 1000; }
+    std::string event() const {
+        Json body;
+        body.WithString("thingName", "tbot-test").WithObject("projection", Json(Aws::String(projection().c_str())));
+        return body.View().WriteCompact().c_str();
+    }
+    void observe(bool value) {
+        active = value;
+        ++projection_version;
+        ingest_time = wall_ms();
+        source_time = std::max(source_time + 1, ingest_time);
+    }
     Json host(const std::string& id) const {
         require(hosts.count(id), "unknown VM lookup");
         Json result; result.WithString("microvmId", id.c_str()).WithString("state", hosts.at(id).c_str());
@@ -64,8 +84,6 @@ struct Fixture {
         const std::string path = request.GetUri().GetPath().c_str();
         require(request.HasHeader("authorization"), ("SDK request was unsigned for " + path).c_str());
         const auto method = request.GetMethod();
-        if (path == "/things" && method == HttpMethod::HTTP_GET)
-            return {HttpResponseCode::OK, R"({"things":[{"thingName":"tbot-test","thingTypeName":"tbot"}]})"};
         if (path == "/things/tbot-test" && method == HttpMethod::HTTP_GET)
             return {HttpResponseCode::OK, agent_declared
                 ? R"({"thingName":"tbot-test","thingTypeName":"tbot","attributes":{"capabilities":"sparkplug,mavlink,video,agent"}})"
@@ -76,6 +94,32 @@ struct Fixture {
         if (request.GetContentBody()) {
             request.GetContentBody()->clear(); request.GetContentBody()->seekg(0);
             std::ostringstream stream; stream << request.GetContentBody()->rdbuf(); body = stream.str();
+        }
+        if (path.rfind("/schedules/", 0) == 0) {
+            if (method == HttpMethod::HTTP_DELETE) return {HttpResponseCode::OK, "{}"};
+            require(method == HttpMethod::HTTP_POST, "unexpected scheduler action");
+            ++schedule_calls;
+            Json wire(Aws::String(body.c_str()));
+            const auto input = wire.View().GetObject("Target").GetString("Input");
+            Json callback(input);
+            const auto event = callback.View();
+            const std::string run = event.GetString("runId").c_str();
+            const auto reserved = snapshot();
+            require(reserved.state.run && reserved.state.run->run_id == run &&
+                event.GetString("activationId") == reserved.state.run->activation_id.c_str() &&
+                event.GetString("thingName") == "tbot-test" && wire.View().GetString("ActionAfterCompletion") == "DELETE",
+                "scheduler did not use the persisted run or one-time cleanup");
+            if (event.GetString("source") == "txing.agent.watch") {
+                deadlines[run] = input.c_str();
+            } else {
+                require(event.GetString("source") == followup_source, "unexpected recovery source");
+                if (reject_controller_schedule) {
+                    reject_controller_schedule = false;
+                    return {HttpResponseCode::INTERNAL_SERVER_ERROR, R"({"message":"scheduler unavailable"})"};
+                }
+                callbacks[run] = input.c_str();
+            }
+            return {HttpResponseCode::OK, "{}"};
         }
         if (path == "/things/tbot-test/shadow") {
             const auto parameters = request.GetQueryStringParameters();
@@ -107,7 +151,8 @@ struct Fixture {
             const std::string token = view.GetString("clientToken").c_str();
             const auto reserved = snapshot();
             require(reserved.state.run && reserved.state.run->run_id == token &&
-                    reserved.state.run->phase == RunPhase::reserved, "launch preceded its conditional reservation");
+                    reserved.state.run->phase == RunPhase::reserved && deadlines.count(token) && callbacks.count(token),
+                    "launch preceded its reservation or a recovery schedule");
             Json hook(view.GetString("runHookPayload"));
             require(view.GetInteger("maximumDurationInSeconds") > 0 &&
                     view.GetInteger("maximumDurationInSeconds") <= 180 &&
@@ -128,12 +173,6 @@ struct Fixture {
                 return {HttpResponseCode::INTERNAL_SERVER_ERROR, R"({"message":"ambiguous result"})"};
             }
             return {HttpResponseCode::OK, host(existing->second.first).View().WriteCompact().c_str()};
-        }
-        if (path == vms && method == HttpMethod::HTTP_GET) {
-            Aws::Utils::Array<Json> items(hosts.size());
-            std::size_t index = 0; for (const auto& item : hosts) items[index++] = host(item.first);
-            Json result; result.WithArray("items", std::move(items));
-            return {HttpResponseCode::OK, result.View().WriteCompact().c_str()};
         }
         if (path.rfind(vms + "/", 0) == 0) {
             const auto id = path.substr(vms.size() + 1);
@@ -190,62 +229,90 @@ void run(Fixture& fixture) {
     Aws::Client::ClientConfiguration client(Aws::Client::ClientConfigurationInitValues{true});
     client.region = "eu-central-1";
     client.retryStrategy = Aws::MakeShared<Aws::Client::DefaultRetryStrategy>("enabled-fixture", 0);
-    ControllerConfig config{{"arn:aws:lambda:eu-central-1:123456789012:microvm-image:agent", "1", "role", "logs", "eu-central-1"}, "1.0.0", 180};
+    ControllerConfig config{{"arn:aws:lambda:eu-central-1:123456789012:microvm-image:agent", "1", "role", "logs", "eu-central-1"}, "1.0.0", 180,
+        {"run-group", "schedule-role", "controller-function", "witness-function", "failure-queue"}};
     const auto invoke = [&](const char* event) {
         handle_controller_event(event, config, credentials, client);
         require(fixture.failure.empty(), fixture.failure.c_str());
     };
-    constexpr const char* repair = R"({"source":"aws.events"})";
-    constexpr const char* event = R"({"thingName":"tbot-test","active":true})";
-    invoke(event);
+    const auto repair = [&] {
+        const auto run = fixture.snapshot().state.run;
+        if (!run) return;
+        const auto callback = fixture.callbacks.at(run->run_id);
+        invoke(callback.c_str());
+    };
+    const auto lifecycle = [&] { invoke(fixture.event().c_str()); };
+    const auto inactive_event = fixture.event();
+    invoke(inactive_event.c_str());
     require(fixture.launch_calls == 0, "event payload overrode current inactive projection");
+    auto slept = fixture.snapshot();
+    slept.state.activation.inactive_observed_at -= 3600;
+    fixture.shadow = Json(Aws::String(controller_shadow_patch(slept, Fixture::wall_ms() / 1000, slept.verified_at).c_str()));
     fixture.observe(true);
+    fixture.source_time += 2000;
+    const auto event = fixture.event();
+    const auto expected_deadline = fixture.ingest_time / 1000 + config.activation_budget_seconds;
+    fixture.observe(true);
+    bool unarmed = false;
+    try { invoke(event.c_str()); } catch (const std::runtime_error&) { unarmed = true; }
+    require(unarmed && fixture.launch_calls == 0 && fixture.failure.empty() && fixture.snapshot().state.run,
+            "a launch raced a failed recovery schedule");
     bool interrupted = false;
-    try { invoke(event); } catch (const std::runtime_error&) { interrupted = true; }
+    try { invoke(event.c_str()); } catch (const std::runtime_error&) { interrupted = true; }
     require(interrupted && fixture.failure.empty() && fixture.launches.size() == 1 &&
             fixture.snapshot().state.run->microvm_id.empty(), "ambiguous launch did not preserve its reservation");
     const auto first = *fixture.snapshot().state.run;
     const auto first_deadline = fixture.snapshot().state.activation.activation->deadline;
-    invoke(repair); // No new lifecycle notification is delivered.
+    require(first_deadline == expected_deadline, "wake did not use the original event time capped by Witness ingest");
+    repair(); // No new lifecycle notification is delivered.
     require(fixture.launch_calls == 2 && fixture.launches.size() == 1 && fixture.conflicts == 1 &&
             fixture.snapshot().state.run->phase == RunPhase::running && fixture.snapshot().state.run->run_id == first.run_id,
-            "minute repair failed to recover ambiguous launch and binding conflict");
+            "recorded repair failed to recover ambiguous launch and binding conflict");
     config.release = "2.0.0"; config.cloud.image_version = "2";
-    invoke(event);
+    invoke(event.c_str());
     require(fixture.launch_calls == 2 && fixture.terminations == 0 &&
             fixture.snapshot().state.run->release == "1.0.0" &&
             fixture.snapshot().state.activation.activation->deadline == first_deadline,
             "duplicate delivery, release change or failed runtime sample replaced the healthy VM");
     fixture.observe(false);
-    invoke(repair); invoke(repair);
+    repair(); repair();
     require(fixture.terminations == 1 && !fixture.snapshot().state.run, "eventless inactivity failed to drain the current VM");
     fixture.observe(true);
-    invoke(repair);
+    lifecycle();
     require(fixture.launches.size() == 2 && fixture.snapshot().state.run->run_id != first.run_id &&
             fixture.snapshot().state.run->release == "2.0.0", "verified reactivation failed to launch a new release");
+    const auto first_callback = fixture.callbacks.at(first.run_id);
+    const auto scheduled = fixture.schedule_calls;
+    invoke(first_callback.c_str());
+    require(fixture.schedule_calls == scheduled && fixture.terminations == 1,
+            "a stale callback scheduled work or stopped the new assignment");
     auto expired = fixture.snapshot();
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     expired.state.activation.activation->started_at = now - 180;
     expired.state.activation.activation->deadline = now;
     fixture.shadow = Json(Aws::String(controller_shadow_patch(expired, now, expired.verified_at).c_str()));
-    invoke(repair); invoke(repair); invoke(event);
+    repair(); repair(); invoke(event.c_str());
     require(fixture.launches.size() == 2 && fixture.terminations == 2 && !fixture.snapshot().state.run &&
             fixture.shadow.View().GetObject("state").GetObject("reported").GetObject("lifecycle").GetString("state") == "expired" &&
             fixture.conditional_writes > 0, "expiry rolled the budget over or failed to confirm termination");
-    fixture.observe(false); invoke(repair);
-    fixture.observe(true); invoke(repair);
+    fixture.observe(false); lifecycle();
+    fixture.observe(true); lifecycle();
     require(fixture.launches.size() == 3 && fixture.snapshot().state.run, "test reactivation failed");
     fixture.agent_available = false; ++fixture.projection_version; ++fixture.source_time;
-    invoke(repair); invoke(repair);
+    repair(); repair();
     require(fixture.launches.size() == 3 && fixture.terminations == 3 && !fixture.snapshot().state.run,
             "agent availability false did not drain while device REDCON stayed active");
     fixture.agent_available = true; ++fixture.projection_version; ++fixture.source_time;
-    invoke(repair);
+    lifecycle();
     require(fixture.launches.size() == 4 && fixture.snapshot().state.run, "agent availability reactivation failed");
     fixture.agent_declared = false;
-    invoke(repair); invoke(repair);
+    repair(); repair();
     require(fixture.launches.size() == 4 && fixture.terminations == 4 && !fixture.snapshot().state.run,
             "removing the declared capability did not drain the assigned VM");
+    const auto stopped_schedules = fixture.schedule_calls;
+    invoke(first_callback.c_str());
+    require(fixture.schedule_calls == stopped_schedules && fixture.terminations == 4,
+            "a drained device rearmed repair after delivery of an old callback");
 }
 }
 

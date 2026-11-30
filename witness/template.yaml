@@ -25,6 +25,12 @@ Rules:
         AssertDescription: Agent MicroVM watch is scoped to the approved Frankfurt agent image.
 
 Resources:
+  AgentWatchFailures:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
   WitnessLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -54,16 +60,25 @@ Resources:
                   - iot:GetThingShadow
                   - iot:UpdateThingShadow
                 Resource: !Sub arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:thing/*
-              - Sid: AgentWatchInventory
+              - Sid: RecordAsyncFailure
                 Effect: Allow
-                Action: iot:ListThings
-                Resource: '*'
+                Action: sqs:SendMessage
+                Resource: !GetAtt AgentWatchFailures.Arn
               - !If
                 - AgentWatchConfigured
-                - Sid: AgentWatchMicrovmList
+                - Sid: ArmStopCheck
                   Effect: Allow
-                  Action: lambda:ListMicrovms
-                  Resource: '*'
+                  Action: scheduler:CreateSchedule
+                  Resource: !Sub arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${AgentWatchScheduleGroup}/stop-*
+                - !Ref AWS::NoValue
+              - !If
+                - AgentWatchConfigured
+                - Sid: PassStopCheckRole
+                  Effect: Allow
+                  Action: iam:PassRole
+                  Resource: !GetAtt AgentWatchScheduleRole.Arn
+                  Condition:
+                    StringEquals: {iam:PassedToService: scheduler.amazonaws.com}
                 - !Ref AWS::NoValue
               - !If
                 - AgentWatchConfigured
@@ -113,6 +128,10 @@ Resources:
             - AgentWatchConfigured
             - !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:microvm-image:${AgentImageName}
             - ''
+          TXING_AGENT_WATCH_GROUP: !Ref AgentWatchScheduleGroup
+          TXING_AGENT_WATCH_ROLE: !GetAtt AgentWatchScheduleRole.Arn
+          TXING_AGENT_WATCH_FUNCTION: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${EnvironmentStackName}-witness
+          TXING_AGENT_WATCH_FAILURE_QUEUE: !GetAtt AgentWatchFailures.Arn
       Code:
         S3Bucket: !Ref LambdaArtifactsBucketName
         S3Key: lambda/txing-witness-lambda/current/bootstrap.zip
@@ -123,6 +142,18 @@ Resources:
       Action: lambda:InvokeFunction
       FunctionName: !Ref WitnessFunction
       Principal: iot.amazonaws.com
+
+  WitnessAsyncFailures:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref WitnessFunction
+      Qualifier: '$LATEST'
+      DestinationConfig:
+        OnFailure:
+          Destination: !GetAtt AgentWatchFailures.Arn
+
+  AgentWatchScheduleGroup:
+    Type: AWS::Scheduler::ScheduleGroup
 
   AgentWatchScheduleRole:
     Type: AWS::IAM::Role
@@ -137,7 +168,7 @@ Resources:
             Condition:
               StringEquals:
                 aws:SourceAccount: !Ref AWS::AccountId
-                aws:SourceArn: !Sub arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule-group/default
+                aws:SourceArn: !GetAtt AgentWatchScheduleGroup.Arn
       Policies:
         - PolicyName: InvokeAgentWatch
           PolicyDocument:
@@ -145,24 +176,61 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: lambda:InvokeFunction
-                Resource: !GetAtt WitnessFunction.Arn
+                Resource: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${EnvironmentStackName}-witness
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt AgentWatchFailures.Arn
 
-  AgentWatchRepairSchedule:
-    Type: AWS::Scheduler::Schedule
+  AgentWatchRuleDeliveryRole:
+    Type: AWS::IAM::Role
     Properties:
-      Description: Independent delayed repair of agent MicroVM shutdown, even without Sparkplug traffic.
-      GroupName: default
-      ScheduleExpression: rate(1 minute)
-      FlexibleTimeWindow:
-        Mode: "OFF"
-      State: !If [AgentWatchConfigured, ENABLED, DISABLED]
-      Target:
-        Arn: !GetAtt WitnessFunction.Arn
-        RoleArn: !GetAtt AgentWatchScheduleRole.Arn
-        Input: '{"source":"txing.witness.agent-watch"}'
-        RetryPolicy:
-          MaximumEventAgeInSeconds: 86400
-          MaximumRetryAttempts: 185
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: iot.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {aws:SourceAccount: !Ref AWS::AccountId}
+              ArnLike:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:rule/*_agent_watch
+      Policies:
+        - PolicyName: RecordWatchDeliveryFailure
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt AgentWatchFailures.Arn
+
+  AgentWatchRule:
+    Type: AWS::IoT::TopicRule
+    DependsOn: WitnessInvokePermission
+    Properties:
+      RuleName: !Join ['_', [!Join ['_', !Split ['-', !Ref EnvironmentStackName]], agent_watch]]
+      TopicRulePayload:
+        AwsIotSqlVersion: '2016-03-23'
+        RuleDisabled: !If [AgentWatchConfigured, false, true]
+        Sql: >-
+          SELECT 'txing.agent.watch' AS source, topic(3) AS thingName,
+            current.state.reported.run.id AS runId,
+            current.state.reported.controller.runActivationId AS activationId
+          FROM '$aws/things/+/shadow/name/agent/update/documents'
+          WHERE (startswith(topic(3), 'tbot-') OR startswith(topic(3), 'virtual-quad-'))
+            AND current.state.reported.lifecycle.state = 'stopping'
+            AND current.state.reported.controller.stopRequestedAt > 0
+            AND NOT isUndefined(current.state.reported.run.id)
+            AND NOT isUndefined(current.state.reported.controller.runActivationId)
+            AND (get_or_default(previous.state.reported.controller.stopRequestedAt, 0) = 0
+              OR get_or_default(previous.state.reported.run.id, '') <> current.state.reported.run.id)
+        Actions:
+          - Lambda:
+              FunctionArn: !GetAtt WitnessFunction.Arn
+        ErrorAction:
+          Sqs:
+            QueueUrl: !Ref AgentWatchFailures
+            RoleArn: !GetAtt AgentWatchRuleDeliveryRole.Arn
+            UseBase64: false
 
   WitnessTopicRule:
     Type: AWS::IoT::TopicRule
@@ -207,6 +275,8 @@ Resources:
       Value: !GetAtt WitnessTopicRule.Arn
 
 Outputs:
+  AgentWatchFailureQueueUrl:
+    Value: !Ref AgentWatchFailures
   WitnessFunctionName:
     Value: !Ref WitnessFunction
   WitnessFunctionArn:

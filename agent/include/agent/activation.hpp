@@ -34,14 +34,15 @@ struct ProjectionObservation {
     // Missing means that the current projection could not be verified. In
     // particular, missing metrics must not be interpreted as inactivity.
     std::optional<bool> active;
-    // Original Sparkplug payload timestamp; used only to reject replayed or
-    // out-of-order projections, never as a trusted activation clock.
+    // Original Sparkplug payload timestamp for projection ordering.
     std::int64_t source_timestamp_ms = 0;
     // Runtime stream selection uses this same verified shadow read. This is
     // transient device state, not part of the persisted activation record.
     int redcon = 4;
     std::optional<SimulationActivation> simulation = {};
     bool simulation_bound = false;
+    std::int64_t ready_at_ms = 0;
+    std::string reported_session_id = {};
 };
 enum class ActivationChange { unverified, stale, unchanged, inactive, activated };
 

@@ -66,8 +66,21 @@ ProjectionObservation parse_projection_observation(const std::string& json, cons
         !view.ValueExists("timestamp") || !view.GetObject("timestamp").IsIntegerType() || view.GetInt64("timestamp") <= 0)
         throw std::runtime_error("sparkplug shadow: incomplete projection or missing source timestamp");
     const auto lifecycle = parse_lifecycle(json, thing);
-    return {static_cast<std::uint64_t>(root.GetInt64("version")),
-            lifecycle.born && lifecycle.redcon <= 2, view.GetInt64("timestamp"), lifecycle.redcon};
+    ProjectionObservation result{static_cast<std::uint64_t>(root.GetInt64("version")),
+                                 lifecycle.born && lifecycle.redcon <= 2, view.GetInt64("timestamp"), lifecycle.redcon};
+    const auto reported = root.GetObject("state").GetObject("reported");
+    if (reported.ValueExists("projection") && reported.GetObject("projection").IsObject()) {
+        const auto ingest = reported.GetObject("projection");
+        if (ingest.ValueExists("observedAt") && ingest.GetObject("observedAt").IsIntegerType())
+            result.ready_at_ms = std::min(result.source_timestamp_ms, ingest.GetInt64("observedAt"));
+    }
+    const auto metrics = view.GetObject("metrics");
+    if (metrics.ValueExists("virtualQuad") && metrics.GetObject("virtualQuad").IsObject()) {
+        const auto quad = metrics.GetObject("virtualQuad");
+        if (quad.ValueExists("sessionId") && quad.GetObject("sessionId").IsString())
+            result.reported_session_id = quad.GetString("sessionId").c_str();
+    }
+    return result;
 }
 
 ProjectionObservation parse_simulation_projection(const std::string& sparkplug, const std::string& simulation,

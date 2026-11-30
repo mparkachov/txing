@@ -24,6 +24,8 @@ github.com/aws/aws-sdk-go-v2/service/iotdataplane v1.32.24 h1:2b5AohCrJ304fS5d8e
 github.com/aws/aws-sdk-go-v2/service/iotdataplane v1.32.24/go.mod h1:fC3di+Y74JKtJv17eNh4EDn0x7oaU6UOHYajCeuatPY=
 github.com/aws/aws-sdk-go-v2/service/lambdamicrovms v1.11.4 h1:Anv4b72VVIx8oMT9gG36vNCYtOzwAWl9M4dhdbdOmQM=
 github.com/aws/aws-sdk-go-v2/service/lambdamicrovms v1.11.4/go.mod h1:owxxZPbY7vXr4glfBrMq58elc4podQWa/GH+UCRx5xU=
+github.com/aws/aws-sdk-go-v2/service/scheduler v1.18.9 h1:gvPoHbOhgM4JPTj6tDhKmESQtXTOipQnrKQaWalC8PQ=
+github.com/aws/aws-sdk-go-v2/service/scheduler v1.18.9/go.mod h1:x40w+dIjoZxpTV+G5SPAavT4jY+N0supIZn3y5quci8=
 github.com/aws/aws-sdk-go-v2/service/signin v1.0.11 h1:TdJ+HdzOBhU8+iVAOGUTU63VXopcumCOF1paFulHWZc=
 github.com/aws/aws-sdk-go-v2/service/signin v1.0.11/go.mod h1:R82ZRExE/nheo0N+T8zHPcLRTcH8MGsnR3BiVGX0TwI=
 github.com/aws/aws-sdk-go-v2/service/sso v1.30.17 h1:7byT8HUWrgoRp6sXjxtZwgOKfhss5fW6SkLBtqzgRoE=

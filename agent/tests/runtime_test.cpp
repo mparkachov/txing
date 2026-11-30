@@ -414,7 +414,7 @@ void controller_shadow() {
     auto snapshot = parse_controller_shadow(R"({"version":4,"state":{"reported":{"lifecycle":{"state":"stopped"}}}})");
     auto id = [] { return "activation-1"; };
     observe_activation(snapshot.state.activation, {9, false, 9000}, 100, 3000, id);
-    observe_activation(snapshot.state.activation, {10, true, 10000}, 101, 3000, id);
+    observe_activation(snapshot.state.activation, {10, true, 10000, 1, {}, false, 100000}, 101, 3000, id);
     REQUIRE(reserve_run(snapshot.state, CurrentLifecycle::active, 101, "run-1", "1.0.0", "request"));
     snapshot.unverified_since = 100;
     const auto patch = controller_shadow_patch(snapshot, 101, 101);
@@ -511,7 +511,7 @@ void known_assignment_drain() {
 void runtime_sampling() {
     ControllerSnapshot snapshot; snapshot.shadow_version = 7;
     observe_activation(snapshot.state.activation, {1, false, 1000}, 100, 3000, [] { return "a"; });
-    observe_activation(snapshot.state.activation, {2, true, 2000}, 101, 3000, [] { return "a"; });
+    observe_activation(snapshot.state.activation, {2, true, 2000, 1, {}, false, 100000}, 101, 3000, [] { return "a"; });
     REQUIRE(reserve_run(snapshot.state, CurrentLifecycle::active, 101, "run", "1.0.0", "request"));
     REQUIRE(accept_launch(snapshot.state, "run", "vm", true, CurrentLifecycle::active, 101) == LaunchResult::accepted);
     const std::string stopped = R"({"phase":"stopped","thingId":"tbot-test","runId":"run","activationId":"a","microvmId":"vm","assignmentVerified":false})";

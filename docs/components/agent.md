@@ -252,18 +252,28 @@ before the agent deadline. Track the renewal issue separately. [Board credential
 
 ### Controller and authorization
 
-A small C++ controller Lambda responds to completed projected lifecycle changes
-and a one-minute repair pass. It verifies current registered type/lifecycle,
-starts at most one authorized agent per supported active device, and terminates
-inactive, failed, or superseded runs. Launches are idempotent and retries are
-bounded. Repair handles missed events, interrupted launches, and orphaned runs.
+The C++ controller Lambda responds to committed device lifecycle changes.
+It verifies current registry, device and session readiness before reserving
+one run. Each launch arms one-time controller and independent Witness
+callbacks before dispatch. Follow-ups check only the recorded run and end
+after terminal confirmation and status publication. The saved MicroVM request
+and idempotency token support authorized retries, and authenticated runtime
+identity and the hosting limit protect fenced ambiguous launches.
 
 For TBot, the controller requires an inactive observation before the first activation.
 When it misses an inactive interval, it retains the expired activation until
-it directly observes another verified inactive-to-active transition. It
-measures the budget from the last verified inactive observation, which can
-shorten the available time. The [agent shadow contract](../contracts/agent-shadow.md)
+it directly observes another verified inactive-to-active transition. The
+ready transition's source time, capped by the Witness ingest time, starts the
+new budget. The [agent shadow contract](../contracts/agent-shadow.md)
 defines ordering, missing projections and assignment fencing.
+
+The agent stack's `ControllerFailureQueueUrl` output identifies the queue for
+lifecycle delivery and execution failures. To replay a failed Lambda execution,
+use the saved `requestPayload`. For an IoT rule delivery failure, decode the
+record's `base64OriginalPayload` and use its `current` document as `projection`
+with `thingName` from the recorded shadow topic. Preserve the original document
+version and timestamps. For failed Scheduler delivery, replay its original
+callback body. Current registry and shadow state still gate recovery.
 
 The cloud runtime verifies its assignment in addition to device lifecycle.
 Stale assignments cannot retain control or advertise a usable attachment.
@@ -275,10 +285,11 @@ It records run identity, release, lifecycle/deadline, HTTPS endpoint and
 sampled status. Use the run identity and freshness when interpreting the
 runtime's connection, video, control and error samples. [Agent shadow contract](../contracts/agent-shadow.md)
 
-The [witness shutdown watch](witness.md#agent-shutdown-watch) provides
-independent delayed shutdown repair. It retains healthy assignments and checks
-off/expired runs and aged unassigned instances of the dedicated image. It has
-its own minute schedule and never writes agent shadows or launches agents.
+The [Witness shutdown watch](witness.md#agent-shutdown-watch) independently
+checks the specific run after its first recorded stop or deadline. The
+controller owns launch and agent-shadow publication. A drained REDCON 4
+device waits for its next lifecycle event without recurring agent work.
+[Event-driven design](../cloud-agent-event-driven-architecture.md)
 
 TBot declares `agent` in the capability catalog. The rig publishes
 `capability.agent=true` at born REDCON 1/2 and false when inactive. The virtual
@@ -363,19 +374,21 @@ port. Keep tokens for internal hook ports private.
 Publish a verified release and check the controller digest, image/version,
 rig-projected availability and witness watch before enablement. The operator
 sets `PrerequisitesConfirmed=true` and `AutomationEnabled=true` on the
-existing stack when the environment is approved for cloud operation. Verify
-an inactive controller observation before activating a device. Keep the
-dedicated image name consistent between agent and witness.
+existing stack when the environment is approved for cloud operation. Keep the
+dedicated image name consistent between agent and Witness. With TBot inactive,
+verify its current Sparkplug projection and invoke the agent controller once
+with `{"thingName":"<registered-tbot-id>"}`. Check the agent shadow for a
+verified inactive observation before waking that device.
 
 For a controlled drain, secure and lift the TBot, disarm, release control and
 disconnect the owning client. Set `AutomationEnabled=false` and confirm the
-lifecycle trigger is disabled. The controller's one-minute EventBridge Scheduler
-pass continues to terminate runs for the configured image. Witness keeps its
-independent schedule. Inspect all image versions and confirm each VM is
-terminal before changing image identity, retiring resources or replacing
-storage. If automatic drain fails, the operator terminates the identified
-nonterminal VMs and rechecks the complete inventory. Preserve the agent shadow
-and its activation history during the drain.
+lifecycle trigger is disabled. Outstanding callbacks continue termination-only
+checks. To drain the dedicated image immediately, invoke the disabled controller
+with `{"source":"txing.agent.drain"}`. Repeat the explicit drain if it reports
+incomplete work. Inspect all image versions and confirm each VM is terminal
+before changing image identity, retiring resources or replacing storage. For a
+VM launched outside the controller, terminate it manually and recheck the
+inventory. Preserve agent shadow activation history during the drain.
 
 ### Legacy retirement
 
@@ -582,14 +595,14 @@ enabled. Keep both launch gates false and confirm all VMs terminal using
    `ImageName=disabled`, `ImageVersion=''` and `Release=''`. Preserve the old
    controller object and other parameters. CloudFormation creates
    `ReleaseArtifacts` and retains the former `Artifacts` bucket. The controller
-   repair schedule pauses with no configured image. Witness keeps running.
+   controller remains disabled while the image is unconfigured.
 3. After confirming terminal VMs, delete the old dedicated image and wait for
    `DELETED` or a confirmed `ResourceNotFoundException`. Keep the old bucket
    until the controller has switched. Keep the dedicated image name the same
    when recreating it so watch permissions still match.
 4. Verify that the new bucket has no versioning status and publish the selected
    GitHub release. The first publication recreates the dedicated image and
-   restores its controller schedule. Verify the controller bucket/key and
+   configures the controller's per-run recovery. Verify the controller bucket/key and
    digest, selected image, retained bundles, launch gates, activation budget
    and history. Start fresh from the GitHub release archives.
 5. Once no stack, controller or image references the retired bucket, use the

@@ -93,7 +93,7 @@ void run() {
     bool incomplete = false, completed = false, configuration_error = false;
     unsigned reconciliations = 0;
     const auto reconcile = [&] { ++reconciliations; };
-    const auto drain = [&] { handle_disabled_event(R"({"source":"aws.events"})", config, credentials, client); completed = true; };
+    const auto drain = [&] { handle_disabled_event(R"({"source":"txing.agent.drain"})", config, credentials, client); completed = true; };
     try { controller_dispatch_automation("invalid", true, reconcile, drain); }
     catch (const std::runtime_error&) { incomplete = true; }
     require(incomplete && !completed && reconciliations == 0,
@@ -116,7 +116,7 @@ void run() {
     client.endpointOverride = ("http://127.0.0.1:" + std::to_string(missing.port)).c_str();
     config.cloud.image.clear();
     bool needs_manual_inventory = false;
-    try { handle_disabled_event(R"({"source":"aws.events"})", config, credentials, client); }
+    try { handle_disabled_event(R"({"source":"txing.agent.drain"})", config, credentials, client); }
     catch (const std::runtime_error& error) {
         needs_manual_inventory = std::string(error.what()).find("image configuration missing") != std::string::npos;
     }

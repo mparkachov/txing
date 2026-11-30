@@ -30,6 +30,7 @@ std::string make_cloud_request(const CloudConfig&, const std::string& thing,
 std::string saved_launch_image(const std::string& request, const std::string& run_id,
                                const std::string& thing, const std::string& activation_id);
 std::int64_t saved_launch_lifetime_end(const std::string& request, const std::string& run_id);
+std::int64_t saved_launch_deadline(const std::string& request, const std::string& run_id);
 class CloudMicrovms {
 public:
     CloudMicrovms(std::shared_ptr<Aws::Auth::AWSCredentialsProvider>, Aws::Client::ClientConfiguration);

@@ -49,15 +49,6 @@ void tests() {
     } catch (const std::runtime_error& error) { failure = error.what(); }
     require(sampled && stop_only && failure == "reconcile failed",
             "failed event did not check stopped runtime or preserve the reconciliation error for retry");
-    const std::vector<std::string> things{"missing", "healthy", "failed", "last"};
-    std::vector<std::string> visited;
-    const auto visit = [&](const std::string& thing) {
-        visited.push_back(thing);
-        if (thing == "missing") throw ShadowNotFound("missing agent capability shadow");
-        if (thing == "failed") throw std::runtime_error("temporary AWS failure");
-    };
-    require(!controller_sweep_each(things, "test", visit) && visited == things,
-            "unavailable AWS state must mark inventory incomplete without blocking other devices");
     // An incomplete registry pass does not itself authorize termination: each
     // candidate is checked against current identity and assignment separately.
     const std::vector<CloudRun> inventory{{"unknown", "RUNNING", {}}, {"orphan", "RUNNING", {}}};
@@ -78,10 +69,7 @@ void tests() {
     require(orphan_action(true, &pending, false, "pending-run", "unknown", false, 101) == OrphanAction::retain &&
             orphan_action(true, &pending, false, "pending-run", "unknown", false, 3100) == OrphanAction::fence_then_terminate,
             "incomplete sweep must preserve a healthy assignment and fence the same VM at its deadline");
-    visited.clear();
-    const std::vector<std::string> with_missing{"missing", "healthy", "last"};
-    require(controller_sweep_each(with_missing, "test", visit) && visited == with_missing,
-            "missing agent shadow must not block independent devices or orphan verification");
+
 }
 }
 int main() {

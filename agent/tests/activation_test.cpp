@@ -14,7 +14,8 @@ void test_activation() {
     unsigned ids = 0;
     auto id = [&] { return "activation-" + std::to_string(++ids); };
     auto observe = [&](std::uint64_t version, std::optional<bool> active, std::int64_t now) {
-        return observe_activation(state, {version, active, static_cast<std::int64_t>(version * 1000)}, now, 3000, id);
+        const auto source = static_cast<std::int64_t>(version * 1000);
+        return observe_activation(state, {version, active, source, 1, {}, false, (now - 1) * 1000}, now, 3000, id);
     };
     require(observe(1, std::nullopt, 100) == ActivationChange::unverified && !state.observed,
             "incomplete projection became an observation");
@@ -42,12 +43,12 @@ void test_activation() {
     require(observe_activation(state, {9, true, 7000}, 3140, 3000, id) == ActivationChange::stale && ids == 1,
             "replayed source event on newer shadow version reactivated");
     require(observe(10, true, 3150) == ActivationChange::activated && ids == 2 &&
-            state.activation->deadline == 6130 && activation_authorized(state, 3150), "observed transition did not reactivate");
+            state.activation->deadline == 6149 && activation_authorized(state, 3150), "observed transition did not reactivate");
 
     auto saved = state;
     bool failed = false;
     try { observe_activation(state, {11, false, 11000}, 3151, 3000, id);
-          observe_activation(state, {12, true, 12000}, 3152, 3001, id); }
+          observe_activation(state, {12, true, 12000, 1, {}, false, 3152000}, 3152, 3001, id); }
     catch (const std::invalid_argument&) { failed = true; }
     require(failed && state.projection_version == 11 && state.activation->id == saved.activation->id,
             "invalid budget changed persisted activation");
@@ -55,9 +56,16 @@ void test_activation() {
     observe_activation(delayed, {1, false, 1000}, 100, 3000, id);
     require(observe_activation(delayed, {1, false, 1000}, 200, 3000, id) == ActivationChange::unchanged &&
             delayed.inactive_observed_at == 200, "fresh inactive verification was not retained");
-    observe_activation(delayed, {2, true, 2000}, 3500, 3000, id);
+    observe_activation(delayed, {2, true, 200000, 1, {}, false, 200000}, 3500, 3000, id);
     require(delayed.activation && delayed.activation->deadline == 3200 && !activation_authorized(delayed, 3500),
-            "long observation gap silently extended activation budget");
+            "delayed delivery silently extended the recorded wake budget");
+    ActivationState slept;
+    observe_activation(slept, {1, false, 100000}, 100, 3000, id);
+    require(observe_activation(slept, {2, true, 4000000}, 4001, 3000, id) == ActivationChange::unverified,
+            "missing Witness ingestion time authorized a wake");
+    require(observe_activation(slept, {2, true, 4000000, 1, {}, false, 4000000}, 4001, 3000, id) ==
+                ActivationChange::activated && slept.activation->deadline == 7000,
+            "time spent idle was charged against a verified new wake");
     const auto start = std::chrono::steady_clock::time_point{};
     ExecutionDeadline deadline(3100, 100, start);
     require(!deadline.expired(99, start + std::chrono::seconds(2999)) &&
@@ -76,7 +84,7 @@ void test_run_fencing() {
     ControllerState state;
     auto id = [] { return "activation-one"; };
     observe_activation(state.activation, {1, false, 1000}, 100, 3000, id);
-    observe_activation(state.activation, {2, true, 2000}, 101, 3000, id);
+    observe_activation(state.activation, {2, true, 2000, 1, {}, false, 100000}, 101, 3000, id);
     require(reserve_run(state, active, 101, "run-one", "1.0.0", "immutable-request"), "reservation failed");
     const auto saved = *state.run;
     require(!reserve_run(state, active, 102, "run-two", "2.0.0", "another-request") &&
@@ -99,7 +107,7 @@ void test_run_fencing() {
     require(!reserve_run(state, active, 3101, "run-two", "2.0.0", "another-request"), "expired activation restarted");
     observe_activation(state.activation, {3, false, 3000}, 3102, 3000, id);
     auto next = [] { return "activation-two"; };
-    observe_activation(state.activation, {4, true, 4000}, 3103, 3000, next);
+    observe_activation(state.activation, {4, true, 4000, 1, {}, false, 3103000}, 3103, 3000, next);
     require(reserve_run(state, active, 3103, "run-two", "2.0.0", "new-request"), "replacement activation blocked");
     require(accept_launch(state, "run-one", "vm-one", true, active, 3104) == LaunchResult::stop_unassigned &&
             state.run->run_id == "run-two", "stale launch result changed current run");

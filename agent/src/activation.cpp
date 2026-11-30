@@ -43,8 +43,9 @@ ActivationChange observe_activation(ActivationState& state, const ProjectionObse
             return ActivationChange::unverified;
         next = Activation{simulation.session_id, now, std::min(simulation.flight_deadline, now + budget_seconds)};
     } else if (allocate) {
-        const auto started = state.inactive_observed_at;
-        if (started <= 0 || started > now || budget_seconds <= 0 || budget_seconds > 3000 ||
+        const auto started = observation.ready_at_ms / 1000;
+        if (started <= 0 || started > now) return ActivationChange::unverified;
+        if (budget_seconds <= 0 || budget_seconds > 3000 ||
             started > std::numeric_limits<std::int64_t>::max() - budget_seconds || !new_id)
             throw std::invalid_argument("invalid activation time, budget or identity source");
         auto id = new_id();

@@ -2,6 +2,7 @@ package witness
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,15 +13,15 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
-	"github.com/aws/aws-sdk-go-v2/service/iot"
 	"github.com/aws/aws-sdk-go-v2/service/iotdataplane"
 	"github.com/aws/aws-sdk-go-v2/service/lambdamicrovms"
+	"github.com/aws/aws-sdk-go-v2/service/scheduler"
 )
 
 func TestAgentWatchSDKRequests(t *testing.T) {
 	var mutex sync.Mutex
 	var operations []string
-	terminal := false
+	run := WatchRun{Source: AgentWatchSource, ThingName: "tbot-test", RunID: "run-1", ActivationID: "activation-1"}
 	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		mutex.Lock()
 		defer mutex.Unlock()
@@ -29,40 +30,29 @@ func TestAgentWatchSDKRequests(t *testing.T) {
 			t.Error("SDK request was unsigned")
 		}
 		switch {
-		case r.URL.Path == "/things":
-			if r.URL.Query().Get("thingTypeName") != "" || r.URL.Query().Get("attributeName") != "" {
-				t.Error("watch inventory hid assignments after type/capability removal")
-			}
-			fmt.Fprint(rw, `{"things":[{"thingName":"tbot-test"}]}`)
-		case r.URL.Path == "/things/tbot-test/shadow":
-			if r.Method != "GET" || r.URL.Query().Get("name") != "agent" {
-				t.Error("watch tried a non-agent read or a write")
-			}
+		case r.URL.Path == "/things/tbot-test/shadow" && r.Method == "GET" && r.URL.Query().Get("name") == "agent":
+			operations = append(operations, "shadow")
 			rw.Write(watchBody("stopping", "vm-1", 200, 3100))
-		case r.URL.Path == "/2025-09-09/microvms":
-			if r.Method != "GET" || r.URL.Query().Get("imageIdentifier") != testWatchImage {
-				t.Error("bad image inventory request")
-			}
-			if r.URL.Query().Get("nextToken") == "" {
-				operations = append(operations, "page1")
-				state := "RUNNING"
-				if terminal {
-					state = "TERMINATED"
-				}
-				fmt.Fprintf(rw, `{"items":[{"microvmId":"vm-1","imageArn":%q,"state":%q,"startedAt":100}],"nextToken":"page2"}`, testWatchImage, state)
-			} else {
-				operations = append(operations, "page2")
-				fmt.Fprint(rw, `{"items":[]}`)
-			}
 		case r.URL.Path == "/2025-09-09/microvms/vm-1" && r.Method == "GET":
-			state := "RUNNING"
-			if terminal {
-				state = "TERMINATED"
-			}
-			fmt.Fprintf(rw, `{"microvmId":"vm-1","imageArn":%q,"state":%q,"startedAt":100}`, testWatchImage, state)
+			operations = append(operations, "vm")
+			fmt.Fprintf(rw, `{"microvmId":"vm-1","imageArn":%q,"state":"RUNNING"}`, testWatchImage)
 		case r.URL.Path == "/2025-09-09/microvms/vm-1" && r.Method == "DELETE":
 			operations = append(operations, "terminate")
-			fmt.Fprint(rw, `{"microvmId":"vm-1","state":"TERMINATING"}`)
+			fmt.Fprint(rw, "{}")
+		case r.Method == "POST" && len(r.URL.Path) > len("/schedules/") && r.URL.Path[:len("/schedules/")] == "/schedules/":
+			operations = append(operations, r.URL.Path)
+			var request struct {
+				ActionAfterCompletion string `json:"ActionAfterCompletion"`
+				Target                struct {
+					Input string `json:"Input"`
+				} `json:"Target"`
+			}
+			var scheduled WatchRun
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.ActionAfterCompletion != "DELETE" ||
+				json.Unmarshal([]byte(request.Target.Input), &scheduled) != nil || scheduled != run {
+				t.Errorf("invalid one-time watch request: %+v", request)
+			}
+			fmt.Fprint(rw, `{"ScheduleArn":"schedule"}`)
 		default:
 			t.Errorf("unexpected API request: %s %s", r.Method, r.URL)
 			http.Error(rw, "unexpected", 400)
@@ -71,21 +61,24 @@ func TestAgentWatchSDKRequests(t *testing.T) {
 	defer server.Close()
 	cfg := aws.Config{Region: "eu-central-1", Credentials: credentials.NewStaticCredentialsProvider("test-key", "test-secret", ""), HTTPClient: server.Client(), RetryMaxAttempts: 1}
 	c := &AWSClient{
-		iot:      iot.NewFromConfig(cfg, func(o *iot.Options) { o.BaseEndpoint = aws.String(server.URL) }),
-		iotData:  iotdataplane.NewFromConfig(cfg, func(o *iotdataplane.Options) { o.BaseEndpoint = aws.String(server.URL) }),
-		microvms: lambdamicrovms.NewFromConfig(cfg, func(o *lambdamicrovms.Options) { o.BaseEndpoint = aws.String(server.URL) }),
+		iotData:       iotdataplane.NewFromConfig(cfg, func(o *iotdataplane.Options) { o.BaseEndpoint = aws.String(server.URL) }),
+		microvms:      lambdamicrovms.NewFromConfig(cfg, func(o *lambdamicrovms.Options) { o.BaseEndpoint = aws.String(server.URL) }),
+		scheduler:     scheduler.NewFromConfig(cfg, func(o *scheduler.Options) { o.BaseEndpoint = aws.String(server.URL) }),
+		watchSchedule: WatchScheduleTarget{Group: "watch-group", RoleARN: "schedule-role", FunctionARN: "function", FailureQueueARN: "failure-queue"},
 	}
 	w := AgentWatcher{AWS: c, Image: testWatchImage, Now: func() time.Time { return time.Unix(320, 0) }}
-	result, err := w.Sweep(context.Background())
-	if err != nil || result.Requested != 1 || !result.Incomplete || !reflect.DeepEqual(operations, []string{"page1", "terminate", "page2"}) {
-		t.Fatalf("%+v %v %v", result, err, operations)
+	status, err := w.checkRun(context.Background(), run)
+	if err != nil || status != "watch-termination-requested" || !reflect.DeepEqual(operations, []string{"shadow", "vm", "shadow", "terminate"}) {
+		t.Fatalf("%v %v %v", status, err, operations)
 	}
-	mutex.Lock()
-	terminal = true
-	operations = nil
-	mutex.Unlock()
-	result, err = w.Sweep(context.Background())
-	if err != nil || result.Requested != 0 || result.Incomplete {
-		t.Fatalf("terminal inventory: %+v %v", result, err)
+	due := time.Now().Add(2 * time.Minute)
+	if err := c.ScheduleAgentWatch(context.Background(), run, due); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ScheduleAgentWatch(context.Background(), run, due); err != nil {
+		t.Fatal(err)
+	}
+	if len(operations) != 6 || operations[4] != operations[5] {
+		t.Fatalf("schedule identity changed on replay: %v", operations)
 	}
 }

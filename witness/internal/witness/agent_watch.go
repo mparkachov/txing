@@ -10,24 +10,28 @@ import (
 	"time"
 )
 
-const AgentWatchSource = "txing.witness.agent-watch"
+const AgentWatchSource = "txing.agent.watch"
 const AgentWatchGrace = 2 * time.Minute
+
+type WatchRun struct {
+	Source       string `json:"source"`
+	ThingName    string `json:"thingName"`
+	ActivationID string `json:"activationId"`
+	RunID        string `json:"runId"`
+}
 
 type WatchMicrovm struct {
 	ID, Image, State string
-	StartedAt        time.Time
 }
 
 type AgentWatchAWS interface {
-	AgentThings(context.Context) ([]string, error)
 	AgentShadow(context.Context, string) ([]byte, bool, error)
-	MicrovmPage(context.Context, string, string) ([]WatchMicrovm, string, error)
 	Microvm(context.Context, string) (WatchMicrovm, error)
 	TerminateMicrovm(context.Context, string) error
+	ScheduleAgentWatch(context.Context, WatchRun, time.Time) error
 }
 
-// The watch has no shadow-write or launch interface. Its image is dedicated to
-// this environment's controller and covers all versions of that image.
+// The watch can stop compute for a recorded run and cannot write its shadow.
 type AgentWatcher struct {
 	AWS        AgentWatchAWS
 	Projection AWS
@@ -35,15 +39,10 @@ type AgentWatcher struct {
 	Now        func() time.Time
 }
 
-type WatchResult struct {
-	Checked    int  `json:"checked"`
-	Requested  int  `json:"terminationRequests"`
-	Incomplete bool `json:"incomplete"`
-}
-
 var watchImagePattern = regexp.MustCompile(`^arn:aws:lambda:eu-central-1:[0-9]{12}:microvm-image:[A-Za-z0-9_-]+$`)
+var watchThingPattern = regexp.MustCompile(`^(tbot|virtual-quad)-[A-Za-z0-9_-]{1,112}$`)
+var watchIdentityPattern = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
 
-func (w AgentWatcher) configured() bool { return watchImagePattern.MatchString(w.Image) }
 func (w AgentWatcher) now() time.Time {
 	if w.Now != nil {
 		return w.Now()
@@ -52,30 +51,26 @@ func (w AgentWatcher) now() time.Time {
 }
 
 func (w AgentWatcher) Handle(ctx context.Context, event map[string]any) (map[string]any, error) {
-	if event["source"] == AgentWatchSource {
-		if w.Image == "" {
-			return map[string]any{"status": "watch-disabled"}, nil
-		}
-		watchCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
-		defer cancel()
-		result, err := w.Sweep(watchCtx)
-		return map[string]any{"status": "watch", "watch": result}, err
+	if event["source"] != AgentWatchSource {
+		return HandleLambdaEvent(ctx, event, w.Projection)
 	}
-	result, err := HandleLambdaEvent(ctx, event, w.Projection)
-	if err != nil || !w.configured() {
-		return result, err
+	if w.Image == "" {
+		return map[string]any{"status": "watch-disabled"}, nil
 	}
-	thing, _ := result["thingName"].(string)
-	if thing != "" && thing != "ignored" {
-		// Projection must not be retried or delayed by an unrelated watch error.
-		watchCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		defer cancel()
-		if err := w.Thing(watchCtx, thing); err != nil {
-			log.Printf("agent watch incomplete for thing %s; scheduled pass will retry", thing)
-			result["watchStatus"] = "incomplete"
-		}
+	if !watchImagePattern.MatchString(w.Image) {
+		return nil, errors.New("agent watch requires a scoped Frankfurt image ARN")
 	}
-	return result, nil
+	thing, _ := event["thingName"].(string)
+	activation, _ := event["activationId"].(string)
+	run, _ := event["runId"].(string)
+	if !watchThingPattern.MatchString(thing) || !watchIdentityPattern.MatchString(activation) ||
+		!watchIdentityPattern.MatchString(run) {
+		return nil, errors.New("invalid agent watch run identity")
+	}
+	watchCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	status, err := w.checkRun(watchCtx, WatchRun{Source: AgentWatchSource, ThingName: thing, ActivationID: activation, RunID: run})
+	return map[string]any{"status": status}, err
 }
 
 type watchShadow struct {
@@ -142,18 +137,18 @@ func parseWatchShadow(body []byte) (watchShadow, error) {
 	return s, nil
 }
 
-func (s watchShadow) microvmID() string {
-	if s.State.Reported.Run == nil {
-		return ""
+func (s *watchShadow) matches(run WatchRun) bool {
+	if s == nil {
+		return false
 	}
-	return s.State.Reported.Run.MicrovmID
+	r := s.State.Reported
+	return r.Run != nil && r.Run.ID == run.RunID && r.Controller.RunActivationID == run.ActivationID
 }
 
-// A missing timestamp never turns an uncertain off assignment into an orphan.
-func (s watchShadow) stopDue(now time.Time) bool {
+func (s watchShadow) stopTime(run WatchRun) time.Time {
 	r := s.State.Reported
 	var since int64
-	if r.Activation != nil && r.Activation.Deadline > 0 && now.Unix() >= r.Activation.Deadline {
+	if r.Activation != nil && r.Activation.ID == run.ActivationID {
 		since = r.Activation.Deadline
 	}
 	switch r.Lifecycle.State {
@@ -162,26 +157,14 @@ func (s watchShadow) stopDue(now time.Time) bool {
 		if off == 0 {
 			off = s.Metadata.Reported.Lifecycle.State.Timestamp
 		}
-		if off > 0 && (since == 0 || off < since) {
+		if off > 0 && (since <= 0 || off < since) {
 			since = off
 		}
 	}
-	return since > 0 && now.Unix() >= since && now.Unix()-since >= int64(AgentWatchGrace/time.Second)
-}
-
-func (s watchShadow) needsShutdown(now time.Time) bool {
-	r := s.State.Reported
-	return (r.Lifecycle.State != "starting" && r.Lifecycle.State != "running") ||
-		(r.Activation != nil && now.Unix() >= r.Activation.Deadline)
-}
-
-func actionable(state string) bool {
-	switch state {
-	case "PENDING", "RUNNING", "SUSPENDING", "SUSPENDED":
-		return true
-	default:
-		return false
+	if since <= 0 {
+		return time.Time{}
 	}
+	return time.Unix(since, 0).Add(AgentWatchGrace)
 }
 
 func (w AgentWatcher) read(ctx context.Context, thing string) (*watchShadow, error) {
@@ -193,192 +176,54 @@ func (w AgentWatcher) read(ctx context.Context, thing string) (*watchShadow, err
 	return &s, err
 }
 
-// Thing adds a bounded check after projection, including unchanged metrics.
-// It verifies the image independently of the shadow's claimed launch request.
-func (w AgentWatcher) Thing(ctx context.Context, thing string) error {
-	if !w.configured() {
-		return errors.New("agent watch requires a scoped Frankfurt image ARN")
-	}
-	s, err := w.read(ctx, thing)
-	if err != nil || s == nil || s.microvmID() == "" || !s.stopDue(w.now()) {
-		return err
-	}
-	_, _, err = w.stopKnown(ctx, thing, *s)
-	return err
-}
-
-func (w AgentWatcher) stopKnown(ctx context.Context, thing string, s watchShadow) (requested, pending bool, err error) {
-	vm, err := w.AWS.Microvm(ctx, s.microvmID())
+func (w AgentWatcher) checkRun(ctx context.Context, run WatchRun) (string, error) {
+	s, err := w.read(ctx, run.ThingName)
 	if err != nil {
-		return false, true, errors.New("agent watch VM read failed")
+		return "", err
 	}
-	if vm.ID != s.microvmID() || vm.Image != w.Image {
-		return false, true, errors.New("agent watch image or VM identity mismatch")
+	if !s.matches(run) {
+		return "stale-watch", nil
 	}
-	if !actionable(vm.State) {
-		return false, vm.State != "TERMINATED", nil
+	due := s.stopTime(run)
+	if due.IsZero() {
+		return "", errors.New("agent watch cannot verify a stop time or deadline")
 	}
-	latest, err := w.read(ctx, thing)
+	now := w.now()
+	if now.Before(due) {
+		return "watch-deferred", w.AWS.ScheduleAgentWatch(ctx, run, due)
+	}
+	vmID := s.State.Reported.Run.MicrovmID
+	if vmID == "" {
+		return "", errors.New("agent watch cannot confirm unidentified compute")
+	}
+	vm, err := w.AWS.Microvm(ctx, vmID)
 	if err != nil {
-		return false, true, errors.New("agent watch assignment recheck failed")
+		return "", fmt.Errorf("agent watch VM read: %w", err)
 	}
-	if latest == nil || latest.Version < s.Version || latest.microvmID() != vm.ID || !latest.stopDue(w.now()) {
-		return false, true, nil
+	if vm.ID != vmID || vm.Image != w.Image {
+		return "", errors.New("agent watch image or VM identity mismatch")
 	}
-	if err := w.AWS.TerminateMicrovm(ctx, vm.ID); err != nil {
-		return false, true, errors.New("agent watch termination failed")
+	switch vm.State {
+	case "TERMINATED", "TERMINATING":
+		return "watch-" + vm.State, nil
+	case "PENDING", "RUNNING", "SUSPENDING", "SUSPENDED":
+	default:
+		return "", errors.New("unknown agent watch VM state")
 	}
-	log.Printf("agent watch requested termination of MicroVM %s", vm.ID)
-	return true, true, nil
-}
-
-type watchAssignment struct {
-	thing  string
-	shadow watchShadow
-}
-
-func (w AgentWatcher) assignments(ctx context.Context) (map[string]watchAssignment, bool) {
-	things, err := w.AWS.AgentThings(ctx)
+	latest, err := w.read(ctx, run.ThingName)
 	if err != nil {
-		return nil, false
+		return "", fmt.Errorf("agent watch assignment recheck: %w", err)
 	}
-	assigned := map[string]watchAssignment{}
-	complete := true
-	for _, thing := range things {
-		s, err := w.read(ctx, thing)
-		if err != nil {
-			complete = false
-			continue
-		}
-		if s == nil || s.microvmID() == "" {
-			continue
-		}
-		if _, duplicate := assigned[s.microvmID()]; duplicate {
-			complete = false
-			assigned[s.microvmID()] = watchAssignment{}
-			continue
-		}
-		assigned[s.microvmID()] = watchAssignment{thing, *s}
+	if !latest.matches(run) || latest.Version < s.Version || latest.State.Reported.Run.MicrovmID != vmID {
+		return "stale-watch", nil
 	}
-	return assigned, complete
-}
-
-// Inventory pages are acted on before fetching the next page. Failed pages,
-// reads and termination requests remain incomplete for the next minute pass.
-func (w AgentWatcher) Sweep(ctx context.Context) (WatchResult, error) {
-	var result WatchResult
-	if !w.configured() {
-		return result, errors.New("agent watch requires a scoped Frankfurt image ARN")
+	due = latest.stopTime(run)
+	if due.IsZero() || w.now().Before(due) {
+		return "watch-retained", nil
 	}
-	token := ""
-	tokens, seen := map[string]bool{}, map[string]bool{}
-	var failures []error
-	assigned, complete := w.assignments(ctx)
-	if !complete {
-		result.Incomplete = true
-		failures = append(failures, errors.New("agent watch assignment inventory incomplete"))
+	if err := w.AWS.TerminateMicrovm(ctx, vmID); err != nil {
+		return "", fmt.Errorf("agent watch termination: %w", err)
 	}
-	checkKnown := func(assignment watchAssignment) {
-		requested, pending, err := w.stopKnown(ctx, assignment.thing, assignment.shadow)
-		if requested {
-			result.Requested++
-		}
-		result.Incomplete = result.Incomplete || pending
-		if err != nil {
-			failures = append(failures, err)
-		}
-	}
-	for page := 0; page < 1000; page++ {
-		items, next, err := w.AWS.MicrovmPage(ctx, w.Image, token)
-		if err != nil {
-			failures = append(failures, errors.New("agent watch inventory failed"))
-			break
-		}
-		for _, item := range items {
-			if ctx.Err() != nil {
-				failures = append(failures, ctx.Err())
-				break
-			}
-			if item.Image == w.Image && (item.State == "TERMINATING" || (item.State != "TERMINATED" && !actionable(item.State))) {
-				result.Incomplete = true
-			}
-			if item.Image != w.Image || item.ID == "" || !actionable(item.State) || seen[item.ID] {
-				continue
-			}
-			seen[item.ID] = true
-			result.Checked++
-			assignment, known := assigned[item.ID]
-			if known && !assignment.shadow.stopDue(w.now()) {
-				if assignment.shadow.needsShutdown(w.now()) {
-					result.Incomplete = true
-				}
-				continue
-			}
-			if !known && !complete {
-				continue
-			}
-			if known {
-				checkKnown(assignment)
-				continue
-			}
-			vm, err := w.AWS.Microvm(ctx, item.ID)
-			if err != nil {
-				failures = append(failures, errors.New("agent watch VM read failed"))
-				continue
-			}
-			if vm.ID != item.ID || vm.Image != w.Image {
-				failures = append(failures, errors.New("agent watch image or VM identity mismatch"))
-				continue
-			}
-			if !actionable(vm.State) {
-				if vm.State != "TERMINATED" {
-					result.Incomplete = true
-				}
-				continue
-			}
-			if vm.StartedAt.IsZero() || w.now().Before(vm.StartedAt.Add(AgentWatchGrace)) {
-				result.Incomplete = true
-				continue
-			}
-			// A second current read prevents a stale off snapshot from killing a
-			// repaired assignment. IDs identify immutable VM instances.
-			fresh, freshComplete := w.assignments(ctx)
-			if current, ok := fresh[vm.ID]; ok {
-				if !current.shadow.stopDue(w.now()) {
-					continue
-				}
-			} else if !freshComplete {
-				result.Incomplete = true
-				continue
-			}
-			result.Incomplete = true // A request is not terminal-state evidence.
-			if err := w.AWS.TerminateMicrovm(ctx, vm.ID); err != nil {
-				failures = append(failures, errors.New("agent watch termination failed"))
-				continue
-			}
-			result.Requested++
-			log.Printf("agent watch requested termination of MicroVM %s", vm.ID)
-		}
-		if next == "" {
-			break
-		}
-		if tokens[next] || page == 999 {
-			failures = append(failures, errors.New("agent watch inventory pagination did not finish"))
-			break
-		}
-		tokens[next] = true
-		token = next
-	}
-	// A listing omission or failure must not hide a known off assignment.
-	for id, assignment := range assigned {
-		if !seen[id] && assignment.shadow.stopDue(w.now()) {
-			result.Checked++
-			checkKnown(assignment)
-		}
-	}
-	if len(failures) > 0 {
-		result.Incomplete = true
-		return result, fmt.Errorf("agent watch incomplete: %w", errors.Join(failures...))
-	}
-	return result, nil
+	log.Printf("agent watch requested termination of MicroVM %s", vmID)
+	return "watch-termination-requested", nil
 }

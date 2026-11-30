@@ -16,6 +16,9 @@ public:
     virtual std::optional<bool> runtime_verified(const ControllerSnapshot&) { return {}; }
     virtual std::string identity() = 0;
     virtual std::string request(const std::string& run_id, const Activation&, std::int64_t now) = 0;
+    virtual void arm_launch(const RunReservation&, std::int64_t deadline, std::int64_t now) = 0;
+    virtual void arm_fenced_cleanup(const RunReservation&, std::int64_t now) = 0;
+    virtual void run_finished(const RunReservation&) {}
     virtual CloudRun launch(const RunReservation&) = 0;
     virtual CloudRun get(const std::string& id) = 0;
     virtual void terminate(const std::string& id) = 0;
@@ -29,7 +32,9 @@ enum class ReconcileResult { settled, again, conflict };
 // steady elapsed time prevents a backwards wall-clock jump extending a pass.
 ReconcileResult reconcile(ReconcileBackend&, std::int64_t now, const std::string& release,
                           const std::function<std::int64_t()>& clock = {},
-                          std::int64_t activation_budget_seconds = 3000);
+                          std::int64_t activation_budget_seconds = 3000,
+                          const ProjectionObservation* trigger = nullptr,
+                          bool allow_new_activation = true);
 std::vector<std::string> orphan_candidates(const std::vector<CloudRun>& inventory,
                                            const std::set<std::string>& assigned);
 enum class OrphanAction { defer, retain, terminate, fence_then_terminate };

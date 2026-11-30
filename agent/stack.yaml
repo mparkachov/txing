@@ -13,6 +13,9 @@ Parameters:
     Type: String
     Default: txing_agent_lifecycle
     AllowedPattern: '[A-Za-z0-9_]+'
+  WitnessFunctionArn:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /txing/stack/WitnessFunctionArn
   AutomationEnabled:
     Type: String
     Default: 'false'
@@ -55,8 +58,33 @@ Rules:
         AssertDescription: An immutable agent release is required.
 Conditions:
   Enabled: !Equals [!Ref AutomationEnabled, 'true']
-  ImageConfigured: !Not [!Equals [!Ref ImageName, disabled]]
 Resources:
+  ControllerFailures:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+  LifecycleErrorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: iot.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {aws:SourceAccount: !Ref AWS::AccountId}
+              ArnEquals:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:rule/${LifecycleRuleName}'
+      Policies:
+        - PolicyName: RecordLifecycleDeliveryFailure
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt ControllerFailures.Arn
   ReleaseArtifacts:
     Type: AWS::S3::Bucket
     DeletionPolicy: Retain
@@ -144,6 +172,17 @@ Resources:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt ControllerFailures.Arn
+              - Effect: Allow
+                Action: [scheduler:CreateSchedule, scheduler:DeleteSchedule]
+                Resource: !Sub arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${RunScheduleGroup}/agent-*
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt RepairScheduleRole.Arn
+                Condition:
+                  StringEquals: {iam:PassedToService: scheduler.amazonaws.com}
+              - Effect: Allow
                 Action: [iot:ListThings, iot:DescribeEndpoint]
                 Resource: '*'
               - Effect: Allow
@@ -191,6 +230,19 @@ Resources:
           TXING_AGENT_ACTIVATION_BUDGET_SECONDS: !Ref ActivationBudgetSeconds
           TXING_AGENT_EXECUTION_ROLE: !GetAtt ExecutionRole.Arn
           TXING_AGENT_LOG_GROUP: !Ref MicrovmLogs
+          TXING_AGENT_SCHEDULE_GROUP: !Ref RunScheduleGroup
+          TXING_AGENT_SCHEDULE_ROLE: !GetAtt RepairScheduleRole.Arn
+          TXING_AGENT_FUNCTION_PREFIX: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:'
+          TXING_AGENT_WITNESS_FUNCTION: !Ref WitnessFunctionArn
+          TXING_AGENT_FAILURE_QUEUE: !GetAtt ControllerFailures.Arn
+  ControllerAsyncFailures:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref Controller
+      Qualifier: '$LATEST'
+      DestinationConfig:
+        OnFailure:
+          Destination: !GetAtt ControllerFailures.Arn
   LifecycleRule:
     Type: AWS::IoT::TopicRule
     Properties:
@@ -198,9 +250,36 @@ Resources:
       TopicRulePayload:
         AwsIotSqlVersion: '2016-03-23'
         RuleDisabled: !If [Enabled, false, true]
-        Sql: "SELECT topic(3) AS thingName FROM '$aws/things/+/shadow/name/sparkplug/update/documents'"
+        Sql: >-
+          SELECT topic(3) AS thingName, current AS projection
+          FROM '$aws/things/+/shadow/name/sparkplug/update/documents'
+          WHERE (startswith(topic(3), 'tbot-') OR startswith(topic(3), 'virtual-quad-'))
+            AND current.state.reported.topic.deviceId = topic(3)
+            AND current.state.reported.topic.namespace = 'spBv1.0'
+            AND current.state.reported.projection.observedAt > 0
+            AND NOT isUndefined(current.state.reported.payload.metrics)
+            AND current.state.reported.payload.timestamp > get_or_default(previous.state.reported.payload.timestamp, 0)
+            AND (
+              (current.state.reported.topic.messageType = 'DDEATH'
+                AND (get_or_default(previous.state.reported.topic.messageType, '') <> 'DDEATH'
+                  OR get_or_default(previous.state.reported.payload.timestamp, 0) = 0))
+              OR ((current.state.reported.topic.messageType = 'DBIRTH' OR current.state.reported.topic.messageType = 'DDATA')
+                AND current.state.reported.payload.metrics.redcon >= 1
+                AND current.state.reported.payload.metrics.redcon <= 4
+                AND (current.state.reported.payload.metrics.redcon >= 3
+                  OR NOT isUndefined(current.state.reported.payload.metrics.capability.agent))
+                AND ((current.state.reported.payload.metrics.redcon <= 2 AND current.state.reported.payload.metrics.capability.agent = true)
+                  OR get_or_default(previous.state.reported.payload.metrics.redcon, 0) <> current.state.reported.payload.metrics.redcon
+                  OR get_or_default(previous.state.reported.payload.metrics.capability.agent, false) <> get_or_default(current.state.reported.payload.metrics.capability.agent, false)
+                  OR get_or_default(previous.state.reported.topic.messageType, '') = 'DDEATH'))
+            )
         Actions:
           - Lambda: {FunctionArn: !GetAtt Controller.Arn}
+        ErrorAction:
+          Sqs:
+            QueueUrl: !Ref ControllerFailures
+            RoleArn: !GetAtt LifecycleErrorRole.Arn
+            UseBase64: false
   LifecyclePermission:
     Type: AWS::Lambda::Permission
     Properties:
@@ -209,6 +288,8 @@ Resources:
       Principal: iot.amazonaws.com
       SourceAccount: !Ref AWS::AccountId
       SourceArn: !GetAtt LifecycleRule.Arn
+  RunScheduleGroup:
+    Type: AWS::Scheduler::ScheduleGroup
   RepairScheduleRole:
     Type: AWS::IAM::Role
     Properties:
@@ -221,31 +302,21 @@ Resources:
             Condition:
               StringEquals:
                 aws:SourceAccount: !Ref AWS::AccountId
-                aws:SourceArn: !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule-group/default'
-      Policies:
-        - PolicyName: InvokeController
-          PolicyDocument:
-            Version: '2012-10-17'
-            Statement:
-              - Effect: Allow
-                Action: lambda:InvokeFunction
-                Resource: !GetAtt Controller.Arn
-  RepairSchedule:
-    Type: AWS::Scheduler::Schedule
+                aws:SourceArn: !GetAtt RunScheduleGroup.Arn
+  RunScheduleDelivery:
+    Type: AWS::IAM::Policy
     Properties:
-      Description: Reconcile agent assignments or drain the dedicated image when launches are disabled.
-      GroupName: default
-      ScheduleExpression: rate(1 minute)
-      FlexibleTimeWindow: {Mode: 'OFF'}
-      State: !If [ImageConfigured, ENABLED, DISABLED]
-      Target:
-        Arn: !GetAtt Controller.Arn
-        RoleArn: !GetAtt RepairScheduleRole.Arn
-        # Preserve the controller's repair/drain dispatch contract.
-        Input: '{"source":"aws.events"}'
-        RetryPolicy:
-          MaximumEventAgeInSeconds: 86400
-          MaximumRetryAttempts: 185
+      PolicyName: DeliverAgentRunSchedules
+      Roles: [!Ref RepairScheduleRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: lambda:InvokeFunction
+            Resource: [!GetAtt Controller.Arn, !Ref WitnessFunctionArn]
+          - Effect: Allow
+            Action: sqs:SendMessage
+            Resource: !GetAtt ControllerFailures.Arn
   AttachmentPolicy:
     Type: AWS::IAM::ManagedPolicy
     Properties:
@@ -266,6 +337,8 @@ Resources:
             Action: [lambda:GetMicrovm, lambda:CreateMicrovmAuthToken]
             Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:microvm-image:${ImageName}'
 Outputs:
+  ControllerFailureQueueUrl: {Value: !Ref ControllerFailures}
+  RunScheduleGroupName: {Value: !Ref RunScheduleGroup}
   ArtifactBucket: {Value: !Ref ReleaseArtifacts}
   BuildRoleArn: {Value: !GetAtt BuildRole.Arn}
   ExecutionRoleArn: {Value: !GetAtt ExecutionRole.Arn}

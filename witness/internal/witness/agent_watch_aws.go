@@ -2,44 +2,22 @@ package witness
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/iot"
 	"github.com/aws/aws-sdk-go-v2/service/iotdataplane"
 	"github.com/aws/aws-sdk-go-v2/service/lambdamicrovms"
+	"github.com/aws/aws-sdk-go-v2/service/scheduler"
+	schedulertypes "github.com/aws/aws-sdk-go-v2/service/scheduler/types"
 )
 
-func (c *AWSClient) AgentThings(ctx context.Context) ([]string, error) {
-	var things []string
-	var token *string
-	seen := map[string]bool{}
-	for page := 0; page < 1000; page++ {
-		// Read assignments across the registry, including devices whose agent
-		// capability was removed. Filtering by current type/capability would
-		// hide those assignments and could misclassify their VMs as orphans.
-		out, err := c.iot.ListThings(ctx, &iot.ListThingsInput{NextToken: token})
-		if err != nil {
-			return nil, fmt.Errorf("list watch things: %w", err)
-		}
-		for _, thing := range out.Things {
-			if thing.ThingName == nil || *thing.ThingName == "" {
-				return nil, fmt.Errorf("watch thing has no identity")
-			}
-			things = append(things, *thing.ThingName)
-		}
-		if out.NextToken == nil || *out.NextToken == "" {
-			return things, nil
-		}
-		if seen[*out.NextToken] {
-			return nil, fmt.Errorf("watch thing pagination repeated a token")
-		}
-		seen[*out.NextToken] = true
-		token = out.NextToken
-	}
-	return nil, fmt.Errorf("watch thing pagination exceeded its limit")
+type WatchScheduleTarget struct {
+	Group, RoleARN, FunctionARN, FailureQueueARN string
 }
 
 func (c *AWSClient) AgentShadow(ctx context.Context, thing string) ([]byte, bool, error) {
@@ -55,30 +33,12 @@ func (c *AWSClient) AgentShadow(ctx context.Context, thing string) ([]byte, bool
 	return out.Payload, true, nil
 }
 
-func (c *AWSClient) MicrovmPage(ctx context.Context, image, token string) ([]WatchMicrovm, string, error) {
-	request := &lambdamicrovms.ListMicrovmsInput{ImageIdentifier: aws.String(image), MaxResults: aws.Int32(50)}
-	if token != "" {
-		request.NextToken = aws.String(token)
-	}
-	out, err := c.microvms.ListMicrovms(ctx, request)
-	if err != nil {
-		return nil, "", err
-	}
-	items := make([]WatchMicrovm, 0, len(out.Items))
-	for _, item := range out.Items {
-		items = append(items, WatchMicrovm{ID: aws.ToString(item.MicrovmId), Image: aws.ToString(item.ImageArn),
-			State: string(item.State), StartedAt: aws.ToTime(item.StartedAt)})
-	}
-	return items, aws.ToString(out.NextToken), nil
-}
-
 func (c *AWSClient) Microvm(ctx context.Context, id string) (WatchMicrovm, error) {
 	out, err := c.microvms.GetMicrovm(ctx, &lambdamicrovms.GetMicrovmInput{MicrovmIdentifier: aws.String(id)})
 	if err != nil {
 		return WatchMicrovm{}, err
 	}
-	return WatchMicrovm{ID: aws.ToString(out.MicrovmId), Image: aws.ToString(out.ImageArn),
-		State: string(out.State), StartedAt: aws.ToTime(out.StartedAt)}, nil
+	return WatchMicrovm{ID: aws.ToString(out.MicrovmId), Image: aws.ToString(out.ImageArn), State: string(out.State)}, nil
 }
 
 func (c *AWSClient) TerminateMicrovm(ctx context.Context, id string) error {
@@ -86,10 +46,53 @@ func (c *AWSClient) TerminateMicrovm(ctx context.Context, id string) error {
 	return err
 }
 
-// Construct the watch client without contacting its service: Sparkplug keeps
-// its current AWS configuration and does not depend on a MicroVM API request.
-func (c *AWSClient) ConfigureAgentWatch(cfg aws.Config) {
+func (c *AWSClient) ScheduleAgentWatch(ctx context.Context, run WatchRun, due time.Time) error {
+	target := c.watchSchedule
+	if target.Group == "" || target.RoleARN == "" || target.FunctionARN == "" || target.FailureQueueARN == "" {
+		return errors.New("agent watch scheduler target is incomplete")
+	}
+	body, err := json.Marshal(run)
+	if err != nil {
+		return err
+	}
+	// Scheduler has minute precision. Round up so that the callback cannot
+	// arrive before the grace period or try to recreate its own schedule.
+	when := due.UTC().Truncate(time.Minute)
+	if when.Before(due) {
+		when = when.Add(time.Minute)
+	}
+	next := time.Now().UTC().Truncate(time.Minute).Add(time.Minute)
+	if when.Before(next) {
+		when = next
+	}
+	nameKey := sha256.Sum256([]byte(fmt.Sprintf("%s/%d", body, when.Unix())))
+	_, err = c.scheduler.CreateSchedule(ctx, &scheduler.CreateScheduleInput{
+		Name:                  aws.String(fmt.Sprintf("stop-%x", nameKey[:24])),
+		GroupName:             aws.String(target.Group),
+		ScheduleExpression:    aws.String(when.Format("at(2006-01-02T15:04:05)")),
+		ActionAfterCompletion: schedulertypes.ActionAfterCompletionDelete,
+		FlexibleTimeWindow:    &schedulertypes.FlexibleTimeWindow{Mode: schedulertypes.FlexibleTimeWindowModeOff},
+		Target: &schedulertypes.Target{
+			Arn: aws.String(target.FunctionARN), RoleArn: aws.String(target.RoleARN), Input: aws.String(string(body)),
+			DeadLetterConfig: &schedulertypes.DeadLetterConfig{Arn: aws.String(target.FailureQueueARN)},
+			RetryPolicy:      &schedulertypes.RetryPolicy{MaximumEventAgeInSeconds: aws.Int32(900), MaximumRetryAttempts: aws.Int32(5)},
+		},
+	})
+	var alreadyExists *schedulertypes.ConflictException
+	if errors.As(err, &alreadyExists) {
+		return nil
+	}
+	return err
+}
+
+// Construct clients without making service calls from the projection path.
+func (c *AWSClient) configureAgentWatch(cfg aws.Config, target WatchScheduleTarget) {
+	c.watchSchedule = target
 	c.microvms = lambdamicrovms.NewFromConfig(cfg, func(o *lambdamicrovms.Options) {
+		o.RetryMaxAttempts = 2
+		o.HTTPClient = &watchHTTPClient
+	})
+	c.scheduler = scheduler.NewFromConfig(cfg, func(o *scheduler.Options) {
 		o.RetryMaxAttempts = 2
 		o.HTTPClient = &watchHTTPClient
 	})

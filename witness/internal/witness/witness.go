@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/iot"
 	"github.com/aws/aws-sdk-go-v2/service/iotdataplane"
 	"github.com/aws/aws-sdk-go-v2/service/lambdamicrovms"
+	"github.com/aws/aws-sdk-go-v2/service/scheduler"
 )
 
 const (
@@ -60,12 +61,14 @@ type AWS interface {
 }
 
 type AWSClient struct {
-	iot      *iot.Client
-	iotData  *iotdataplane.Client
-	microvms *lambdamicrovms.Client
+	iot           *iot.Client
+	iotData       *iotdataplane.Client
+	microvms      *lambdamicrovms.Client
+	scheduler     *scheduler.Client
+	watchSchedule WatchScheduleTarget
 }
 
-func NewAWSClient(ctx context.Context) (*AWSClient, error) {
+func NewAWSClient(ctx context.Context, target WatchScheduleTarget) (*AWSClient, error) {
 	cfg, err := config.LoadDefaultConfig(ctx)
 	if err != nil {
 		return nil, err
@@ -84,7 +87,7 @@ func NewAWSClient(ctx context.Context) (*AWSClient, error) {
 		options.BaseEndpoint = aws.String("https://" + strings.TrimSpace(*endpoint.EndpointAddress))
 	})
 	client := &AWSClient{iot: iotClient, iotData: iotData}
-	client.ConfigureAgentWatch(cfg)
+	client.configureAgentWatch(cfg, target)
 	return client, nil
 }
 

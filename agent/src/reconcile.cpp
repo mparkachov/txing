@@ -5,7 +5,8 @@
 
 namespace txing::agent {
 ReconcileResult reconcile(ReconcileBackend& io, std::int64_t now, const std::string& release,
-                          const std::function<std::int64_t()>& clock, std::int64_t activation_budget_seconds) {
+                          const std::function<std::int64_t()>& clock, std::int64_t activation_budget_seconds,
+                          const ProjectionObservation* trigger, bool allow_new_activation) {
     if (now <= 0 || release.empty() || activation_budget_seconds < 1 || activation_budget_seconds > 3000)
         throw std::invalid_argument("reconciliation requires time, release and a 1-3000 second activation budget");
     auto anchor_wall = now;
@@ -22,17 +23,48 @@ ReconcileResult reconcile(ReconcileBackend& io, std::int64_t now, const std::str
         return projected;
     };
     auto snapshot = io.read();
+    if (trigger && (trigger->version < snapshot.state.activation.projection_version ||
+                    trigger->source_timestamp_ms < snapshot.state.activation.source_timestamp_ms)) {
+        const auto& activation = snapshot.state.activation.activation;
+        const auto& run = snapshot.state.run;
+        const bool reserved = trigger->active.value_or(false) && activation && run &&
+            run->phase == RunPhase::reserved && run->activation_id == activation->id;
+        const bool same_wake = reserved && (trigger->reported_session_id.empty()
+            ? trigger->ready_at_ms / 1000 == activation->started_at : trigger->reported_session_id == activation->id);
+        if (!same_wake) return ReconcileResult::settled;
+    }
     auto current = CurrentLifecycle::unavailable;
     bool simulation_bound = false;
     auto readiness_expires_at = std::chrono::steady_clock::time_point::max();
     const auto supported = io.supported();
     if (supported && !*supported) current = CurrentLifecycle::inactive;
     if (supported && *supported) {
-        const auto projection = io.projection();
+        auto projection = io.projection();
+        if (trigger) {
+            if (!projection || projection->version < trigger->version)
+                throw std::runtime_error("committed device projection is not yet readable");
+            if (projection->source_timestamp_ms < trigger->source_timestamp_ms ||
+                (projection->version == trigger->version && projection->source_timestamp_ms != trigger->source_timestamp_ms))
+                return ReconcileResult::settled;
+            if (projection->active.value_or(false)) {
+                if (!trigger->active.value_or(false) || projection->reported_session_id != trigger->reported_session_id)
+                    return ReconcileResult::settled;
+                projection->ready_at_ms = trigger->ready_at_ms;
+            }
+        }
         if (projection && projection->active) {
             simulation_bound = projection->simulation_bound;
-            const auto change = observe_activation(snapshot.state.activation, *projection, now, activation_budget_seconds, [&] { return io.identity(); });
-            if (change != ActivationChange::unverified && change != ActivationChange::stale) {
+            const auto& observed = snapshot.state.activation;
+            const bool new_activation = *projection->active && (projection->simulation
+                ? !observed.activation || observed.activation->id != projection->simulation->session_id
+                : !observed.active);
+            if (new_activation && !allow_new_activation) {
+                // Repair may revoke an obsolete assignment but only a lifecycle
+                // event can consume the next verified activation edge.
+                current = CurrentLifecycle::inactive;
+            } else if (const auto change = observe_activation(snapshot.state.activation, *projection, now,
+                           activation_budget_seconds, [&] { return io.identity(); });
+                       change != ActivationChange::unverified && change != ActivationChange::stale) {
                 current = *projection->active ? CurrentLifecycle::active : CurrentLifecycle::inactive;
                 if (projection->simulation) readiness_expires_at = projection->simulation->expires_at;
                 snapshot.verified_at = now;
@@ -72,6 +104,7 @@ ReconcileResult reconcile(ReconcileBackend& io, std::int64_t now, const std::str
         // launch. Never retry it or let it block the new activation forever.
         // The next conditional write revokes its assignment; late results
         // and any leftover compute are handled as unassigned/orphaned VMs.
+        io.arm_fenced_cleanup(*snapshot.state.run, decision_time);
         snapshot.state.run.reset();
         snapshot.stop_requested_at = 0;
     }
@@ -93,6 +126,7 @@ ReconcileResult reconcile(ReconcileBackend& io, std::int64_t now, const std::str
         // authenticated runtime identity and attach it to this reservation.
         if (saved_run.phase == RunPhase::stopping || current != CurrentLifecycle::active)
             return ReconcileResult::settled;
+        io.arm_launch(saved_run, snapshot.state.activation.activation->deadline, decision_time);
         const auto before_launch = current_time();
         // A fresh read on the next pass can still authorize the reservation.
         // No launch is dispatched on this pass once its readiness expires.
@@ -137,6 +171,7 @@ ReconcileResult reconcile(ReconcileBackend& io, std::int64_t now, const std::str
         latest.state.run->phase = RunPhase::stopping;
         confirm_run_stopped(latest.state, saved_run.run_id, saved_run.microvm_id);
         if (!io.save(latest, now, latest.verified_at)) return ReconcileResult::conflict;
+        io.run_finished(saved_run);
         return ReconcileResult::again;
     }
     if (saved_run.phase != RunPhase::stopping &&

@@ -84,9 +84,9 @@ configuration field: the saved absolute deadline remains authoritative. See the
 A fenced launch with no known MicroVM ID remains reserved for its activation.
 A later directly observed and unexpired TBot activation may supersede that unknown
 reservation with a conditionally persisted new run. The old request is never
-retried; late results cannot alter the replacement, and leftover instances are
-handled as orphans by the controller/watch. This is assignment revocation, not
-proof that compute is off. Runs with a known MicroVM ID retain that identity
+retried; late results cannot alter the replacement, and the controller retains
+scoped recovery for the superseded launch. Assignment revocation leaves compute
+recovery pending. Runs with a known MicroVM ID retain that identity
 until terminal state is confirmed. Virtual quad also retains an unidentified
 reservation across session changes. The controller binds an identifiable orphan
 to its fenced reservation before termination. If no VM identity becomes known,
@@ -102,9 +102,10 @@ An initially active projection without an earlier inactive observation also
 fails closed. The controller rejects missing, repeated or older Sparkplug
 source timestamps as transition evidence, including old last-will timestamps;
 the shadow's own version alone cannot rule out a replayed source message. The
-budget begins at the last verified inactive observation, a conservative lower
-bound on the transition time. Long controller outages or clock irregularities
-can therefore shorten the remaining budget or require another transition.
+budget begins at the ready transition's Sparkplug source time, capped by
+Witness's recorded ingest time. Replay retains the original transition time.
+If the deadline has already passed when the controller verifies the event, the
+activation expires without starting a VM.
 
 For virtual quad, the controller and runtime use the verified operational
 simulation shadow together with the matching REDCON 1 Sparkplug projection.
@@ -121,13 +122,11 @@ run identity clears the old endpoint and sample before publishing the new run.
 Late responses from superseded runs cannot restore either. Orphan termination
 and launch reconciliation remain controller responsibilities.
 
-The independent [witness shutdown watch](../components/witness.md#agent-shutdown-watch) is an
-operator-approved stop-only repair path. It reads this shadow and requests
-MicroVM termination after a grace period; it never writes agent status or
-creates activations. It also checks persisted deadlines when the controller
-has stopped updating lifecycle state. For assigned runs, the operator limited
-watch shutdown evidence to an off agent shadow or an expired deadline;
-Sparkplug inactivity alone does not authorize watch termination.
+The independent [Witness shutdown watch](../components/witness.md#agent-shutdown-watch)
+receives one-time checks for the recorded Thing, activation and run. Its stop-only
+authority uses a verified off agent shadow or an expired persisted deadline after
+the grace period. The controller remains the operational shadow writer and launch
+authority.
 
 The JSON Schema checks structure and lifecycle/endpoint constraints. Dynamic
 identity equality, monotonic deadlines, elapsed time, freshness, and conditional

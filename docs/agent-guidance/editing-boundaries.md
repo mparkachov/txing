@@ -23,6 +23,13 @@ tooling, shell, infrastructure, or future-work implementation.
 - Do not read from, copy from, execute from, or depend on files outside this
   repository unless the user provides their content or explicitly asks to vendor
   them into the repository.
+- Run `container` and `just` as standalone shell tool calls with the bare
+  executable name and literal arguments, such as `container system status`
+  or `just agent::test`. This matches the current Codex command-prefix rules.
+  Set the working directory through the tool's `workdir` field. Keep shell
+  wrappers, substitutions, globs, pipelines, redirections, and other commands
+  in separate calls. If a bundled invocation reports a permission error,
+  rerun the command directly before treating it as blocked.
 - `just` recipe arguments are positional. For example, use
   `just unit::board::role-policy unit-bl95f2`, not
   `just unit::board::role-policy thing_id=unit-bl95f2`.

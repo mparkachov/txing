@@ -42,6 +42,8 @@ struct Fake : ReconcileBackend {
     std::string request(const std::string& run, const Activation& activation, std::int64_t) override {
         return run + ":" + activation.id + ":" + std::to_string(activation.deadline);
     }
+    void arm_launch(const RunReservation&, std::int64_t, std::int64_t) override {}
+    void arm_fenced_cleanup(const RunReservation&, std::int64_t) override {}
     CloudRun launch(const RunReservation& run) override {
         std::lock_guard<std::mutex> lock(mutex);
         ++launches;
@@ -140,13 +142,13 @@ void tests() {
 
     Fake accelerated;
     reconcile(accelerated, 100, "1.0.0", {}, 180);
-    accelerated.observed = ProjectionObservation{2, true, 2000};
+    accelerated.observed = ProjectionObservation{2, true, 2000, 1, {}, false, 100000};
     reconcile(accelerated, 101, "1.0.0", {}, 180);
     accelerated.host.state = "RUNNING";
     reconcile(accelerated, 102, "1.0.0", {}, 180);
     const auto activation = accelerated.stored.state.activation.activation->id;
     require(accelerated.stored.state.activation.activation->deadline == 280 && accelerated.launches == 1,
-            "accelerated activation ignored the configured budget or inactive observation time");
+            "accelerated activation ignored the configured budget or recorded wake time");
     accelerated.host.state = "TERMINATED";
     reconcile(accelerated, 140, "1.0.0", {}, 3000);
     accelerated.host = {"vm-2", "RUNNING", "replacement"};
@@ -168,7 +170,7 @@ void tests() {
             "continuously active device rolled over after accelerated expiry");
     accelerated.observed = ProjectionObservation{4, false, 4000};
     reconcile(accelerated, 283, "2.0.0", {}, 60);
-    accelerated.observed = ProjectionObservation{5, true, 5000};
+    accelerated.observed = ProjectionObservation{5, true, 5000, 1, {}, false, 283000};
     reconcile(accelerated, 284, "2.0.0", {}, 60);
     require(accelerated.launches == 3 && accelerated.stored.state.activation.activation->id != activation &&
             accelerated.stored.state.activation.activation->deadline == 343,
@@ -207,7 +209,7 @@ void tests() {
     Fake io;
     require(reconcile(io, 100, "1.0.0") == ReconcileResult::settled && !io.stored.state.run,
             "inactive device launched");
-    io.observed = ProjectionObservation{2, true, 2000};
+    io.observed = ProjectionObservation{2, true, 2000, 1, {}, false, 100000};
     io.ambiguous = true;
     bool failed = false;
     try { reconcile(io, 101, "1.0.0"); }
@@ -236,7 +238,7 @@ void tests() {
             "temporary verification failure replaced a healthy host");
     Fake verification_timeout;
     reconcile(verification_timeout, 100, "1.0.0");
-    verification_timeout.observed = ProjectionObservation{2, true, 2000};
+    verification_timeout.observed = ProjectionObservation{2, true, 2000, 1, {}, false, 100000};
     reconcile(verification_timeout, 101, "1.0.0");
     verification_timeout.host.state = "RUNNING";
     reconcile(verification_timeout, 102, "1.0.0");
@@ -254,7 +256,7 @@ void tests() {
             "verification timeout did not fence the VM without inventing an inactive transition");
     Fake runtime_independent;
     reconcile(runtime_independent, 100, "1.0.0");
-    runtime_independent.observed = ProjectionObservation{2, true, 2000};
+    runtime_independent.observed = ProjectionObservation{2, true, 2000, 1, {}, false, 100000};
     reconcile(runtime_independent, 101, "1.0.0");
     runtime_independent.host.state = "RUNNING";
     reconcile(runtime_independent, 102, "1.0.0");
@@ -270,7 +272,7 @@ void tests() {
     require(runtime_independent.terminations == 1, "stale runtime evidence did not fence the VM");
     Fake slow_verification;
     reconcile(slow_verification, 100, "1.0.0");
-    slow_verification.observed = ProjectionObservation{2, true, 2000};
+    slow_verification.observed = ProjectionObservation{2, true, 2000, 1, {}, false, 100000};
     reconcile(slow_verification, 101, "1.0.0");
     slow_verification.host.state = "RUNNING";
     reconcile(slow_verification, 102, "1.0.0");
@@ -284,7 +286,7 @@ void tests() {
             "slow stale verification did not stop the VM or incorrectly created an inactive edge");
     Fake recovered_verification;
     reconcile(recovered_verification, 100, "1.0.0");
-    recovered_verification.observed = ProjectionObservation{2, true, 2000};
+    recovered_verification.observed = ProjectionObservation{2, true, 2000, 1, {}, false, 100000};
     reconcile(recovered_verification, 101, "1.0.0");
     recovered_verification.host.state = "RUNNING";
     reconcile(recovered_verification, 102, "1.0.0");
@@ -302,7 +304,7 @@ void tests() {
     require(recovered_verification.terminations == 1, "a second verification outage did not stop the VM");
     Fake verification_clock;
     reconcile(verification_clock, 100, "1.0.0");
-    verification_clock.observed = ProjectionObservation{2, true, 2000};
+    verification_clock.observed = ProjectionObservation{2, true, 2000, 1, {}, false, 100000};
     reconcile(verification_clock, 101, "1.0.0");
     verification_clock.host.state = "RUNNING";
     reconcile(verification_clock, 102, "1.0.0");
@@ -388,7 +390,7 @@ void tests() {
     for (const bool expires : {false, true}) {
         Fake uncertain;
         reconcile(uncertain, 100, "1.0.0");
-        uncertain.observed = ProjectionObservation{2, true, 2000};
+        uncertain.observed = ProjectionObservation{2, true, 2000, 1, {}, false, 100000};
         uncertain.ambiguous = true;
         try { reconcile(uncertain, 101, "1.0.0"); }
         catch (const std::runtime_error&) {}
@@ -409,7 +411,7 @@ void tests() {
     for (const bool known_id : {false, true}) {
         Fake reactivated;
         reconcile(reactivated, 100, "1.0.0");
-        reactivated.observed = ProjectionObservation{2, true, 2000};
+        reactivated.observed = ProjectionObservation{2, true, 2000, 1, {}, false, 100000};
         reactivated.ambiguous = !known_id;
         try { reconcile(reactivated, 101, "1.0.0"); }
         catch (const std::runtime_error&) {}
@@ -419,7 +421,7 @@ void tests() {
         require(reactivated.stored.state.run->run_id == old_run.run_id &&
                 reactivated.stored.state.run->phase == RunPhase::stopping,
                 "inactive observation discarded a launch before a new activation");
-        reactivated.observed = ProjectionObservation{4, true, 4000};
+        reactivated.observed = ProjectionObservation{4, true, 4000, 1, {}, false, 103000};
         if (known_id) {
             reconcile(reactivated, 104, "2.0.0");
             require(reactivated.launches == 1 && reactivated.stored.state.run->run_id == old_run.run_id,
@@ -446,10 +448,10 @@ void tests() {
     }
     Fake late_superseded;
     reconcile(late_superseded, 100, "1.0.0");
-    late_superseded.observed = ProjectionObservation{2, true, 2000};
+    late_superseded.observed = ProjectionObservation{2, true, 2000, 1, {}, false, 100000};
     late_superseded.during_launch = [](ControllerSnapshot& value) {
         observe_activation(value.state.activation, {3, false, 3000}, 102, 3000, {});
-        observe_activation(value.state.activation, {4, true, 4000}, 103, 3000, [] { return "new-activation"; });
+        observe_activation(value.state.activation, {4, true, 4000, 1, {}, false, 103000}, 103, 3000, [] { return "new-activation"; });
         value.state.run.reset();
         reserve_run(value.state, CurrentLifecycle::active, 103, "new-run", "2.0.0", "new-request");
         accept_launch(value.state, "new-run", "vm-2", true, CurrentLifecycle::active, 103);
@@ -458,32 +460,32 @@ void tests() {
     reconcile(late_superseded, 101, "1.0.0");
     require(late_superseded.terminations == 1 && late_superseded.stored.state.run->run_id == "new-run" &&
             late_superseded.stored.state.run->microvm_id == "vm-2" &&
-            late_superseded.stored.state.activation.activation->deadline == 3102,
+            late_superseded.stored.state.activation.activation->deadline == 3103,
             "late launch response did not terminate the old VM while preserving the replacement");
     Fake expired_reactivation;
     reconcile(expired_reactivation, 100, "1.0.0");
-    expired_reactivation.observed = ProjectionObservation{2, true, 2000};
+    expired_reactivation.observed = ProjectionObservation{2, true, 2000, 1, {}, false, 100000};
     expired_reactivation.ambiguous = true;
     try { reconcile(expired_reactivation, 101, "1.0.0"); }
     catch (const std::runtime_error&) {}
     const auto unresolved_run = expired_reactivation.stored.state.run->run_id;
     expired_reactivation.observed = ProjectionObservation{3, false, 3000};
     reconcile(expired_reactivation, 103, "1.0.0");
-    expired_reactivation.observed = ProjectionObservation{4, true, 4000};
+    expired_reactivation.observed = ProjectionObservation{4, true, 4000, 1, {}, false, 103000};
     reconcile(expired_reactivation, 3200, "2.0.0");
     require(expired_reactivation.launches == 1 && expired_reactivation.stored.state.run->run_id == unresolved_run &&
             expired_reactivation.stored.state.activation.activation->deadline == 3103,
             "an expired later activation discarded the fence or created a new launch budget");
     Fake expires_before_launch;
     reconcile(expires_before_launch, 100, "1.0.0");
-    expires_before_launch.observed = ProjectionObservation{2, true, 2000};
+    expires_before_launch.observed = ProjectionObservation{2, true, 2000, 1, {}, false, 100000};
     reconcile(expires_before_launch, 101, "1.0.0", [] { return 3100; });
     require(expires_before_launch.launches == 0 && expires_before_launch.stored.state.run &&
             expires_before_launch.stored.state.run->phase == RunPhase::stopping,
             "a deadline crossed during reservation still issued a launch");
     Fake expires_during_launch;
     reconcile(expires_during_launch, 100, "1.0.0");
-    expires_during_launch.observed = ProjectionObservation{2, true, 2000};
+    expires_during_launch.observed = ProjectionObservation{2, true, 2000, 1, {}, false, 100000};
     unsigned clock_reads = 0;
     reconcile(expires_during_launch, 101, "1.0.0", [&] { return ++clock_reads == 1 ? 101 : 3100; });
     require(expires_during_launch.launches == 1 && expires_during_launch.terminations == 1 &&
@@ -492,7 +494,7 @@ void tests() {
             "a launch response after the deadline was accepted instead of being fenced and terminated");
     Fake conflict_after_expiry;
     reconcile(conflict_after_expiry, 100, "1.0.0");
-    conflict_after_expiry.observed = ProjectionObservation{2, true, 2000};
+    conflict_after_expiry.observed = ProjectionObservation{2, true, 2000, 1, {}, false, 100000};
     conflict_after_expiry.conflict_after_launch = true;
     unsigned conflict_clock = 0;
     reconcile(conflict_after_expiry, 101, "1.0.0", [&] { return ++conflict_clock == 1 ? 101 : 3100; });
@@ -502,7 +504,7 @@ void tests() {
             "a conditional-write conflict lost a late VM identity before termination");
     Fake takeover;
     reconcile(takeover, 100, "1.0.0");
-    takeover.observed = ProjectionObservation{2, true, 2000};
+    takeover.observed = ProjectionObservation{2, true, 2000, 1, {}, false, 100000};
     takeover.conflict_after_launch = true; takeover.takeover_on_conflict = true;
     reconcile(takeover, 101, "1.0.0");
     require(takeover.terminations == 0 && takeover.stored.state.run->run_id == "newer-run" &&
@@ -510,7 +512,7 @@ void tests() {
             "a late launch response terminated a VM named by a newer reservation");
     Fake clock_reversal;
     reconcile(clock_reversal, 100, "1.0.0");
-    clock_reversal.observed = ProjectionObservation{2, true, 2000};
+    clock_reversal.observed = ProjectionObservation{2, true, 2000, 1, {}, false, 100000};
     unsigned reversal_reads = 0;
     reconcile(clock_reversal, 101, "1.0.0", [&]() -> std::int64_t {
         if (++reversal_reads == 1) return 3099;
@@ -521,7 +523,7 @@ void tests() {
             "wall-clock reversal extended the deadline across a delayed launch response");
     Fake expires_during_assignment;
     reconcile(expires_during_assignment, 100, "1.0.0");
-    expires_during_assignment.observed = ProjectionObservation{2, true, 2000};
+    expires_during_assignment.observed = ProjectionObservation{2, true, 2000, 1, {}, false, 100000};
     reconcile(expires_during_assignment, 101, "1.0.0");
     expires_during_assignment.host.state = "RUNNING";
     reconcile(expires_during_assignment, 102, "1.0.0", [] { return 3100; });
@@ -530,7 +532,7 @@ void tests() {
             "a VM was assigned after its activation deadline");
     Fake stale_verification;
     reconcile(stale_verification, 100, "1.0.0");
-    stale_verification.observed = ProjectionObservation{2, true, 2000};
+    stale_verification.observed = ProjectionObservation{2, true, 2000, 1, {}, false, 100000};
     reconcile(stale_verification, 101, "1.0.0");
     stale_verification.host.state = "RUNNING";
     unsigned stale_reads = 0;
@@ -539,7 +541,7 @@ void tests() {
             "an old lifecycle observation was promoted to a freshly verified assignment");
     Fake concurrent;
     reconcile(concurrent, 100, "1.0.0");
-    concurrent.observed = ProjectionObservation{2, true, 2000};
+    concurrent.observed = ProjectionObservation{2, true, 2000, 1, {}, false, 100000};
     std::atomic<bool> go{false}, failed_concurrent{false};
     auto delivery = [&] {
         while (!go.load()) std::this_thread::yield();

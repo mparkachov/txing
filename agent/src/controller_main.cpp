@@ -74,7 +74,10 @@ int main() {
         client_config.retryStrategy = Aws::MakeShared<Aws::Client::DefaultRetryStrategy>("agent-controller", 1);
         txing::agent::ControllerConfig config{{env("TXING_AGENT_IMAGE"), env("TXING_AGENT_IMAGE_VERSION"),
             env("TXING_AGENT_EXECUTION_ROLE"), env("TXING_AGENT_LOG_GROUP"), "eu-central-1"}, env("TXING_AGENT_RELEASE"),
-            txing::agent::controller_activation_budget(env("TXING_AGENT_ACTIVATION_BUDGET_SECONDS"))};
+            txing::agent::controller_activation_budget(env("TXING_AGENT_ACTIVATION_BUDGET_SECONDS")),
+            {env("TXING_AGENT_SCHEDULE_GROUP"), env("TXING_AGENT_SCHEDULE_ROLE"),
+             env("TXING_AGENT_FUNCTION_PREFIX") + env("AWS_LAMBDA_FUNCTION_NAME"),
+             env("TXING_AGENT_WITNESS_FUNCTION"), env("TXING_AGENT_FAILURE_QUEUE")}};
         const auto base = "http://" + runtime + "/2018-06-01/runtime/invocation/";
         while (true) {
             const auto event = http(base + "next", nullptr);

@@ -40,7 +40,7 @@ class RuntimeFixture(BaseHTTPRequestHandler):
 
 
 class ControllerRuntimeTests(unittest.TestCase):
-    def run_fixture(self, automation, image="", event=b'{"source":"aws.events"}'):
+    def run_fixture(self, automation, image="", event=b'{"source":"txing.agent.drain"}'):
         server = ThreadingHTTPServer(("127.0.0.1", 0), RuntimeFixture)
         server.daemon_threads = True
         server.delivered, server.result = False, None

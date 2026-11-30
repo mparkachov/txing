@@ -19,8 +19,9 @@ Keep it short: durable technical details live in focused docs and subproject
 - Prioritize consistency across device types in behavior and visual presentation.
   Reuse shared controls, indicators, and diagnostics. Check existing device
   views for regressions when changing a shared interface.
-- Use Apple Container for local container builds. See
-  `docs/agent-guidance/editing-boundaries.md` for tooling guidance.
+- Use Apple Container for local container builds. Invoke `container` and `just`
+  directly in separate shell tool calls so their command-prefix rules apply.
+  See [tooling guidance](docs/agent-guidance/editing-boundaries.md#repository-and-build-rules).
 
 ## Repository map
 
