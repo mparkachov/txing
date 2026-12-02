@@ -274,6 +274,7 @@ class DeviceManifest:
     repo_root: Path
     board_video_channel_template: str | None = None
     mavlink_channel_template: str | None = None
+    agent_conversation_channel_template: str | None = None
 
     @property
     def device_dir(self) -> Path:
@@ -310,6 +311,12 @@ class DeviceManifest:
 
     def render_mavlink_channel_name(self, *, device_id: str) -> str | None:
         template = self.mavlink_channel_template
+        if template is None:
+            return None
+        return template.format(device_id=device_id)
+
+    def render_agent_conversation_channel_name(self, *, device_id: str) -> str | None:
+        template = self.agent_conversation_channel_template
         if template is None:
             return None
         return template.format(device_id=device_id)
@@ -408,6 +415,7 @@ def _load_manifest(
     resources = raw.get("resources")
     board_video_channel_template: str | None = None
     mavlink_channel_template: str | None = None
+    agent_conversation_channel_template: str | None = None
     if resources is not None:
         if not isinstance(resources, dict):
             raise DeviceManifestError(
@@ -435,6 +443,15 @@ def _load_manifest(
                 "channel_name",
                 manifest_file=manifest_file,
             )
+        conversation = resources.get("agent_conversation")
+        if conversation is not None:
+            if not isinstance(conversation, dict):
+                raise DeviceManifestError(
+                    f"{manifest_file} field 'resources.agent_conversation' must be a table"
+                )
+            agent_conversation_channel_template = _require_text(
+                conversation, "channel_name", manifest_file=manifest_file
+            )
     if "mavlink" in capabilities and mavlink_channel_template is None:
         raise DeviceManifestError(
             f"{manifest_file} capability 'mavlink' requires resources.mavlink.channel_name"
@@ -459,6 +476,7 @@ def _load_manifest(
         repo_root=repo_root,
         board_video_channel_template=board_video_channel_template,
         mavlink_channel_template=mavlink_channel_template,
+        agent_conversation_channel_template=agent_conversation_channel_template,
     )
 
 

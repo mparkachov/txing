@@ -142,6 +142,37 @@ void device_run(const MicrovmRun& run, MicrovmApplication& application, const st
     const bool allows_control = selected.allows_control;
     Session session(std::move(selected), [credentials] { return make_kvs_transport(credentials); },
                     application, std::chrono::steady_clock::now());
+    std::unique_ptr<ConversationMaster> conversation;
+    if (deadline && !run.run_id.empty()) {
+        const auto active = [](const Lifecycle& state, Time now) {
+            return state.born && state.redcon <= 2 && now < state.expires_at;
+        };
+        auto authorized = [&, active] {
+            const auto now = std::chrono::steady_clock::now();
+            const auto wall = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            const auto state = lifecycle.latest();
+            return !application.stopping() && !deadline->expired(wall, now) && state &&
+                   now >= state->second && now - state->second < 15s && active(state->first, now);
+        };
+        auto verifier = std::make_shared<AwsDevice>(credentials, config);
+        auto verify_assignment = [&, active, verifier = std::move(verifier)] {
+            if (verifier->agent_device_type(run.thing) != type) return false;
+            const auto projection = verifier->projection(run.thing, type);
+            const auto state = assigned_run_lifecycle(
+                run, projection, parse_controller_shadow(verifier->agent_shadow(run.thing)).state);
+            return active(state, std::chrono::steady_clock::now());
+        };
+        try {
+            conversation = std::make_unique<ConversationMaster>(
+                TransportConfig{run.thing + "-agent-conversation", run.region, conversation_channel_label, ca,
+                                Media::data, Role::master},
+                run.thing, run.run_id, credentials, std::move(authorized), std::move(verify_assignment),
+                office_conversation_authenticator(run.region, ca, credentials));
+        } catch (const std::exception&) {
+            std::cerr << "conversation initialization failed\n";
+        }
+    }
     application.actions(&session, allows_control);
     try {
         auto report_at = std::chrono::steady_clock::now();
@@ -169,11 +200,16 @@ void device_run(const MicrovmRun& run, MicrovmApplication& application, const st
             }
             std::this_thread::sleep_for(20ms);
         }
+        if (conversation) conversation->stop();
         application.authorized(false);
         session.shutdown(application.stopping() ? "hosting shutdown" : expired ? "activation deadline expired" : "lifecycle or assignment shutdown");
         application.actions(nullptr);
         application.stopped(session.stop_reason());
-    } catch (...) { application.actions(nullptr); throw; }
+    } catch (...) {
+        if (conversation) conversation->stop();
+        application.actions(nullptr);
+        throw;
+    }
 }
 }
 

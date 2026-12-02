@@ -87,6 +87,13 @@ class TypeCatalogTests(unittest.TestCase):
                 deployed[name] = json.loads(deployed[name])
         self.assertEqual(expected, deployed)
 
+    def test_tbot_conversation_channel_matches_deployed_catalog(self) -> None:
+        record = build_type_records(repo_root=REPO_ROOT)[device_type_path("raspi", "tbot")]
+        channel = record["resources"]["agentConversation"]["channelName"]
+        source = (REPO_ROOT / "shared/aws/template.yaml").read_text(encoding="utf-8")
+        block = source.split("  TBotTypeCatalogV2:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn(f'resources/agentConversation/channelName: "{channel}"', block)
+
     def test_expected_records_contain_only_type_catalog_and_compatibility(self) -> None:
         records = build_type_records(repo_root=REPO_ROOT)
 
@@ -187,6 +194,7 @@ class TypeCatalogTests(unittest.TestCase):
             {
                 "boardVideo": {"channelName": "{device_id}-board-video"},
                 "mavlink": {"channelName": "{device_id}-mavlink"},
+                "agentConversation": {"channelName": "{device_id}-agent-conversation"},
             },
         )
         self.assertEqual(tbot_record["web"], {"adapter": "web/tbot-adapter.tsx"})
@@ -367,6 +375,10 @@ class TypeCatalogTests(unittest.TestCase):
         self.assertEqual(
             ssm.parameters["/txing/town/raspi/tbot/resources/mavlink/channelName"],
             "{device_id}-mavlink",
+        )
+        self.assertEqual(
+            ssm.parameters["/txing/town/raspi/tbot/resources/agentConversation/channelName"],
+            "{device_id}-agent-conversation",
         )
         self.assertNotIn(
             "/txing/town/raspi/tbot/redconMetricRules/1",

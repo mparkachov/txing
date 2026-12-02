@@ -668,6 +668,25 @@ class AwsTemplatePolicyTests(unittest.TestCase):
         self.assertIn("kinesisvideo:ConnectAsMaster", device_statement)
         self.assertNotIn("kinesisvideo:ConnectAsViewer", device_statement)
 
+    def test_agent_has_scoped_conversation_and_cognito_permissions(self) -> None:
+        template = (REPO_ROOT / "agent/stack.yaml").read_text(encoding="utf-8")
+        role = template.split("  ExecutionRole:\n", 1)[1].split("  ControllerRole:\n", 1)[0]
+        master = role.split("Sid: OfficeConversationMaster", 1)[1].split("Sid: OfficeConversationCognito", 1)[0]
+        self.assertIn("kinesisvideo:ConnectAsMaster", master)
+        self.assertNotIn("kinesisvideo:CreateSignalingChannel", role)
+        self.assertEqual(
+            [line.strip().split(":channel/", 1)[1].removesuffix("'")
+             for line in master.splitlines() if ":channel/" in line],
+            ["tbot-*-agent-conversation/*", "virtual-quad-*-agent-conversation/*"],
+        )
+        cognito = role.split("Sid: OfficeConversationCognito", 1)[1].split("- Effect: Allow", 1)[0]
+        self.assertIn("Action: ssm:GetParameters", cognito)
+        self.assertEqual(
+            [line.strip().split(":parameter/", 1)[1].removesuffix("'")
+             for line in cognito.splitlines() if ":parameter/" in line],
+            ["txing/stack/WebCognitoUserPoolId", "txing/stack/WebCognitoUserPoolClientId"],
+        )
+
     def test_template_defines_rig_daemon_credential_resources(self) -> None:
         template = _template_text()
 

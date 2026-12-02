@@ -115,22 +115,7 @@ private:
         if (stopping_) return;
         check_kvs(signalingClientFetchSync(signaling_), "signalingClientFetchSync");
         if (stopping_) return;
-        RtcConfiguration rtc{};
-        rtc.iceTransportPolicy = config_.force_relay ? ICE_TRANSPORT_POLICY_RELAY : ICE_TRANSPORT_POLICY_ALL;
-        const auto stun = "stun:stun.kinesisvideo." + config_.region + ".amazonaws.com:443";
-        copy(rtc.iceServers[0].urls, stun);
-        UINT32 count = 0, next = 1;
-        check_kvs(signalingClientGetIceConfigInfoCount(signaling_, &count), "signalingClientGetIceConfigInfoCount");
-        for (UINT32 i = 0; i < count && next < MAX_ICE_SERVERS_COUNT; ++i) {
-            PIceConfigInfo info = nullptr;
-            check_kvs(signalingClientGetIceConfigInfo(signaling_, i, &info), "signalingClientGetIceConfigInfo");
-            if (!info) continue;
-            for (UINT32 j = 0; j < info->uriCount && next < MAX_ICE_SERVERS_COUNT; ++j, ++next) {
-                copy(rtc.iceServers[next].urls, info->uris[j]);
-                copy(rtc.iceServers[next].username, info->userName);
-                copy(rtc.iceServers[next].credential, info->password);
-            }
-        }
+        auto rtc = kvs_ice_configuration(signaling_, config_);
         peer_ = std::make_unique<Peer>(config_, rtc, events_, [this](std::string candidate) {
             queue({SIGNALING_MESSAGE_TYPE_ICE_CANDIDATE, std::move(candidate), false});
         }, [this](Connection state) {
@@ -232,6 +217,25 @@ private:
     UINT64 peer_id_ = 0;
     std::thread worker_;
 };
+}
+RtcConfiguration kvs_ice_configuration(SIGNALING_CLIENT_HANDLE signaling, const TransportConfig& config) {
+    RtcConfiguration rtc{};
+    rtc.iceTransportPolicy = config.force_relay ? ICE_TRANSPORT_POLICY_RELAY : ICE_TRANSPORT_POLICY_ALL;
+    const auto stun = "stun:stun.kinesisvideo." + config.region + ".amazonaws.com:443";
+    copy(rtc.iceServers[0].urls, stun);
+    UINT32 count = 0, next = 1;
+    check_kvs(signalingClientGetIceConfigInfoCount(signaling, &count), "signalingClientGetIceConfigInfoCount");
+    for (UINT32 i = 0; i < count && next < MAX_ICE_SERVERS_COUNT; ++i) {
+        PIceConfigInfo info = nullptr;
+        check_kvs(signalingClientGetIceConfigInfo(signaling, i, &info), "signalingClientGetIceConfigInfo");
+        if (!info) continue;
+        for (UINT32 j = 0; j < info->uriCount && next < MAX_ICE_SERVERS_COUNT; ++j, ++next) {
+            copy(rtc.iceServers[next].urls, info->uris[j]);
+            copy(rtc.iceServers[next].username, info->userName);
+            copy(rtc.iceServers[next].credential, info->password);
+        }
+    }
+    return rtc;
 }
 std::unique_ptr<Transport> make_kvs_transport(std::shared_ptr<Aws::Auth::AWSCredentialsProvider> p) {
     return std::make_unique<KvsTransport>(std::move(p));

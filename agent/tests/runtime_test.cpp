@@ -601,6 +601,8 @@ void assigned_cloud_streams() {
 void sdk_peers();
 void sdk_manual();
 void sdk_concurrent_data_channel();
+void sdk_conversation_cognito();
+namespace txing::agent { void test_conversation_master(); }
 int main() {
     // Every SDK configuration read in tests stays inside repository scratch.
     const auto scratch = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "tmp/agent-test";
@@ -624,7 +626,8 @@ int main() {
             {"bounded video", bounded_video}, {"credentials and errors", credentials_and_errors},
             {"SDK credential chain", sdk_credential_chain}, {"projected lifecycle", projected_lifecycle}, {"assigned cloud streams", assigned_cloud_streams}, {"controller shadow", controller_shadow}, {"cloud launch request", cloud_launch_request}, {"known assignment drain", known_assignment_drain}, {"runtime sampling", runtime_sampling},
             {"real SDK peers", sdk_peers}, {"real SDK manual UDP", sdk_manual},
-            {"real SDK concurrent data channel", sdk_concurrent_data_channel}}) {
+            {"real SDK concurrent data channel", sdk_concurrent_data_channel},
+            {"Office conversation master", test_conversation_master}, {"Office Cognito access tokens", sdk_conversation_cognito}}) {
             test.second(); std::cout << "PASS " << test.first << std::endl;
         }
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; result = 1; }

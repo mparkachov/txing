@@ -25,6 +25,7 @@ struct TransportConfig {
     Media media = Media::data;
     Role role = Role::viewer;
     bool force_relay = false;
+    std::size_t max_data_bytes = 4096;
 };
 struct Profile {
     TransportConfig telemetry, video;

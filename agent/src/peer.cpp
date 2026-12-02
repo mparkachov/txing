@@ -39,15 +39,18 @@ struct Peer::Impl {
         ++s.received; s.received_bytes += size;
         if (binary) ++s.binary_received;
         try {
-            if (size > 4096) { s.on_state(Connection::failed); return; }
+            if (size > s.config.max_data_bytes) { s.on_state(Connection::failed); return; }
             if (s.events.data) s.events.data(Bytes(bytes, bytes + size), binary);
         } catch (...) { s.on_state(Connection::failed); }
     }
     static void incoming_channel(UINT64 p, PRtcDataChannel channel) noexcept {
         auto& s = self(p);
-        if (s.config.label != channel->name) { s.on_state(Connection::failed); return; }
+        PRtcDataChannel empty = nullptr;
+        if (s.config.label != channel->name || !s.channel.compare_exchange_strong(empty, channel)) {
+            s.on_state(Connection::failed);
+            return;
+        }
         // Peer is only destroyed after its transport stops all senders.
-        s.channel = channel;
         dataChannelOnMessage(channel, p, message);
         s.on_state(Connection::connected);
     }
@@ -119,7 +122,7 @@ bool Peer::send(const Bytes& bytes, bool binary) {
     auto& s = *impl_;
     std::lock_guard<std::mutex> lock(s.mutex);
     auto channel = s.channel.load();
-    if (!channel || bytes.size() > 4096) return false;
+    if (!channel || bytes.size() > s.config.max_data_bytes) return false;
     const auto status = dataChannelSend(channel, binary, const_cast<PBYTE>(bytes.data()), bytes.size());
     s.last_send_status = status;
     if (STATUS_FAILED(status)) { ++s.send_failures; return false; }

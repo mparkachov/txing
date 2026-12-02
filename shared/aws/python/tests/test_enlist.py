@@ -215,6 +215,7 @@ class _FakeIotDataClient:
 class _FakeKinesisVideoClient:
     def __init__(self) -> None:
         self.channels: set[str] = set()
+        self.create_requests: list[dict[str, Any]] = []
 
     def describe_signaling_channel(self, *, ChannelName: str) -> dict[str, Any]:
         if ChannelName not in self.channels:
@@ -226,7 +227,8 @@ class _FakeKinesisVideoClient:
             }
         }
 
-    def create_signaling_channel(self, *, ChannelName: str, **_kwargs: Any) -> dict[str, str]:
+    def create_signaling_channel(self, *, ChannelName: str, **kwargs: Any) -> dict[str, str]:
+        self.create_requests.append({"ChannelName": ChannelName, **kwargs})
         self.channels.add(ChannelName)
         return {"ChannelARN": f"arn:aws:kinesisvideo:eu-central-1:123:channel/{ChannelName}/1"}
 
@@ -376,7 +378,15 @@ class EnlistServiceTests(unittest.TestCase):
         self.assertEqual(sparkplug["state"]["reported"]["topic"]["messageType"], "DDEATH")
         simulation = json.loads(self.runtime.iot_data.shadows[(thing, "simulation")])
         self.assertEqual(simulation["state"]["reported"], {"phase": "stopped", "terminalRevision": 0})
-        self.assertEqual(self.runtime.kinesisvideo.channels, {f"{thing}-board-video", f"{thing}-mavlink"})
+        channel = f"{thing}-agent-conversation"
+        self.assertEqual(self.runtime.kinesisvideo.channels, {f"{thing}-board-video", f"{thing}-mavlink", channel})
+        self.assertEqual(result["auxiliaryResources"]["agentConversation"], {"channelName": channel, "created": True})
+        self.assertEqual(self.runtime.kinesisvideo.create_requests[-1]["ChannelType"], "SINGLE_MASTER")
+        repeated = self._enlist_device(rig["thingName"], "virtual-quad", "virtual-quad")
+        self.assertEqual(repeated["thingName"], thing)
+        self.assertEqual(repeated["initializedShadows"], [])
+        self.assertEqual(repeated["auxiliaryResources"]["agentConversation"], {"channelName": channel, "created": False})
+        self.assertEqual(len(self.runtime.kinesisvideo.create_requests), 3)
 
     def test_enlist_tbot_creates_mavlink_shadow_and_independent_signaling_channels(self) -> None:
         town = self._enlist_town()
@@ -398,13 +408,16 @@ class EnlistServiceTests(unittest.TestCase):
         )
         board_video = result["auxiliaryResources"]["boardVideo"]
         mavlink = result["auxiliaryResources"]["mavlink"]
+        conversation = result["auxiliaryResources"]["agentConversation"]
         self.assertEqual(board_video["channelName"], f"{result['thingName']}-board-video")
         self.assertEqual(mavlink["channelName"], f"{result['thingName']}-mavlink")
         self.assertTrue(board_video["created"])
         self.assertTrue(mavlink["created"])
+        self.assertEqual(conversation, {"channelName": f"{result['thingName']}-agent-conversation", "created": True})
+        self.assertEqual(self.runtime.kinesisvideo.create_requests[-1]["ChannelType"], "SINGLE_MASTER")
         self.assertEqual(
             self.runtime.kinesisvideo.channels,
-            {board_video["channelName"], mavlink["channelName"]},
+            {board_video["channelName"], mavlink["channelName"], conversation["channelName"]},
         )
 
         thing_name = result["thingName"]
@@ -422,6 +435,9 @@ class EnlistServiceTests(unittest.TestCase):
         repaired = self._enlist_device(raspi["thingName"], "tbot", "tbot")
 
         self.assertFalse(repaired["created"])
+        self.assertEqual(repaired["thingName"], thing_name)
+        self.assertEqual(repaired["auxiliaryResources"]["agentConversation"], {**conversation, "created": False})
+        self.assertEqual(len(self.runtime.kinesisvideo.create_requests), 3)
         self.assertEqual(repaired["initializedShadows"], ["mavlink"])
         self.assertEqual(self.runtime.iot_data.shadows[(thing_name, "board")], board_shadow)
         self.assertEqual(self.runtime.iot_data.shadows[(thing_name, "agent")], agent_shadow)

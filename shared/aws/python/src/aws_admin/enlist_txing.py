@@ -551,7 +551,7 @@ class EnlistService:
             return {}
         capabilities = _capabilities(record, context=self._record_context(record))
         ensured: dict[str, Any] = {}
-        for resource_name, result_name in (("boardVideo", "boardVideo"), ("mavlink", "mavlink")):
+        for resource_name in ("boardVideo", "mavlink", "agentConversation"):
             resource = resources.get(resource_name)
             if not isinstance(resource, Mapping):
                 if resource_name == "mavlink" and "mavlink" in capabilities:
@@ -580,7 +580,7 @@ class EnlistService:
                     SingleMasterConfiguration={"MessageTtlSeconds": 60},
                 )
                 created = True
-            ensured[result_name] = {"channelName": channel_name, "created": created}
+            ensured[resource_name] = {"channelName": channel_name, "created": created}
         return ensured
 
     def _thing_result(

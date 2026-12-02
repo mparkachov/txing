@@ -152,6 +152,19 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:kinesisvideo:${AWS::Region}:${AWS::AccountId}:channel/*-mavlink/*'
                   - !Sub 'arn:${AWS::Partition}:kinesisvideo:${AWS::Region}:${AWS::AccountId}:channel/*-board-video/*'
+              - Sid: OfficeConversationMaster
+                Effect: Allow
+                Action: [kinesisvideo:DescribeSignalingChannel, kinesisvideo:GetSignalingChannelEndpoint,
+                         kinesisvideo:GetIceServerConfig, kinesisvideo:ConnectAsMaster]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:kinesisvideo:${AWS::Region}:${AWS::AccountId}:channel/tbot-*-agent-conversation/*'
+                  - !Sub 'arn:${AWS::Partition}:kinesisvideo:${AWS::Region}:${AWS::AccountId}:channel/virtual-quad-*-agent-conversation/*'
+              - Sid: OfficeConversationCognito
+                Effect: Allow
+                Action: ssm:GetParameters
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/txing/stack/WebCognitoUserPoolId'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/txing/stack/WebCognitoUserPoolClientId'
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt MicrovmLogs.Arn

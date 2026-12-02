@@ -47,3 +47,6 @@ channel_name = "{device_id}-board-video"
 
 [resources.mavlink]
 channel_name = "{device_id}-mavlink"
+
+[resources.agent_conversation]
+channel_name = "{device_id}-agent-conversation"

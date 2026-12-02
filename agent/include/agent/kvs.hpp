@@ -1,5 +1,6 @@
 #pragma once
 #include "agent/core.hpp"
+#include "agent/conversation_auth.hpp"
 #include <aws/core/auth/AWSCredentialsProvider.h>
 extern "C" {
 #include <com/amazonaws/kinesis/video/common/Include.h>
@@ -31,6 +32,23 @@ private:
     std::string error_;
 };
 std::unique_ptr<Transport> make_kvs_transport(std::shared_ptr<Aws::Auth::AWSCredentialsProvider>);
+RtcConfiguration kvs_ice_configuration(SIGNALING_CLIENT_HANDLE, const TransportConfig&);
+
+inline constexpr char conversation_channel_label[] = "txing.conversation.v1";
+
+class ConversationMaster {
+public:
+    using Verify = std::function<bool()>;
+    ConversationMaster(TransportConfig, std::string thing, std::string run,
+                       std::shared_ptr<Aws::Auth::AWSCredentialsProvider>, Verify authorized, Verify verify_assignment,
+                       AuthenticateConversation);
+    ~ConversationMaster();
+    void stop() noexcept;
+private:
+    friend void test_conversation_master();
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 // The production peer engine can also be connected to an in-process SDK peer
 // for transport tests, without contacting AWS or substituting a fake WebRTC.

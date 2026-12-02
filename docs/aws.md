@@ -117,6 +117,16 @@ order:
 The admin Lambda stack steps are internal to `just aws::deploy`; there are no
 public per-function admin Lambda deploy recipes.
 
+The TBot and virtual-quad catalogs declare a dedicated
+`<thing-id>-agent-conversation` KVS signaling channel for Office chat. Deploy
+the shared catalog and enlistment Lambda with `just aws::deploy`, then
+re-enlist each existing TBot or virtual quad with `just aws::deploy-device`
+using its registered rig, device type and name. The existing Thing and named
+shadows are preserved. The enlistment result reports the channel under
+`auxiliaryResources.agentConversation`. Verify that a second enlistment reports
+the same channel and `created=false`, then deploy the agent stack permissions.
+[Agent deployment](components/agent.md#deployment)
+
 `just aws::deploy-base` only deploys the base stack named
 `<TXING_AWS_STACK>-aws-base`. The base stack owns Cognito for web authentication,
 common IoT policies, Fleet Indexing, shared rig/device runtime IAM, shared AWS

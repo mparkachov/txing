@@ -214,6 +214,10 @@ def _device_record(manifest: DeviceManifest, *, rig_type: str) -> dict[str, Any]
         resources["mavlink"] = {
             "channelName": manifest.mavlink_channel_template,
         }
+    if manifest.agent_conversation_channel_template is not None:
+        resources["agentConversation"] = {
+            "channelName": manifest.agent_conversation_channel_template,
+        }
     if resources:
         record["resources"] = resources
     return record

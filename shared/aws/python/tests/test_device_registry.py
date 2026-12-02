@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import unittest
 
+from aws.device_catalog import load_device_manifest
 from aws.device_registry import AwsDeviceRegistry, DeviceRegistryError
 from aws.type_catalog import SsmTypeCatalog, build_type_records
 
@@ -381,7 +382,7 @@ class DeviceRegistryTests(unittest.TestCase):
             ["cyberbrick-cybrik-board-video", "cyberbrick-cybrik-mavlink"],
         )
 
-    def test_register_tbot_initializes_mavlink_shadow_and_both_signaling_channels(self) -> None:
+    def test_register_tbot_initializes_mavlink_shadow_and_signaling_channels(self) -> None:
         runtime = _FakeRuntime()
         registry = AwsDeviceRegistry(
             runtime,
@@ -401,12 +402,27 @@ class DeviceRegistryTests(unittest.TestCase):
         )
         self.assertEqual(
             runtime.kinesisvideo.channels,
-            {"tbot-tbot01-board-video", "tbot-tbot01-mavlink"},
+            {"tbot-tbot01-board-video", "tbot-tbot01-mavlink", "tbot-tbot01-agent-conversation"},
         )
         self.assertEqual(
             [request["ChannelName"] for request in runtime.kinesisvideo.create_requests],
-            ["tbot-tbot01-board-video", "tbot-tbot01-mavlink"],
+            ["tbot-tbot01-board-video", "tbot-tbot01-mavlink", "tbot-tbot01-agent-conversation"],
         )
+
+    def test_register_virtual_quad_provisions_one_conversation_channel(self) -> None:
+        runtime = _FakeRuntime()
+        registry = AwsDeviceRegistry(runtime, repo_root=REPO_ROOT, random_source=_SequenceRandom("quad01"))
+
+        registration = registry.register_device(rig_id="cloud-cld001", device_type="virtual-quad")
+        registry.ensure_auxiliary_resources(
+            registration.thing_name,
+            manifest=load_device_manifest("virtual-quad", repo_root=REPO_ROOT),
+        )
+
+        self.assertEqual(registration.thing_name, "virtual-quad-quad01")
+        self.assertEqual(runtime.kinesisvideo.create_requests[-1]["ChannelName"], "virtual-quad-quad01-agent-conversation")
+        self.assertEqual(runtime.kinesisvideo.create_requests[-1]["ChannelType"], "SINGLE_MASTER")
+        self.assertEqual(len(runtime.kinesisvideo.create_requests), 3)
 
     def test_assign_device_validates_target_rig_type_before_updating_parent_ids(self) -> None:
         runtime = _FakeRuntime()
