@@ -13,6 +13,7 @@ guide for current constraints. [Historical constraints](./history/constraints/)
 - [AWS bring-up and rebuild](./aws.md)
 - [AWS Lambda language boundary](./aws-lambda-boundary.md)
 - [Future work](./future-work.md)
+- [Proposed architecture for Office text and voice conversations with a running agent](./agent-conversation-architecture.md)
 
 ## Agent Guidance
 
