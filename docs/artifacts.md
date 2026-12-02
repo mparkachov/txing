@@ -34,11 +34,11 @@ publish normal GitHub Releases with component-prefixed tags:
   `kvs-master-vX.Y.Z`
 - office: `release/versions/office` tracks office version metadata only
 
-Each manual release workflow is dispatched from the selected branch, reads only
-its component version file, rejects an existing tag/release, and compares
-monotonicity only within that component tag stream. Office has no GitHub
-Release workflow or release asset; Cloudflare Pages builds and publishes office
-from Git.
+A push to `main` that changes a component's version file starts its release
+workflow. To start a release manually, run `just release::build <component> [ref]`.
+Each workflow reads its component version file, rejects an existing tag or
+release, and checks that the version is newer than that component's last tag.
+Cloudflare Pages builds and publishes office from Git.
 
 Agent releases publish `txing-agent-release-linux-arm64.zip`, containing the
 prebuilt C++ MicroVM runtime, dependency-packaged `provided.al2023` controller,
@@ -130,23 +130,23 @@ the KVS master) before anything is published.
 Release rollout flow:
 
 1. Bump the intended component version locally.
-2. Push the intended code to the branch that should be released.
-3. Dispatch the matching GitHub release workflow with `just release::build
-   <component>`.
-4. Deploy AWS infrastructure only when the change includes infrastructure;
-   artifact-only board releases do not require an AWS or Lambda deploy.
-5. For a Lambda release, the workflow publishes runtime Lambda code to AWS
+2. Apply any AWS infrastructure updates the new runtime code depends on before
+   starting the release.
+3. Push the version bump and code to `main` to start the release workflow. To
+   release from another branch, push it and run
+   `just release::build <component> <branch>`.
+4. For a Lambda release, the workflow publishes runtime Lambda code to AWS
    after uploading the release assets. [Lambda publisher setup](#lambda-artifacts)
-6. If a rig needs new binaries, publish it with `just release::publish rig`.
+5. If a rig needs new binaries, publish it with `just release::publish rig`.
    Boards still update manually from a root shell with writable root and
    root-owned `mise upgrade`, followed by validation and an explicit restart of
    only the affected OpenRC services.
 
-For a shared KVS change, bump and dispatch only `kvs-master`:
+For a shared KVS change, include the `kvs-master` version bump in the push to
+`main`.
 
 ```bash
 just release::bump kvs-master X.Y.Z
-just release::build kvs-master
 ```
 
 No Unit, TBot, Cyberbrick, AWS, or Lambda release/deploy is required unless that
@@ -164,7 +164,7 @@ include the appropriate prefix before relying on `latest`.
 The `Release lambda` workflow publishes the public release to the existing
 Witness, cloud rig, cloud MCU, and virtual-quad Lambda functions. Set up the
 AWS publisher once in an environment with all four runtime functions before
-dispatching the workflow.
+starting the workflow.
 
 1. Run `just aws::deploy` from the intended AWS environment.
 2. Copy `ReleasePublisherFunctionUrl` from the Outputs of the
@@ -177,9 +177,9 @@ the current `lambda-v*` release. AWS uses the publisher's configured repository
 and function names. GitHub Actions sends the release tag over HTTPS without AWS
 credentials. [Function URL access](https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html)
 
-For the first automatic publish, bump `release/versions/lambda`, push the
-intended branch, and dispatch `just release::build lambda`. The **Publish
-runtime Lambda code to AWS** job logs the confirmed tag and all four updates.
+For the first automatic publish, bump `release/versions/lambda` and push the
+bump to `main`. The **Publish runtime Lambda code to AWS** job logs the
+confirmed tag and all four updates.
 The workflow can succeed only after AWS confirms the code updates. For first-run
 verification, compare `CodeSha256` from `aws lambda get-function-configuration`
 for each function with `openssl dgst -sha256 -binary "$zip" | openssl base64 -A`

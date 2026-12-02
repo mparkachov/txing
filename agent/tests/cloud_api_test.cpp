@@ -202,6 +202,8 @@ void tests() {
 }
 }
 int main() {
+    // Region discovery must not delay requests to the offline loopback fixtures.
+    setenv("AWS_EC2_METADATA_DISABLED", "true", 1);
     setenv("NO_PROXY", "127.0.0.1", 1);
     setenv("no_proxy", "127.0.0.1", 1);
     Aws::SDKOptions options; Aws::InitAPI(options);

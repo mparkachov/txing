@@ -2,6 +2,11 @@ name: Release agent
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - release/versions/agent
 
 permissions:
   contents: write

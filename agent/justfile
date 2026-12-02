@@ -241,6 +241,11 @@ release-package: cloud-package
     test "$(wc -l < "$source_dir/container-base.txt" | tr -d ' ')" = 1
     "$engine" build "$@" --platform linux/arm64 --progress plain --target release-export \
         --output "type=local,dest=$stage_dir" "$source_dir" > "$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
+    # Apple Container can nest the local export under its platform directory.
+    if [ -d "$stage_dir/out.tar/linux_arm64" ]; then
+        export_dir="$stage_dir/out.tar/linux_arm64"
+        mv "$export_dir/controller" "$export_dir/runtime" "$stage_dir/"
+    fi
     runtime_image=$(just --quiet --justfile "{{agent_dir}}/justfile" _controller-runtime-image "$engine")
     provenance="$stage_dir/controller/provenance"
     printf '%s\n' "$runtime_image" > "$provenance/runtime-image.txt"

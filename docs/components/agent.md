@@ -434,22 +434,20 @@ and the AWS managed MicroVM base version are independent build inputs.
 
 ### Build a release
 
-Review changes and manually commit/push before creating a production release.
-No recipe commits, pushes, bumps versions, flashes hardware, or publishes to
-AWS as part of an artifact build. Bump `release/versions/agent` for changed
-artifacts, including dependency or base-image rebuilds.
+Bump `release/versions/agent` for changed artifacts, including dependency or
+base-image rebuilds. Review, commit, and push the version bump and source
+changes to `main` to start the GitHub build.
 
 ```sh
 just release::bump agent <new-version>
-# Review, commit and push manually, then dispatch the chosen branch.
-just release::build agent <branch>
 ```
 
-GitHub requires `.github/workflows/release-agent.yml` on the default branch
-for `workflow_dispatch`, including dispatches that select another branch.
+To start a build manually, run `just release::build agent <branch>`. GitHub
+requires `.github/workflows/release-agent.yml` on the default branch for manual
+dispatches, including those that select another branch.
 [GitHub manual workflow requirements](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
 
-The manual GitHub workflow uses native ARM64 and the same
+The GitHub workflow uses native ARM64 and the same
 `just agent::release-package` recipe as local validation. CI explicitly selects
 Docker. Workstation builds use Apple Container.
 The workflow checks the component's version/tag and creates one immutable

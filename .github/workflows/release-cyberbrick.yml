@@ -2,6 +2,11 @@ name: Release cyberbrick
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - release/versions/cyberbrick
 
 permissions:
   contents: write
@@ -55,7 +60,7 @@ jobs:
           version_patch_num=$((10#${BASH_REMATCH[3]}))
 
           if [ "${GITHUB_REF_TYPE}" != "branch" ]; then
-            echo "$RELEASE_COMPONENT release workflow must be run manually from a branch, got ref type: ${GITHUB_REF_TYPE}" >&2
+            echo "$RELEASE_COMPONENT release workflow requires a branch ref, got: ${GITHUB_REF_TYPE}" >&2
             exit 1
           fi
 
