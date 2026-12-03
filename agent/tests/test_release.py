@@ -33,7 +33,7 @@ def image_version(version):
         request.update(json.loads((root/"request.json").read_text()))
         if mode == "inactive-build": request["status"] = "INACTIVE"
         if mode == "wrong-artifact": request["codeArtifact"]["uri"] = "s3://other/other.zip"
-        if mode == "normalized-base": request["baseImageVersion"] = "2.0"
+        if mode == "normalized-base": request["baseImageVersion"] = "2.2"
         if mode == "wrong-base": request["baseImageVersion"] = "2.1"
     return request
 tool = pathlib.Path(sys.argv[0]).name
@@ -97,7 +97,9 @@ elif service == "cloudformation":
     elif operation == "wait": pass
     else: fail("unexpected stack operation")
 elif service == "lambda-microvms":
-    if operation == "list-managed-microvm-image-versions": emit({"items":[{"imageVersion":"2" if mode=="normalized-base" else "2.0","status":"EXPIRED" if mode=="expired-base" else "AVAILABLE"}]})
+    if operation == "list-managed-microvm-image-versions":
+        managed_version = "2" if mode.startswith("normalized-base") else "2.0"
+        emit({"items":[{"imageVersion":managed_version,"status":"EXPIRED" if mode=="expired-base" else "AVAILABLE"}]})
     elif operation == "list-microvm-image-versions":
         if mode == "inventory-denied": fail("AccessDenied")
         if mode == "missing-image" and not (root/"request.json").exists(): fail("ResourceNotFoundException")
@@ -126,7 +128,7 @@ elif service == "lambda-microvms":
         records[version]["state"] = "DELETING" if mode in ("delete-timeout","delete-poll-denied","delete-not-found","async-delete") else "DELETED"
         save_records(); emit({"imageIdentifier":os.environ["IMAGE"],"imageVersion":version,"state":records[version]["state"]})
     elif operation == "get-microvm-image-version":
-        if mode == "poll-unavailable": fail("RequestTimeout")
+        if mode in ("poll-unavailable", "normalized-base-poll-unavailable"): fail("RequestTimeout")
         version = flag("--image-version")
         if records.get(version,{}).get("state") == "DELETING":
             if mode == "delete-poll-denied": fail("AccessDenied")
@@ -321,6 +323,9 @@ class AgentReleaseTests(unittest.TestCase):
         self.assertEqual(len(builds), 1)
 
     def test_normalized_managed_base_preserves_request_and_reuses_receipt(self):
+        result = self.publish("normalized-base-poll-unavailable", base_version="2")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.parameters(), self.initial_parameters)
         for _ in range(2):
             result = self.publish("normalized-base", base_version="2")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -328,7 +333,7 @@ class AgentReleaseTests(unittest.TestCase):
         request = json.loads((self.root / "s3/agent/1.2.3/build-input.json").read_text())
         self.assertEqual(request["baseImageVersion"], "2")
         receipt = json.loads((self.root / "s3/agent/1.2.3/built.json").read_text())
-        self.assertEqual(receipt["build"]["baseImageVersion"], "2.0")
+        self.assertEqual(receipt["build"]["baseImageVersion"], "2.2")
         builds = [call for call in self.calls() if call[1:3] == ["lambda-microvms", "update-microvm-image"]]
         self.assertEqual(len(builds), 1)
 

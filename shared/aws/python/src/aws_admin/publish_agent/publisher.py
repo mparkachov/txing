@@ -16,6 +16,7 @@ from .state import (Deadline, PublicationError, RetentionIncomplete, SelectionIn
 
 
 _LOG = logging.getLogger(__name__)
+_LOG.setLevel(logging.INFO)
 
 
 def _error_code(exc: Exception) -> str:

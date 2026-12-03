@@ -377,6 +377,12 @@ publish version:
         --slurpfile hooks hooks.json '{baseImageArn:$base,baseImageVersion:$baseVersion,buildRoleArn:$role,codeArtifact:{uri:$uri},description:("agent-v"+$version),logging:{cloudWatch:{logGroup:$logs}},egressNetworkConnectors:[$egress],cpuConfigurations:[{architecture:"ARM_64"}],resources:[{minimumMemoryInMiB:4096}],hooks:$hooks[0]}' > "$work/build-input.json"
     upload "$work/build-input.json" "$prefix/build-input.json"
     token=$(shasum -a 256 "$work/build-input.json" | cut -d ' ' -f 1)
+    # AWS can resolve a managed catalog version to a specific patch during a build.
+    base_version_filter='def matches_base($requested):
+        if type != "string" then false
+        elif ($requested | test("^(0|[1-9][0-9]*)$")) then
+            test("^" + $requested + "(\\.(0|[1-9][0-9]*))?$")
+        else . == $requested end;'
     # Persisted receipt avoids rebuilding an already successful release on retry.
     if aws s3api get-object --region eu-central-1 --bucket "$bucket" --key "$prefix/built.json" "$work/built.json" > "$work/built-metadata.json" 2> "$work/receipt-error.txt"; then
         jq -e --arg token "$token" --arg image "$image_arn" '.token==$token and .imageArn==$image' "$work/built.json" >/dev/null
@@ -395,14 +401,14 @@ publish version:
             cat "$work/inventory-error.txt" >&2; exit 1
         fi
         jq --slurpfile requested "$work/build-input.json" --arg image "$image_arn" \
-            'def canonical_base_version: if test("^(0|[1-9][0-9]*)$") then . + ".0" else . end;
+            "$base_version_filter"'
              def matches_build($request):
                . as $candidate |
                (($candidate.additionalOsCapabilities // [])==($request.additionalOsCapabilities // [])) and
                (($candidate.environmentVariables // {})==($request.environmentVariables // {})) and
                all($request | keys[]; . as $key |
                  if $key=="baseImageVersion" then
-                   (($candidate[$key] | canonical_base_version)==($request[$key] | canonical_base_version))
+                   ($candidate[$key] | matches_base($request[$key]))
                  else $candidate[$key]==$request[$key] end);
              [.items[] | select(.imageArn==$image and matches_build($requested[0]))]' \
             "$work/image-versions.json" > "$work/matching-versions.json"
@@ -441,11 +447,12 @@ publish version:
             *) echo "Unrecognized build state: $state" >&2; exit 1 ;;
         esac
     done
-    # The managed catalog uses "2" while image metadata returns "2.0".
-    # Compare those forms without changing the immutable input or retry token.
     jq -e --arg uri "$uri" --arg base "$base_arn" --arg baseVersion "$TXING_AGENT_BASE_IMAGE_VERSION" \
         --arg image "$image_arn" --arg imageVersion "$image_version" \
-        'def canonical_base_version: if test("^(0|[1-9][0-9]*)$") then . + ".0" else . end; .status=="ACTIVE" and .imageArn==$image and .imageVersion==$imageVersion and .codeArtifact.uri==$uri and .baseImageArn==$base and ((.baseImageVersion | canonical_base_version)==($baseVersion | canonical_base_version))' "$work/image-version.json" >/dev/null
+        "$base_version_filter"'
+        .status=="ACTIVE" and .imageArn==$image and .imageVersion==$imageVersion and
+        .codeArtifact.uri==$uri and .baseImageArn==$base and (.baseImageVersion | matches_base($baseVersion))' \
+        "$work/image-version.json" >/dev/null
     aws lambda-microvms get-microvm-image --region eu-central-1 --image-identifier "$image_arn" > "$work/image.json"
     jq -e '.state=="CREATED" or .state=="UPDATED"' "$work/image.json" >/dev/null
     jq -n --arg token "$token" --arg image "$image_arn" --arg imageVersion "$image_version" \
@@ -609,15 +616,29 @@ deploy-publisher:
     agent_stack="${TXING_AWS_STACK}-agent"
     stack_json=$(aws cloudformation describe-stacks --stack-name "$agent_stack" --output json)
     output() { printf '%s' "$stack_json" | jq -er --arg name "$1" '.Stacks[0].Outputs[] | select(.OutputKey==$name) | .OutputValue'; }
-    image_name=$(printf '%s' "$stack_json" | jq -er '.Stacks[0].Parameters[] | select(.ParameterKey=="ImageName") | .ParameterValue')
+    parameter() { printf '%s' "$stack_json" | jq -er --arg name "$1" '.Stacks[0].Parameters[] | select(.ParameterKey==$name) | .ParameterValue'; }
+    image_name=$(parameter ImageName)
     if [ "$image_name" = disabled ]; then image_name=$agent_stack; fi
-    role_name=$(aws cloudformation describe-stack-resource --stack-name "$agent_stack" \
-        --logical-resource-id ControllerRole --query StackResourceDetail.PhysicalResourceId --output text)
-    controller_role=$(aws iam get-role --role-name "$role_name" --query Role.Arn --output text)
+    role_arn() {
+        role_name=$(aws cloudformation describe-stack-resource --stack-name "$agent_stack" \
+            --logical-resource-id "$1" --query StackResourceDetail.PhysicalResourceId --output text)
+        aws iam get-role --role-name "$role_name" --query Role.Arn --output text
+    }
+    controller_role=$(role_arn ControllerRole)
+    schedule_role=$(role_arn RepairScheduleRole)
+    lifecycle_error_role=$(role_arn LifecycleErrorRole)
+    lifecycle_rule=$(parameter LifecycleRuleName)
+    failure_queue_url=$(output ControllerFailureQueueUrl)
+    failure_queue=$(aws sqs get-queue-attributes --queue-url "$failure_queue_url" \
+        --attribute-names QueueArn --query Attributes.QueueArn --output text)
+    execution_role=$(output ExecutionRoleArn)
     deploy_template "${TXING_AWS_STACK}-aws-publish-agent" "{{project_root}}/shared/aws/lambdas/aws-publish-agent/template.yaml" \
         "EnvironmentStackName=$TXING_AWS_STACK" "AgentStackName=$agent_stack" "AgentImageName=$image_name" \
         "AgentArtifactBucket=$(output ArtifactBucket)" "AgentBuildRoleArn=$(output BuildRoleArn)" \
         "AgentControllerRoleArn=$controller_role" "AgentControllerArn=$(output ControllerArn)" \
+        "AgentExecutionRoleArn=$execution_role" "AgentRepairScheduleRoleArn=$schedule_role" \
+        "AgentControllerFailureQueueArn=$failure_queue" \
+        "AgentLifecycleRuleName=$lifecycle_rule" "AgentLifecycleErrorRoleArn=$lifecycle_error_role" \
         "AgentAttachmentPolicyArn=$(output AttachmentPolicyArn)" "ManagedBaseVersion=$base_version"
 
 # Operator-run initial CloudFormation deployment. Always starts disabled.

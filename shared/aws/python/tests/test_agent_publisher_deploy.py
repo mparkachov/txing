@@ -23,13 +23,21 @@ class PublisherDeployTest(unittest.TestCase):
                 if args[:2] == ['lambda-microvms', 'list-managed-microvm-image-versions']:
                     print(os.environ['TEST_INVENTORY'])
                 elif args[:2] == ['cloudformation', 'describe-stacks']:
-                    outputs = {name: name for name in ['ArtifactBucket', 'BuildRoleArn', 'ControllerArn', 'AttachmentPolicyArn']}
-                    print(json.dumps({'Stacks': [{'Parameters': [{'ParameterKey': 'ImageName', 'ParameterValue': 'disabled'}],
+                    outputs = {name: name for name in [
+                        'ArtifactBucket', 'BuildRoleArn', 'ControllerArn', 'AttachmentPolicyArn',
+                        'ExecutionRoleArn', 'ControllerFailureQueueUrl']}
+                    parameters = {'ImageName': 'disabled', 'LifecycleRuleName': 'test_agent_lifecycle'}
+                    print(json.dumps({'Stacks': [{'Parameters': [
+                          {'ParameterKey': k, 'ParameterValue': v} for k, v in parameters.items()],
                           'Outputs': [{'OutputKey': k, 'OutputValue': v} for k, v in outputs.items()]}]}))
                 elif args[:2] == ['cloudformation', 'describe-stack-resource']:
-                    print('controller-role')
+                    print(args[args.index('--logical-resource-id') + 1])
                 elif args[:2] == ['iam', 'get-role']:
-                    print('controller-role-arn')
+                    print(args[args.index('--role-name') + 1] + '-arn')
+                elif args[:2] == ['sqs', 'get-queue-attributes']:
+                    if args[args.index('--queue-url') + 1] != 'ControllerFailureQueueUrl':
+                        sys.exit('unexpected queue URL')
+                    print('failure-queue-arn')
                 else:
                     sys.exit('unexpected AWS call: ' + repr(args))
             '''))
@@ -55,6 +63,33 @@ class PublisherDeployTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("ManagedBaseVersion=10\n", output)
         self.assertIn("base version 10", result.stdout)
+        self.assertIn("AgentControllerRoleArn=ControllerRole-arn\n", output)
+        self.assertIn("AgentExecutionRoleArn=ExecutionRoleArn\n", output)
+        self.assertIn("AgentRepairScheduleRoleArn=RepairScheduleRole-arn\n", output)
+        self.assertIn("AgentControllerFailureQueueArn=failure-queue-arn\n", output)
+        self.assertIn("AgentLifecycleRuleName=test_agent_lifecycle\n", output)
+        self.assertIn("AgentLifecycleErrorRoleArn=LifecycleErrorRole-arn\n", output)
+
+    def test_stack_references_have_scoped_read_access(self):
+        template = (ROOT / "shared/aws/lambdas/aws-publish-agent/template.yaml").read_text()
+        self.assertIn("Action: iam:GetRole\n"
+                      "                Resource:\n"
+                      "                  - !Ref AgentBuildRoleArn\n"
+                      "                  - !Ref AgentExecutionRoleArn\n"
+                      "                  - !Ref AgentRepairScheduleRoleArn\n"
+                      "                  - !Ref AgentLifecycleErrorRoleArn", template)
+        self.assertIn("Action: sqs:GetQueueAttributes\n"
+                      "                Resource: !Ref AgentControllerFailureQueueArn", template)
+
+    def test_lifecycle_rule_update_access_is_scoped(self):
+        template = (ROOT / "shared/aws/lambdas/aws-publish-agent/template.yaml").read_text()
+        self.assertIn("Action: iam:PassRole\n"
+                      "                Resource: !Ref AgentLifecycleErrorRoleArn\n"
+                      "                Condition: {StringEquals: {'iam:PassedToService': iot.amazonaws.com}}", template)
+        self.assertIn("Action: [iot:GetTopicRule, iot:ListTagsForResource, iot:ReplaceTopicRule, "
+                      "iot:TagResource, iot:UntagResource]\n"
+                      "                Resource: !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:"
+                      "${AWS::AccountId}:rule/${AgentLifecycleRuleName}'", template)
 
     def test_missing_incomplete_or_unrecognized_inventory_stops_deployment(self):
         for inventory in ({"items": []}, {"items": [], "nextToken": "more"},

@@ -22,8 +22,15 @@ class AgentPublishStateTest(unittest.TestCase):
 
     def test_recover_exact_build_and_refuse_conflicts(self):
         request = {"baseImageVersion": "2", "codeArtifact": {"uri": "s3://bucket/file"}, "description": "agent-v1"}
-        candidate = {**request, "baseImageVersion": "2.0", "imageArn": IMAGE, "imageVersion": "4"}
-        self.assertEqual(recover_build([candidate], request, IMAGE), "4")
+        candidate = {**request, "baseImageVersion": "2.2", "imageArn": IMAGE, "imageVersion": "4"}
+        for resolved in ("2", "2.0", "2.2"):
+            with self.subTest(resolved=resolved):
+                self.assertEqual(recover_build([{**candidate, "baseImageVersion": resolved}], request, IMAGE), "4")
+        for conflicting in ("20.2", "3.2", "2.other"):
+            with self.subTest(conflicting=conflicting), self.assertRaises(PublicationError):
+                recover_build([{**candidate, "baseImageVersion": conflicting}], request, IMAGE)
+        with self.assertRaises(PublicationError):
+            recover_build([candidate], {**request, "baseImageVersion": "2.1"}, IMAGE)
         with self.assertRaises(PublicationError):
             recover_build([candidate, {**candidate, "imageVersion": "5"}], request, IMAGE)
         with self.assertRaises(PublicationError):

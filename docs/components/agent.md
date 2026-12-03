@@ -565,9 +565,11 @@ provenance, and conditionally uploads `agent/<version>/` objects to the stack's
 artifact bucket. Existing objects must match byte for byte. It persists the
 exact build input and derives its idempotency token from that input. Changing
 the managed base or any other input at an existing version is rejected.
-AWS's managed catalog can list base `2` while successful image metadata reports
-`2.0`. Verification compares those equivalent forms without rewriting the
-original request or its retry token. A different minor version is rejected.
+AWS can resolve a catalog version to a specific patch, such as `4.2` for base
+`4`. Verification accepts a patch of the requested catalog version and
+requires an exact match when the request specifies a patch. The original build
+input and retry token stay fixed. The successful-build receipt records the
+resolved base version.
 
 The first publication creates the dedicated image named after the agent stack.
 Later publications update that image. The build uses explicit ARM64,

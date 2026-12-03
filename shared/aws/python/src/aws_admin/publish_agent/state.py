@@ -55,8 +55,12 @@ def stack_state(stack: dict) -> tuple:
             tuple(sorted((item["ParameterKey"], item.get("ParameterValue")) for item in parameters)))
 
 
-def _base(value):
-    return value + ".0" if isinstance(value, str) and re.fullmatch(r"0|[1-9][0-9]*", value) else value
+def _matches_base(actual: str, requested: str) -> bool:
+    if not isinstance(actual, str) or not isinstance(requested, str):
+        return False
+    if re.fullmatch(r"0|[1-9][0-9]*", requested):
+        return re.fullmatch(rf"{requested}(?:\.(?:0|[1-9][0-9]*))?", actual) is not None
+    return actual == requested
 
 
 def matching_build(candidate: dict, request: dict, image_arn: str) -> bool:
@@ -66,7 +70,7 @@ def matching_build(candidate: dict, request: dict, image_arn: str) -> bool:
         return False
     if candidate.get("environmentVariables", {}) != request.get("environmentVariables", {}):
         return False
-    return all((_base(candidate.get(key)) == _base(value) if key == "baseImageVersion"
+    return all((_matches_base(candidate.get(key), value) if key == "baseImageVersion"
                 else candidate.get(key) == value) for key, value in request.items())
 
 

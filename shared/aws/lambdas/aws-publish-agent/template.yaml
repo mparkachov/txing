@@ -7,6 +7,11 @@ Parameters:
   AgentArtifactBucket: {Type: String, MinLength: 3}
   AgentBuildRoleArn: {Type: String}
   AgentControllerRoleArn: {Type: String}
+  AgentExecutionRoleArn: {Type: String}
+  AgentRepairScheduleRoleArn: {Type: String}
+  AgentControllerFailureQueueArn: {Type: String}
+  AgentLifecycleRuleName: {Type: String, AllowedPattern: '^[A-Za-z0-9_]+$'}
+  AgentLifecycleErrorRoleArn: {Type: String}
   AgentControllerArn: {Type: String}
   AgentAttachmentPolicyArn: {Type: String}
   ManagedBaseVersion: {Type: String, MinLength: 1}
@@ -74,6 +79,24 @@ Resources:
               - Effect: Allow
                 Action: [iam:GetRole, iam:GetRolePolicy, iam:PutRolePolicy]
                 Resource: !Ref AgentControllerRoleArn
+              # CloudFormation resolves role references in resources and stack outputs.
+              - Effect: Allow
+                Action: iam:GetRole
+                Resource:
+                  - !Ref AgentBuildRoleArn
+                  - !Ref AgentExecutionRoleArn
+                  - !Ref AgentRepairScheduleRoleArn
+                  - !Ref AgentLifecycleErrorRoleArn
+              - Effect: Allow
+                Action: sqs:GetQueueAttributes
+                Resource: !Ref AgentControllerFailureQueueArn
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !Ref AgentLifecycleErrorRoleArn
+                Condition: {StringEquals: {'iam:PassedToService': iot.amazonaws.com}}
+              - Effect: Allow
+                Action: [iot:GetTopicRule, iot:ListTagsForResource, iot:ReplaceTopicRule, iot:TagResource, iot:UntagResource]
+                Resource: !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:rule/${AgentLifecycleRuleName}'
               - Effect: Allow
                 Action: [iam:GetPolicy, iam:GetPolicyVersion, iam:ListPolicyVersions,
                          iam:CreatePolicyVersion, iam:DeletePolicyVersion]

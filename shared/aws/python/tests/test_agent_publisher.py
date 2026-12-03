@@ -155,6 +155,7 @@ class AgentPublisherTest(unittest.TestCase):
         original = self.vms.update_microvm_image
         def lose_response(**kwargs):
             original(**kwargs)
+            self.vms.versions[-1]["baseImageVersion"] = "2.2"
             raise AwsError("RequestTimeout")
         self.vms.update_microvm_image = lose_response
         with self.assertRaises(AwsError):
@@ -163,6 +164,7 @@ class AgentPublisherTest(unittest.TestCase):
         selected = self.publisher.build_and_select(self.release)
         self.assertEqual(selected["imageVersion"], "2")
         self.assertEqual(self.vms.builds, 1)
+        self.assertEqual(json.loads(self.s3.objects["agent/1.2.3/built.json"])["build"]["baseImageVersion"], "2.2")
 
     def test_failed_build_does_not_change_selection(self):
         original = self.vms.update_microvm_image
