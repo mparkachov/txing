@@ -12,6 +12,7 @@ The office app is the operator and admin SPA for browsing towns, rigs, and devic
 - MQTT 5 over WebSocket for live named-shadow updates, Sparkplug commands and
   MQTT MCP traffic. [AWS IoT MQTT policy](../aws.md#iot-mqtt)
 - AWS KVS WebRTC viewer for the `/<town>/<rig>/<device>/video` route
+- Agent text chat over a dedicated WebRTC data channel to the selected cloud run
 
 ## Access Model
 
@@ -64,9 +65,10 @@ Catalog cards and route headers show every declared capability except
 `sparkplug`, which is represented by the REDCON indicator. The capability
 badges use the reported Sparkplug shadow projection. The virtual quad's
 `simulation` badge also respects the matching session's expiry from the
-`simulation` shadow. For every device declaring `agent`, the agent badge
-turns green when the current agent runtime reports fresh MAVLink and video
-connections. Browser connection status appears in the video overlay.
+`simulation` shadow. For every eligible device declaring `agent`, the Agent
+badge turns green when the `agent` shadow reports a currently verified running
+agent. Agent media connections appear in Debug. Browser connection status
+appears in the video overlay.
 [Agent badge and shadow contract](../contracts/agent-shadow.md#device-and-office-boundaries)
 
 The device registry selects a type-owned web adapter. The virtual-quad session
@@ -77,6 +79,24 @@ navigation, capability stack and notification stream. The video overlay shows
 MAVLink heartbeat reception by the browser peer. Media connection
 state has no authority to advance the reported REDCON.
 [Virtual quadcopter architecture](../virtual-quadcopter-architecture.md#office-and-flight-authority)
+
+## Agent chat
+
+Open **Chat** in the device header of a TBot or virtual quad. Select **Video**
+in the header to open the live video view, and use the device breadcrumb to
+return. The conversation stays open across both views of the same run.
+Chat is ready after Office verifies the current run and the agent
+authenticates your Office session. Chat works at REDCON 2 when the agent is
+running, including with the camera off. Opening the panel on a stopped device
+shows **Chat unavailable for this run**.
+
+Enter a message and select **Send**. The first release replies `Roger` to each
+accepted message. **Busy** means another Office conversation holds the slot.
+Close that conversation before connecting again. An unanswered message is
+marked **Interrupted** when the connection or run ends. Reconnect for a new
+conversation. The panel holds its transcript in memory and closes when you
+leave the device or sign out.
+[Cloud agent chat and qualification](agent.md#office-chat)
 
 ## MAVLink controller
 

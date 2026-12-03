@@ -91,6 +91,7 @@ type DeviceSessionStatus = {
 }
 
 export type DeviceSessionView = DeviceSessionStatus & {
+  conversationActivationId?: string | null
   sparkplug: unknown | null
   targetRedcon: RedconLevel | null
   canStart: boolean

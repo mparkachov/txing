@@ -1,11 +1,12 @@
 # Office conversations with a running agent
 
-**Status — proposed architecture for three future stages.** An operator selects a
-device in Office and talks to its currently running cloud agent. Stage 1 proves
-the connection with a fixed text reply. Stage 2 answers questions from live
-device telemetry. Stage 3 adds a two-way spoken conversation on the same Office
-connection. Each stage builds on the previous one and ends with an operator
-acceptance check.
+**Status — Stage 1 implemented.** [Qualification and rollout](https://github.com/mparkachov/txing/issues/205)
+
+An operator selects a device in Office and talks to its currently running cloud
+agent. Stage 1 proves the connection with a fixed text reply. Stage 2 answers
+questions from live device telemetry. Stage 3 adds a two-way spoken conversation
+on the same Office connection. Each stage builds on the previous one and ends
+with an operator acceptance check.
 
 The initial devices are TBot and virtual quad, the two profiles supported by the
 shared C++ agent. All three stages are read-only with respect to the device.
@@ -51,51 +52,65 @@ is slow. Opening chat never starts a device or extends an activation.
 
 ## Stage 1 — Office chat with a fixed reply
 
-**Outcome.** On an active device page the operator opens **Chat**, sends a
-message and receives exactly `Roger` from the C++ process. The exchange needs
-only Office, the assigned agent and WebRTC. This stage uses neither AgentCore
-nor a microphone.
+**Outcome.** On the device page or live video view, the operator opens
+**Chat** for the selected run, sends a message and receives exactly `Roger`
+from the C++ process. The exchange uses Office, the assigned agent and
+WebRTC. [Stage 1 milestone](https://github.com/mparkachov/txing/milestone/16)
 
 - **Provisioning and discovery.** Declare a dedicated per-Thing signaling
-  channel in the supported device manifests, proposed as
+  channel in the supported device manifests named
   `{device_id}-agent-conversation`. Enlistment provisions it alongside the
   existing channels and re-enlistment reuses it. Office uses its Cognito
   credentials as viewer. Grant the agent role master access to the conversation
   channels for its supported profiles. The agent verifies its assignment before
-  connecting or reconnecting as master. KVS gives the newest master precedence,
+  connecting or reconnecting as master, and owns reconnect attempts for this
+  channel. KVS gives the newest master precedence,
   which makes a late reconnect from a retiring run a concrete failure case.
   [TBot manifest](../devices/tbot/manifest.toml) · [Virtual-quad manifest](../devices/virtual-quad/manifest.toml) · [KVS master behavior](https://docs.aws.amazon.com/kinesisvideostreams-webrtc-dg/latest/devguide/ConnectAsMaster.html)
 - **Run and operator binding.** Office discovers the Thing, active run ID and
-  deadline through the controller-owned `agent` shadow. The proposed handshake
-  exchanges the expected Thing, run ID and protocol version on the encrypted
-  data channel. The agent verifies the Office user's Cognito access token
+  deadline through the controller-owned `agent` shadow. Office checks the
+  Thing and run ID presented by the agent before sending its access token
+  on the encrypted data channel. The agent verifies the Office user's Cognito access token
   against the configured pool and client, binds the verified subject and run
   to this peer, and acknowledges readiness. A KVS viewer ID or a run ID is
   insufficient proof of user identity. Close the conversation on token expiry,
   sign-out, run replacement or loss of execution authority. The green agent
   badge measures device media readiness. Use the live handshake to establish
-  chat readiness, including on an authorized TBot run with its camera off.
+  chat readiness at REDCON 2 on either device while the camera is off or starting.
   [Office access model](components/office.md#access-model) · [Cognito token verification](https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-tokens-verifying-a-jwt.html)
 - **Peer and message contract.** Extend the existing viewer-only signaling
   path to answer Office offers and route candidates to the correct peer. Use a
-  reliable, ordered data channel with a versioned label, proposed as
+  reliable, ordered data channel with the versioned label
   `txing.conversation.v1`. Its handshake advertises supported features. A
   user turn carries a unique message ID. The agent correlates its final reply
   or error to that ID. A duplicate in the same conversation produces one
   visible exchange. Bound message sizes, queued turns and connection retries.
   Isolate conversation work from device telemetry, lease timers and shutdown.
   [Native signaling](../agent/src/kvs.cpp) · [Native peer](../agent/src/peer.cpp) · [Office viewer peer](../office/src/kvs-viewer-peer.ts)
-- **Office behavior.** Use the same panel for both profiles. Show connecting,
-  ready, busy and ended states, pending messages and delivery failures. The
-  proposed baseline admits one Office conversation per run. A second tab or
+- **Office behavior.** Open the shared panel from the device header on both
+  routes and preserve the conversation when switching views of the same run.
+  Show connecting, ready, busy and ended states, pending messages and delivery
+  failures. Admit one Office conversation per run. A second tab or
   user sees **Busy** and cannot displace the first. The existing QGroundControl
   attachment has independent admission. Closing the panel ends the peer and
-  leaves the authorized observer running. A new peer starts a new conversation.
-  Office marks interrupted messages and never silently resends them to another
-  run. Keep the visible transcript in memory for the open conversation.
+  leaves the authorized observer running. After connection loss, an explicit
+  reconnect starts a new conversation. Office marks pending messages
+  interrupted and requires the operator to submit a new turn. Keep the
+  transcript in memory and isolate typing from flight and drive shortcuts.
 
-**Acceptance.** Exchange two messages with distinguishable IDs on an operational
-virtual quad. Repeat on TBot at REDCON 2 with the camera off. Verify one
+The v1 data channel carries UTF-8 JSON. The agent sends `hello` with
+`thingId` and `runId`. Office checks both and sends `auth` with a Cognito
+access `token`. The response is `ready` with the supported `features` or
+`busy` if another operator holds the conversation slot. An invalid token
+receives `error` with code `unauthorized`. An admitted client sends
+`message` with an increasing positive integer `id` and nonblank `text`.
+The agent sends `reply` with the matching `id` and `text` of `Roger`.
+Office can send `close` before closing its peer. Frame size is limited to
+16 KiB, and message text to 4 KiB.
+
+**Acceptance.** Verify that the virtual quad starts the agent at REDCON 2 and
+continues the same run at REDCON 1. Exchange two messages with distinguishable
+IDs. Repeat on TBot at REDCON 2 with the camera off. Verify one
 `Roger` per accepted message and successful exchange over TURN. Exercise a
 second tab, invalid credentials, a stopped agent and replacement during a
 pending reply. The replacement receives no old turn. An active QGroundControl

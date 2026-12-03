@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { DeviceSessionProps, SessionDeviceWebAdapter } from '../../../office/src/device-adapter'
 import { readAgentStatus } from '../../../office/src/agent-shadow-status'
-import { extractReportedRedcon } from '../../../office/src/sparkplug-model'
+import { extractReportedRedcon, extractSparkplugCapabilityAvailability } from '../../../office/src/sparkplug-model'
 import { VirtualQuadLiveView, VirtualQuadMavlinkDiagnostics } from './VirtualQuadLiveView'
 import { readQuadMediaAvailability } from './virtual-quad-media-status'
 import { useVirtualQuadRedcon } from './virtual-quad-redcon'
@@ -41,7 +41,9 @@ function VirtualQuadDeviceView({
         {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
       </span>
     ),
-    agentStatus: readAgentStatus(agentShadow, now, media.video && media.mavlink ? sessionId : null),
+    agentStatus: readAgentStatus(agentShadow, now, fresh ? sessionId : null),
+    conversationActivationId: media.mavlink && extractSparkplugCapabilityAvailability(view.sparkplug, 'agent') === true
+      ? sessionId : null,
     simulationExpiresAtMs: fresh ? session?.availabilityExpiresAtMs ?? null : null,
     debugDiagnostics: hasMedia ? <div ref={setDebugTarget} /> : (
       <VirtualQuadMavlinkDiagnostics status="inactive" connectionError={null} view={null} videoAvailable={false} />
@@ -72,10 +74,9 @@ const virtualQuadAdapter: SessionDeviceWebAdapter = {
     const session = readVirtualQuadSession(simulation)
     const fresh = isVirtualQuadProjectionFresh(target, session, sparkplug, now)
     const redcon = extractReportedRedcon(sparkplug)
-    const media = readQuadMediaAvailability(fresh, session?.phase, redcon, sparkplug)
     return {
       redcon: displayRedcon(redcon, fresh),
-      agentStatus: readAgentStatus(agent, now, media.video && media.mavlink ? session?.sessionId ?? null : null),
+      agentStatus: readAgentStatus(agent, now, fresh ? session?.sessionId ?? null : null),
       simulationExpiresAtMs: fresh ? session?.availabilityExpiresAtMs ?? null : null,
     }
   },

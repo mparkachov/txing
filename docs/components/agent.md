@@ -8,7 +8,8 @@ virtual quad support observation and explicit manual MAVLink control.
 Cloud operation can start automatically when a device is ready and the operator
 has enabled launches.
 
-The current implementation provides observation and manual control. Model
+The current implementation provides observation, manual control, and fixed
+Office chat replies on cloud runs. Model
 inference, video decoding and autonomous motion are outside its scope.
 
 ## Runtime responsibilities
@@ -64,19 +65,21 @@ the device manifest.
 - `<thing-id>-board-video`: receive-only video, active at born REDCON 1.
 - REDCON 3/4, device death, or expired execution authorization initiates shutdown.
 
-The virtual-quad profile opens the same two channels through KVS TURN at
-operational REDCON 1 once the Sparkplug projection matches the current simulation
-session ID and readiness watermark. Readiness loss, readiness expiry or a new
-simulation session closes both peers. Native operation and cloud attachment
-support `--control` for both profiles. The simulator owns flight readiness,
-lease arbitration and session deadlines. [Virtual quadcopter architecture](../virtual-quadcopter-architecture.md#agent-observation)
+The virtual-quad profile starts its observer and opens MAVLink at REDCON 2 when
+the Sparkplug projection matches the current simulation session and readiness
+watermark. It keeps the same run and opens video at REDCON 1. Readiness loss,
+readiness expiry or a new simulation session closes both peers. Native operation
+and cloud attachment support `--control` for both profiles. Virtual quad grants
+flight control at REDCON 1. The simulator owns flight readiness, lease
+arbitration and session deadlines. [Virtual quadcopter architecture](../virtual-quadcopter-architecture.md#agent-observation)
 
 Unsupported registered types fail before session creation. A name prefix alone
 does not establish support. Rig and witness remain lifecycle authorities.
 
 The agent polls lifecycle every two seconds and stops after fifteen seconds
 without authoritative verification. Video and MAVLink recover independently.
-On TBot, returning from REDCON 1 to 2 closes video and retains the MAVLink peer.
+Returning from REDCON 1 to 2 closes video and retains the MAVLink peer.
+On virtual quad, the agent releases its control lease at that transition.
 Fifteen seconds without a valid
 MAVLink telemetry frame triggers bounded peer recovery. The runtime measures
 receipt per peer generation, releases authority and fences queued sends before
@@ -239,9 +242,12 @@ replacement VMs receive only the remaining budget. A shorter setting applies
 to new activations. Retries, publication and configuration updates preserve
 existing activation IDs and deadlines. At expiry the agent releases control
 and stops. A new TBot activation requires a verified inactive-to-active
-transition. A virtual-quad activation uses the simulator's session ID and ends
-by the earlier of the simulator's flight deadline and the configured agent
-budget. A replacement observer for that session retains the original cutoff.
+transition. A virtual-quad activation uses the simulator's session ID. An agent
+that starts at REDCON 2 has a fixed hosting deadline capped by the simulator's
+shutdown deadline and the agent budget. Fresh readiness bounds its authority by
+the startup deadline, then by the flight deadline at REDCON 1. An agent that
+first starts after the flight deadline is set uses that deadline as its hosting
+cap. A replacement retains the original activation deadline.
 
 Native sessions have the same fifty-minute operating ceiling and the operator
 ends them manually. Disposable MicroVM requests use a 3000-second hosting
@@ -293,12 +299,13 @@ device waits for its next lifecycle event without recurring agent work.
 
 TBot declares `agent` in the capability catalog. The rig publishes
 `capability.agent=true` at born REDCON 1/2 and false when inactive. The virtual
-quad controller publishes it only for an operational simulator with fresh
-MAVLink and video readiness. Execution requires the registry declaration and
-verified availability. Removing the declaration or reporting false revokes
-authorization. Office uses the `agent` shadow to show observer readiness on
-both device types and displays it in Debug. The simulator controls its own
-readiness and flight authority. [Office badge rule](../contracts/agent-shadow.md#device-and-office-boundaries)
+quad controller publishes it at REDCON 2 or 1 with fresh MAVLink readiness.
+Execution requires the registry declaration and verified availability.
+Removing the declaration or reporting false revokes
+authorization. Office uses the `agent` shadow to show the verified run
+lifecycle on both device types and displays media connections in Debug. The
+simulator controls its own readiness and flight authority.
+[Office badge rule](../contracts/agent-shadow.md#device-and-office-boundaries)
 
 ### Cloud attachment
 
@@ -320,6 +327,51 @@ client requests a five-minute token and closes at four minutes. Start another
 explicit attachment to continue. While connected, it periodically checks the
 token with an authenticated status request and closes if that check fails.
 The cloud agent observes telemetry and video before any attachment.
+
+### Office chat
+
+The running C++ agent serves as WebRTC master on its Thing's
+`<thing-id>-agent-conversation` channel. The conversation worker checks
+the current assignment on each master connection attempt. The signaling
+connection can stay open while the SDK refreshes TURN credentials.
+Before opening signaling, the conversation worker reads the Office Cognito
+pool and client from SSM and fetches the signing keys. Office verifies the
+Thing and run before sending its access token. The agent verifies that token
+against the pool's signing keys. The first release admits one Office
+conversation per run and replies `Roger`. The chat and QGroundControl
+attachments have independent admission. Only the device session owns the
+MAVLink control lease.
+[Wire protocol and run binding](../agent-conversation-architecture.md#stage-1--office-chat-with-a-fixed-reply)
+
+For rollout, bump the agent and Office component versions using their
+existing release workflows. Deploy the shared AWS catalog and enlistment
+Lambda, re-enlist existing TBot and virtual-quad Things, deploy the agent
+stack permissions and publish the selected agent release. Publish the compatible
+virtual quad Lambda for REDCON 2 startup, then publish Office.
+[AWS provisioning](../aws.md#bring-up-order) · [Agent publication](#publish-a-release) · [Office publication](office.md#cloudflare-pages)
+
+Qualify the published versions on a virtual quad first.
+
+1. Start the session and verify the agent starts when MAVLink reaches REDCON 2.
+   Open Chat when the agent is running. Verify the same run continues at REDCON 1.
+   Send two messages and check that each gets one `Roger`. Open the browser's
+   WebRTC diagnostics and check the selected candidate pair for the conversation
+   peer. Record a selected relay candidate for the TURN check.
+2. Switch between the device and live video views with chat open. Open
+   Chat in a second tab to check **Busy**. Repeat the check after the TURN
+   credentials expire, with the original chat still open. Check rejection
+   with an invalid credential in the qualification environment. Verify that
+   typing motion keys into the composer leaves the device stationary and that
+   an independent QGroundControl attachment keeps receiving telemetry.
+3. Check closure when stopping or replacing the agent. Verify that an
+   unanswered turn is interrupted and that reconnecting to a new run does
+   not resend it. Close Chat during an authorized run and confirm that
+   device observation continues. Stop the run and confirm terminal agent
+   inventory.
+4. Repeat the text and coexistence checks on a TBot at REDCON 2 with the
+   camera off. Record release identities, observed states, and results in
+   the qualification issue.
+[Stage 1 qualification](https://github.com/mparkachov/txing/issues/205)
 
 ## Deployment
 

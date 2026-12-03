@@ -59,9 +59,17 @@ describe('app route catalog source wiring', () => {
     const appSource = readFileSync(resolve(repoRoot, 'office/src/App.tsx'), 'utf-8')
 
     expect(appSource).toContain("device.capabilities.filter((name) => name === 'agent' || adapterShadows.includes(name))")
-    expect(appSource).toContain('agentShadowThing = hasAgentCapability && activeShadowTarget?.thingName === currentRouteThingName')
+    expect(appSource).toContain('agentShadowThing = hasAgentCapability && isSelectedDeviceValid')
     expect(appSource).toContain('readAgentStatus(item.deviceShadows?.agent, now)')
     expect(appSource).toContain('readAgentStatus(currentAgentShadow?.shadow, currentAgentShadow?.readAtMs ?? 0)')
+  })
+
+  test('uses the same chat and header route identity for the device and video views', () => {
+    const appSource = readFileSync(resolve(repoRoot, 'office/src/App.tsx'), 'utf-8')
+    expect(appSource).toContain("routeHeaderKind = route.kind === 'device_video' ? 'device' : route.kind")
+    expect(appSource).toContain("renderInlineRouteLink(buildDeviceVideoPath(route.town, route.rig, route.device), 'Video')")
+    expect(appSource).toContain('<AgentChat key={chatThing} run={conversationRun} tokens={resolveSessionTokens} />')
+    expect(appSource).toContain('session?.conversationActivationId')
   })
 
   test('wake commands converge from reported shadow redcon without command-status success', () => {

@@ -71,8 +71,7 @@ same activation. Total cloud execution is at most fifty minutes from activation
 under the [session duration limit](../components/agent.md#session-duration),
 including retries, replacements, and publication. A new TBot budget requires
 a verified inactive-to-active transition. A new virtual-quad budget requires
-a verified new simulator session ID and is capped by that session's flight
-deadline.
+a verified new simulator session ID.
 
 The controller accepts an activation budget of 1–3000 seconds, defaulting to
 3000. It changes only newly created
@@ -107,13 +106,15 @@ Witness's recorded ingest time. Replay retains the original transition time.
 If the deadline has already passed when the controller verifies the event, the
 activation expires without starting a VM.
 
-For virtual quad, the controller and runtime use the verified operational
-simulation shadow together with the matching REDCON 1 Sparkplug projection.
-Both sources must identify the same simulation session, and the Sparkplug
-payload timestamp must meet the readiness watermark. The runtime stops at
-the readiness expiry even if another shadow read fails. Readiness expiry can
-revoke a previously verified projection without a new Sparkplug version.
-A rapid restart establishes a new activation through its matching session ID.
+For virtual quad, fresh MAVLink readiness at REDCON 2 is sufficient to launch.
+The controller and runtime verify the simulation shadow and matching Sparkplug
+projection at REDCON 2 or 1. Both sources must identify the same session, and
+the Sparkplug payload timestamp must meet the readiness watermark. An early
+run keeps its original hosting deadline through REDCON 1. Runtime authority is
+bounded by the startup deadline while the simulator is starting and by the
+flight deadline once it is operational. The runtime stops at readiness expiry
+even if another shadow read fails. A rapid restart establishes a new activation
+through its matching session ID.
 
 The controller must compare the current run and activation before every write,
 use version-conditional shadow updates, and resample after conflicts. Samples
@@ -155,19 +156,18 @@ edge. A clock reversal across a persisted failure interval fences the run.
 
 The registry declares `agent` for supported device types. The rig publishes
 `capability.agent` for TBot at born REDCON 1 or 2. The simulator controller
-publishes it for virtual quad at fresh operational REDCON 1. The `agent` shadow
-records actual cloud execution and errors. The device's REDCON and flight
-authority derive from device readiness. Missing or invalid availability is
+publishes it for virtual quad when MAVLink is ready at REDCON 2 or 1. The
+`agent` shadow records actual cloud execution and errors. Device readiness
+determines REDCON and flight authority. Missing or invalid availability is
 unverified. Explicit false or registry capability removal revokes execution.
 Office reads the `agent` shadow for every device declaring `agent`. The
 badge on both the rig card and device header turns green when Sparkplug
-reports eligibility, the lifecycle is `running`, the activation deadline
-is unexpired, and a matching run sample reports both MAVLink and video as
-`connected`. Virtual quad also requires the matching ready simulator
-session. Office treats samples aged 75 seconds or more as unavailable to
-account for the controller's one-minute sampling interval. Green indicates
-the observer's connection readiness. Control ownership and ongoing work
-are separate from this status. Debug shows the underlying shadow.
+reports eligibility and the agent shadow identifies a verified `running` run
+with an unexpired activation deadline. Virtual quad also requires the matching
+fresh simulator session. Office treats lifecycle verification aged 75 seconds
+or more as unavailable to account for the controller's one-minute repair pass.
+The badge can show a running agent at REDCON 2 with the camera off. Debug shows
+the MAVLink and video connection states and control ownership separately.
 
 Observation is the default for TBot and virtual quad. Explicit control
 acquires a free device lease with `takeover=false` and permits full MAVLink,

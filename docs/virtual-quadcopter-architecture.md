@@ -122,14 +122,15 @@ disarmed telemetry if it needs to confirm the effects of recent uplink.
 
 ## Agent observation
 
-Fresh operational readiness enables the existing agent's virtual-quad
-profile. Its activation ID is the simulation session ID, with a deadline
-limited by the earlier of the flight cutoff and the agent budget. The agent
-consumes the two channels through KVS TURN. An explicit `--control` request
-can acquire a free lease using the same operator path as TBot. The current
-lease holder keeps control until release or revocation. On readiness loss,
-expiry, a stopped session or a
-replacement session, it closes its peers and the controller retires the run.
+Fresh MAVLink readiness at REDCON 2 starts the virtual quad agent. The simulation
+session ID identifies the activation. Chat and MAVLink observation can start at
+REDCON 2. The agent opens video at REDCON 1 on the same run. The two device peers
+use KVS TURN. The agent budget and simulator shutdown deadline cap early hosting,
+and the startup and flight deadlines bound runtime authority.
+At REDCON 1, an explicit `--control` request can acquire a free lease using
+the same operator path as TBot. The current lease holder keeps control until
+release or revocation. On readiness loss, expiry, a stopped session, or a
+replacement session, the agent closes its peers and the controller retires the run.
 Agent health is diagnostic and independent of simulator readiness.
 [Agent shadow contract](contracts/agent-shadow.md)
 · [Agent profiles](components/agent.md#profiles-and-lifecycle)

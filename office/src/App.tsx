@@ -20,6 +20,7 @@ import {
 } from './auth'
 import {
   buildDevicePath,
+  buildDeviceVideoPath,
   buildRigPath,
   buildTownPath,
   describeRouteTown,
@@ -42,6 +43,8 @@ import {
 } from './app-notifications'
 import { shouldSuppressBoardVideoRuntimeError, type DeviceSessionView } from './device-adapter'
 import { readAgentStatus } from './agent-shadow-status'
+import { readAgentConversationRun } from './agent-conversation'
+import { AgentChat } from './AgentChat'
 import { getDeviceWebAdapter } from './device-registry'
 import {
   describeThingMetadata,
@@ -362,6 +365,7 @@ function App({ initialAuthError = '' }: AppProps) {
         : route.kind === 'device' || route.kind === 'device_video'
           ? route.device
           : null
+  const routeHeaderKind = route.kind === 'device_video' ? 'device' : route.kind
   const selectedDeviceRoute = useMemo<DeviceRoute | null>(() => {
     if (!hasUnsupportedTown && (route.kind === 'device' || route.kind === 'device_video')) {
       return route
@@ -520,14 +524,14 @@ function App({ initialAuthError = '' }: AppProps) {
   const reportedBoardRightTrackSpeed = robotState?.motion.rightSpeed ?? null
   const robotVideoLastError = robotState?.video.lastError ?? null
 
+  const hasDeviceVideoRoute = deviceAdapter !== null && routeHeaderMetadata?.capabilities.includes('video') === true
   const isSelectedDeviceValid =
     selectedDeviceRoute !== null &&
     routeHeaderMetadata !== null &&
     isDeviceThingType &&
     routeHeaderMetadata.townId !== null &&
     routeHeaderMetadata.rigId !== null &&
-    (route.kind !== 'device_video' ||
-      (deviceAdapter !== null && routeHeaderMetadata.capabilities.includes('video')))
+    (route.kind !== 'device_video' || hasDeviceVideoRoute)
   const activeShadowTarget = shadowTargetState.status === 'ready' ? shadowTargetState.target : null
   const hasAgentCapability = routeHeaderMetadata?.capabilities.includes('agent') ?? false
 
@@ -628,7 +632,7 @@ function App({ initialAuthError = '' }: AppProps) {
     [appendSessionLogEntry],
   )
 
-  const resolveSessionIdToken = useCallback(async (): Promise<string> => {
+  const resolveSessionTokens = useCallback(async () => {
     const refreshedTokens = await refreshTokensIfNeeded()
     if (!refreshedTokens) {
       clearAuthState()
@@ -639,9 +643,10 @@ function App({ initialAuthError = '' }: AppProps) {
     }
 
     setAuthUser(getAuthUser(refreshedTokens))
-    return refreshedTokens.idToken
+    return refreshedTokens
   }, [])
-  const agentShadowThing = hasAgentCapability && activeShadowTarget?.thingName === currentRouteThingName
+  const resolveSessionIdToken = useCallback(async () => (await resolveSessionTokens()).idToken, [resolveSessionTokens])
+  const agentShadowThing = hasAgentCapability && isSelectedDeviceValid
     ? currentRouteThingName : null
   const currentAgentShadow = agentShadowView?.thingName === agentShadowThing ? agentShadowView : null
 
@@ -912,14 +917,14 @@ function App({ initialAuthError = '' }: AppProps) {
         if (cancelled) {
           return
         }
-        if (route.kind === 'town' && metadata.kind !== 'townType') {
+        if (routeHeaderKind === 'town' && metadata.kind !== 'townType') {
           throw new Error(`Thing '${currentRouteThingName}' is not a town.`)
         }
-        if (route.kind === 'rig' && metadata.kind !== 'rigType') {
+        if (routeHeaderKind === 'rig' && metadata.kind !== 'rigType') {
           throw new Error(`Thing '${currentRouteThingName}' is not a rig.`)
         }
         if (
-          (route.kind === 'device' || route.kind === 'device_video') &&
+          routeHeaderKind === 'device' &&
           metadata.kind !== 'deviceType'
         ) {
           throw new Error(`Thing '${currentRouteThingName}' is not a device.`)
@@ -977,7 +982,7 @@ function App({ initialAuthError = '' }: AppProps) {
     currentRouteThingName,
     hasUnsupportedTown,
     resolveSessionIdToken,
-    route.kind,
+    routeHeaderKind,
     status,
   ])
 
@@ -1830,6 +1835,7 @@ function App({ initialAuthError = '' }: AppProps) {
     shadowSessionRef.current?.close()
     shadowSessionRef.current = null
     setShadowConnectionState('idle')
+    setStatus('signed_out')
     signOut()
   }
 
@@ -2080,6 +2086,11 @@ function App({ initialAuthError = '' }: AppProps) {
           className="navigation-capabilities"
         />
       ) : null
+    const chatThing = isSelectedDeviceValid && hasAgentCapability ? currentRouteThingName : null
+    const conversationRun = chatThing && currentAgentShadow?.status === 'ready' ? readAgentConversationRun(
+      currentAgentShadow.shadow, chatThing, currentAgentShadow.readAtMs ?? 0,
+      session?.conversationActivationId,
+    ) : null
 
     const navigationPanel =
       shouldRenderNavigationPanel ? (
@@ -2110,6 +2121,9 @@ function App({ initialAuthError = '' }: AppProps) {
                   <span className="navigation-current-link">route not found</span>
                 )}
               </div>
+              {route.kind === 'device' && isSelectedDeviceValid && hasDeviceVideoRoute &&
+                renderInlineRouteLink(buildDeviceVideoPath(route.town, route.rig, route.device), 'Video')}
+              {chatThing && <AgentChat key={chatThing} run={conversationRun} tokens={resolveSessionTokens} />}
             </div>
           </div>
           <div className="navigation-panel-actions">

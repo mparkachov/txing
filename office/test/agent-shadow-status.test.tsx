@@ -6,7 +6,7 @@ import CapabilityStack from '../src/CapabilityStack'
 
 const now = 1_700_000_000_000
 const reported = {
-  lifecycle: { state: 'running' },
+  lifecycle: { state: 'running', verifiedAt: now / 1000 - 60 },
   activation: { id: 'quad-1', deadline: now / 1000 + 120 },
   run: { id: 'run-1' },
   runtime: {
@@ -21,20 +21,20 @@ const read = (patch: Partial<typeof reported> = {}, sessionId: string | null = '
   readAgentStatus({ state: { reported: { ...reported, ...patch } } }, now, sessionId).label
 
 describe('virtual quad agent shadow status', () => {
-  test('reports a fresh observer for the current simulator session and run', () => {
+  test('reports a verified running agent for the current simulator session and run', () => {
     expect(read()).toBe('running')
     expect(read({}, 'quad-2')).toBe('unavailable')
     expect(read({}, null)).toBe('unavailable')
-    expect(read({ run: { id: 'run-2' } })).toBe('unavailable')
-    expect(read({ runtime: { ...reported.runtime, sampledAt: now / 1000 - 75 } })).toBe('unavailable')
+    expect(read({ run: { id: '' } })).toBe('unavailable')
+    expect(read({ lifecycle: { ...reported.lifecycle, verifiedAt: now / 1000 - 75 } })).toBe('unavailable')
+    expect(read({ lifecycle: { ...reported.lifecycle, verifiedAt: now / 1000 + 1 } })).toBe('unavailable')
     expect(read({ activation: { ...reported.activation, deadline: now / 1000 } })).toBe('expired')
   })
 
-  test('distinguishes stopping, replacement startup and connection recovery', () => {
-    expect(read({ lifecycle: { state: 'stopped' } })).toBe('stopped')
-    expect(read({ lifecycle: { state: 'stopping' } })).toBe('stopping')
-    expect(read({ lifecycle: { state: 'starting' } })).toBe('starting')
-    expect(read({ runtime: { ...reported.runtime, video: { state: 'connecting' } } })).toBe('connecting')
+  test('distinguishes stopped, stopping and replacement startup', () => {
+    expect(read({ lifecycle: { ...reported.lifecycle, state: 'stopped' } })).toBe('stopped')
+    expect(read({ lifecycle: { ...reported.lifecycle, state: 'stopping' } })).toBe('stopping')
+    expect(read({ lifecycle: { ...reported.lifecycle, state: 'starting' } })).toBe('starting')
   })
 
   test('fences catalog readiness and observer status against the same session as the live view', () => {
@@ -59,7 +59,7 @@ describe('virtual quad agent shadow status', () => {
     })
     const degraded = status(sparkplug('quad-1', 2))
     expect(degraded.redcon).toBe(2)
-    expect(degraded.agentStatus?.active).toBe(false)
+    expect(degraded.agentStatus?.active).toBe(true)
     for (const stale of [
       status(sparkplug('previous-session')),
       status(sparkplug('quad-1', 1, now - 1_001)),
@@ -84,48 +84,54 @@ describe('virtual quad agent shadow status', () => {
     expect(markup).toContain('catalog-status-capability-active" title="video: active"')
   })
 
-  test('MAVLink availability follows Sparkplug even while the agent is connecting', () => {
+  test('MAVLink availability follows Sparkplug while the agent is starting', () => {
     const markup = renderToStaticMarkup(<CapabilityStack
       thingName="quad-1"
       label="Virtual quad"
       capabilities={['mavlink', 'agent']}
       sparkplugShadow={{ state: { reported: { payload: { metrics: { capability: { mavlink: true } } } } } }}
       sparkplugShadowStatus="ready"
-      agentStatus={{ active: false, label: 'connecting' }}
+      agentStatus={{ active: false, label: 'starting' }}
     />)
     expect(markup).toContain('catalog-status-capability-active" title="mavlink: active"')
   })
 })
 
-test('agent readiness requires two fresh connected streams on a device without a simulator session', () => {
-  expect(readAgentStatus({ state: { reported } }, now).active).toBe(true)
-  for (const runtime of [
-    { ...reported.runtime, mavlink: { state: 'connecting' } },
-    { ...reported.runtime, video: { state: 'error' } },
-    { ...reported.runtime, sampledAt: now / 1000 - 75 },
-    { ...reported.runtime, runId: 'previous-run' },
+test('a verified running lifecycle is independent of the runtime media sample', () => {
+  const { runtime, ...withoutRuntime } = reported
+  expect(readAgentStatus({ state: { reported: withoutRuntime } }, now).active).toBe(true)
+  for (const sample of [
+    { ...runtime, mavlink: { state: 'connecting' } },
+    { ...runtime, video: { state: 'disconnected' } },
+    { ...runtime, sampledAt: now / 1000 - 75, runId: 'previous-run' },
   ]) {
-    expect(readAgentStatus({ state: { reported: { ...reported, runtime } } }, now).active).toBe(false)
+    expect(readAgentStatus({ state: { reported: { ...withoutRuntime, runtime: sample } } }, now).active).toBe(true)
   }
+  expect(readAgentStatus({ state: { reported: { ...reported, lifecycle: { state: 'running' } } } }, now).active)
+    .toBe(false)
   expect(readAgentStatus(undefined, now).active).toBe(false)
 })
 
-test('TBot catalog and device badges require the runtime shadow in addition to launch eligibility', () => {
+test('TBot catalog and device badges show a verified running agent with video off', () => {
   const nowMs = Date.now()
   const sample = { ...reported,
     activation: { id: 'tbot-activation', deadline: Math.floor(nowMs / 1000) + 60 },
-    runtime: { ...reported.runtime, sampledAt: Math.floor(nowMs / 1000) },
+    lifecycle: { state: 'running', verifiedAt: Math.floor(nowMs / 1000) },
+    runtime: { ...reported.runtime, video: { state: 'disconnected' } },
   }
   const ready = readAgentStatus({ state: { reported: sample } }, nowMs)
-  const projection = (agent: boolean) => ({ state: { reported: { payload: { metrics: { capability: { agent } } } } } })
+  const projection = (agent: boolean) => ({
+    state: { reported: { payload: { metrics: { redcon: 2, capability: { agent, video: false } } } } },
+  })
   const badge = (catalog: boolean, agentStatus?: typeof ready, eligible = true) => renderToStaticMarkup(
-    <CapabilityStack thingName="tbot" label="TBot" capabilities={['sparkplug', 'agent']}
+    <CapabilityStack thingName="tbot" label="TBot" capabilities={['sparkplug', 'agent', 'video']}
       sparkplugShadow={catalog ? projection(eligible) : { namedShadows: { sparkplug: projection(eligible) } }}
       sparkplugShadowStatus="ready" agentStatus={agentStatus} />,
   )
   for (const catalog of [true, false]) {
     expect(badge(catalog)).toContain('catalog-status-capability-inactive" title="agent: unavailable"')
     expect(badge(catalog, ready)).toContain('catalog-status-capability-active" title="agent: running"')
+    expect(badge(catalog, ready)).toContain('catalog-status-capability-inactive" title="video: inactive"')
     expect(badge(catalog, { active: true, label: 'running', expiresAtMs: nowMs }))
       .toContain('catalog-status-capability-inactive" title="agent: unavailable"')
     expect(badge(catalog, ready, false)).toContain('catalog-status-capability-inactive" title="agent: unavailable"')
