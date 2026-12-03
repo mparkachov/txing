@@ -42,24 +42,23 @@ target_include_directories(agent_core PUBLIC include)
 target_link_libraries(agent_core PUBLIC agent_cloud_core Threads::Threads PRIVATE aws-cpp-sdk-ssm)
 include(../devices/common/kvs/cmake/AwsKvsWebRtc.cmake)
 txing_link_kvs_sdk(agent_core)
-# Keep the shared SDK pin/build resources intact; apply this agent build's
-# cross-thread signaling fix explicitly to its private dependency checkout.
+# Apply the signaling fixes to the agent's private checkout of the pinned SDK.
 # CMake 3.27+ uses a separate patch step for UPDATE_DISCONNECTED builds.
 # Depending on the normal patch step would force an update/rebuild every time.
 set(agent_kvs_patch_step patch)
 if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.27)
   set(agent_kvs_patch_step patch_disconnected)
 endif()
-ExternalProject_Add_Step(txing_aws_kvs_webrtc_sdk agent_event_loop_fix
+ExternalProject_Add_Step(txing_aws_kvs_webrtc_sdk agent_signaling_fixes
   COMMAND "${CMAKE_COMMAND}"
     "-DSDK_SOURCE_DIR=${TXING_AWS_KVS_WEBRTC_SDK_SOURCE_DIR}"
-    "-DPATCH_FILE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/kvs-lws-event-loop.patch"
     "-DEXPECTED_REVISION=${TXING_AWS_KVS_WEBRTC_SDK_GIT_TAG}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplyKvsEventLoopFix.cmake"
   DEPENDEES "${agent_kvs_patch_step}"
   DEPENDERS configure
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplyKvsEventLoopFix.cmake"
-          "${CMAKE_CURRENT_SOURCE_DIR}/cmake/kvs-lws-event-loop.patch")
+          "${CMAKE_CURRENT_SOURCE_DIR}/cmake/kvs-lws-event-loop.patch"
+          "${CMAKE_CURRENT_SOURCE_DIR}/cmake/kvs-ice-refresh.patch")
 ExternalProject_Add_Step(txing_aws_kvs_webrtc_sdk agent_stage_archives
   COMMAND "${CMAKE_COMMAND}"
     "-DSYSTEM_DEPS_DIR=${TXING_AWS_KVS_WEBRTC_SDK_SYSTEM_DEPS_DIR}"

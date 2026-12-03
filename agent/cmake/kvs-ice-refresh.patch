@@ -1,0 +1,26 @@
+--- a/src/source/Signaling/StateMachine.c
++++ b/src/source/Signaling/StateMachine.c
+@@ -846,16 +846,23 @@
+ STATUS executeConnectSignalingState(UINT64 customData, UINT64 time)
+ {
+     ENTERS();
+     STATUS retStatus = STATUS_SUCCESS;
+     PSignalingClient pSignalingClient = SIGNALING_CLIENT_FROM_CUSTOM_DATA(customData);
+ 
+     CHK(pSignalingClient != NULL, STATUS_NULL_ARG);
+ 
++    // A TURN credential refresh can return here with the WebSocket still open.
++    // Only notify CONNECTING when the SDK may actually open a new connection.
++    if (ATOMIC_LOAD_BOOL(&pSignalingClient->connected)) {
++        ATOMIC_STORE(&pSignalingClient->result, (SIZE_T) SERVICE_CALL_RESULT_OK);
++        goto CleanUp;
++    }
++
+     // Notify of the state change
+     if (pSignalingClient->signalingClientCallbacks.stateChangeFn != NULL) {
+         CHK_STATUS(pSignalingClient->signalingClientCallbacks.stateChangeFn(pSignalingClient->signalingClientCallbacks.customData,
+                                                                             SIGNALING_CLIENT_STATE_CONNECTING));
+     }
+ 
+     PROFILE_CALL_WITH_START_END_T_OBJ(retStatus = connectSignalingChannel(pSignalingClient, time), pSignalingClient->diagnostics.connectStartTime,
+                                       pSignalingClient->diagnostics.connectEndTime, pSignalingClient->diagnostics.connectCallTime,
