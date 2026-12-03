@@ -49,10 +49,10 @@ struct ConversationMaster::Impl {
 
     Impl(TransportConfig config, const std::string& thing, const std::string& run,
          std::shared_ptr<Aws::Auth::AWSCredentialsProvider> provider, Verify authorized, Verify verify_assignment,
-         AuthenticateConversation authenticate,
+         PrepareAuthentication prepare_authentication,
          bool start_worker = true)
         : config(std::move(config)), credentials(std::move(provider)), authorized(std::move(authorized)),
-          verify_assignment(std::move(verify_assignment)), authenticate(std::move(authenticate)) {
+          verify_assignment(std::move(verify_assignment)), prepare_authentication(std::move(prepare_authentication)) {
         this->config.max_data_bytes = max_frame;
         JsonValue message;
         message.WithString("type", "hello").WithString("thingId", thing.c_str()).WithString("runId", run.c_str());
@@ -319,11 +319,20 @@ struct ConversationMaster::Impl {
         events.clear();
     }
 
+    bool authentication_ready() {
+        if (!authenticate) {
+            authenticate = prepare_authentication();
+            std::cerr << (authenticate ? "conversation authentication initialized\n" :
+                                         "conversation authentication unavailable\n");
+        }
+        return static_cast<bool>(authenticate);
+    }
+
     void run_worker() noexcept {
         auto delay = 1s;
         while (!stopping) {
             try {
-                if (authorized() && connect()) {
+                if (authorized() && authentication_ready() && !stopping && authorized() && connect()) {
                     delay = 1s;
                     serve();
                 }
@@ -340,6 +349,7 @@ struct ConversationMaster::Impl {
     TransportConfig config;
     Credentials credentials;
     Verify authorized, verify_assignment;
+    PrepareAuthentication prepare_authentication;
     AuthenticateConversation authenticate;
     Bytes hello;
     std::string admitted_viewer;
@@ -358,9 +368,9 @@ struct ConversationMaster::Impl {
 
 ConversationMaster::ConversationMaster(TransportConfig config, std::string thing, std::string run,
     std::shared_ptr<Aws::Auth::AWSCredentialsProvider> provider, Verify authorized, Verify verify_assignment,
-    AuthenticateConversation authenticate)
+    PrepareAuthentication prepare_authentication)
     : impl_(std::make_unique<Impl>(std::move(config), thing, run, std::move(provider),
-                                   std::move(authorized), std::move(verify_assignment), std::move(authenticate))) {}
+                                   std::move(authorized), std::move(verify_assignment), std::move(prepare_authentication))) {}
 ConversationMaster::~ConversationMaster() = default;
 void ConversationMaster::stop() noexcept { impl_->stop(); }
 
@@ -369,14 +379,21 @@ void test_conversation_master() {
     using Impl = ConversationMaster::Impl;
     const TransportConfig config{"channel", "eu-central-1", conversation_channel_label, "ca", Media::data, Role::master};
     auto credentials = std::make_shared<Aws::Auth::SimpleAWSCredentialsProvider>("key", "secret");
+    unsigned prepare_attempts = 0;
     Impl master(config, "tbot-test", "run-test", credentials, [] { return true; }, [] { return true; },
-        [](std::string_view token) -> std::optional<ConversationOperator> {
-            if (token == "test-token") return ConversationOperator{"operator", wall_seconds() + 30};
-            return {};
+        [&]() -> AuthenticateConversation {
+            if (++prepare_attempts == 1) return {};
+            return [](std::string_view token) -> std::optional<ConversationOperator> {
+                if (token == "test-token") return ConversationOperator{"operator", wall_seconds() + 30};
+                return {};
+            };
         }, false);
     auto require = [](bool condition, const char* message) {
         if (!condition) throw std::runtime_error(message);
     };
+    require(!master.authentication_ready(), "conversation allowed setup without an authenticator");
+    require(master.authentication_ready(), "conversation did not recover from an authentication setup failure");
+    require(master.authentication_ready() && prepare_attempts == 2, "conversation did not reuse prepared authentication");
     const auto context = reinterpret_cast<UINT64>(&master);
     master.connect_permit = true;
     require(STATUS_SUCCEEDED(Impl::signaling_state(context, SIGNALING_CLIENT_STATE_CONNECTING)),

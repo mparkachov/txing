@@ -30,7 +30,7 @@ struct TransportConfig {
 struct Profile {
     TransportConfig telemetry, video;
     bool allows_control = true;
-    int highest_redcon = 2;
+    int highest_control_redcon = 2;
 };
 Profile profile(const std::string& registered_type, const std::string& thing,
                 const std::string& region, const std::string& ca_path);

@@ -26,8 +26,9 @@ struct ActivationState {
 };
 struct SimulationActivation {
     std::string session_id;
-    std::int64_t flight_deadline = 0;
+    std::int64_t session_deadline = 0;
     std::chrono::steady_clock::time_point expires_at = std::chrono::steady_clock::time_point::max();
+    std::optional<std::int64_t> flight_deadline = {};
 };
 struct ProjectionObservation {
     std::uint64_t version = 0;

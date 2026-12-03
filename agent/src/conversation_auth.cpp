@@ -103,28 +103,32 @@ public:
     OfficeCognito(std::string region, std::string ca, std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials)
         : region_(std::move(region)), ca_(std::move(ca)), credentials_(std::move(credentials)) {}
 
+    bool prepare() {
+        return load_config() && refresh_keys(std::chrono::steady_clock::now());
+    }
+
     std::optional<ConversationOperator> verify(std::string_view token) {
         const auto now = std::chrono::steady_clock::now();
         const auto wall = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
         if (token.empty() || token.size() > max_token_bytes) return {};
-        if (issuer_.empty()) {
-            if (now < retry_config_after_) return {};
-            retry_config_after_ = now + 5s;
-            if (!load_config()) return {};
-        }
         if (!keys_.empty() && now < keys_expire_at_) {
             if (auto verified = verify_cognito_access(token, issuer_, client_, keys_, wall)) return verified;
         }
-        if (now < refresh_keys_after_) return {};
-        refresh_keys_after_ = now + 30s;
-        auto keys = fetch_keys(issuer_, ca_);
-        if (keys.empty()) return {};
-        keys_ = std::move(keys);
-        keys_expire_at_ = now + 15min;
+        if (!refresh_keys(now)) return {};
         return verify_cognito_access(token, issuer_, client_, keys_, wall);
     }
 private:
+    bool refresh_keys(Time now) {
+        if (now < refresh_keys_after_) return false;
+        refresh_keys_after_ = now + 30s;
+        auto keys = fetch_keys(issuer_, ca_);
+        if (keys.empty()) return false;
+        keys_ = std::move(keys);
+        keys_expire_at_ = now + 15min;
+        return true;
+    }
+
     bool load_config() {
         Aws::Client::ClientConfiguration config;
         config.region = region_.c_str();
@@ -152,7 +156,7 @@ private:
 
     std::string region_, ca_, issuer_, client_, keys_;
     std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_;
-    Time retry_config_after_{}, refresh_keys_after_{}, keys_expire_at_{};
+    Time refresh_keys_after_{}, keys_expire_at_{};
 };
 }
 
@@ -196,7 +200,9 @@ std::optional<ConversationOperator> verify_cognito_access(
 AuthenticateConversation office_conversation_authenticator(
     const std::string& region, const std::string& ca,
     std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials) {
-    return [auth = OfficeCognito(region, ca, std::move(credentials))](std::string_view token) mutable {
+    OfficeCognito auth(region, ca, std::move(credentials));
+    if (!auth.prepare()) return {};
+    return [auth = std::move(auth)](std::string_view token) mutable {
         return auth.verify(token);
     };
 }

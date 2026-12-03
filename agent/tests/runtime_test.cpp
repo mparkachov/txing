@@ -122,17 +122,25 @@ void virtual_quad_observation() {
     const std::string simulation = R"({"state":{"reported":{"phase":"operational","sessionId":"quad-1","flightDeadlineMs":12000,"availabilityWatermarkMs":2000,"availabilityExpiresAtMs":7000}}})";
     const auto ready = parse_simulation_projection(sparkplug, simulation, "id", 2100);
     REQUIRE(ready.active == true && ready.simulation_bound && ready.simulation &&
-            ready.simulation->session_id == "quad-1" && ready.simulation->flight_deadline == 12);
+            ready.simulation->session_id == "quad-1" && ready.simulation->session_deadline == 12 &&
+            ready.simulation->flight_deadline == 12);
     REQUIRE(parse_simulation_projection(sparkplug, simulation, "id", 7000).active == false);
     REQUIRE(parse_simulation_projection(sparkplug, R"({"state":{"reported":{"phase":"stopping"}}})", "id", 2100).active == false);
     auto changed = simulation;
     changed.replace(changed.find("quad-1"), 6, "quad-2");
     REQUIRE(parse_simulation_projection(sparkplug, changed, "id", 2100).active == false);
     const std::string newer_watermark = R"({"state":{"reported":{"phase":"operational","sessionId":"quad-1","flightDeadlineMs":12000,"availabilityWatermarkMs":2001,"availabilityExpiresAtMs":7000}}})";
-    REQUIRE(parse_simulation_projection(sparkplug, newer_watermark, "id", 2100).active == false);
+    REQUIRE(!parse_simulation_projection(sparkplug, newer_watermark, "id", 2100).active.has_value());
     auto partial = sparkplug;
     partial.replace(partial.find("\"redcon\":1"), 10, "\"redcon\":2");
-    REQUIRE(parse_simulation_projection(partial, simulation, "id", 2100).active == false);
+    const std::string starting = R"({"state":{"reported":{"phase":"starting","sessionId":"quad-1","startupDeadlineMs":6000,"shutdownDeadlineMs":17000,"availabilityWatermarkMs":2000,"availabilityExpiresAtMs":7000}}})";
+    const auto early = parse_simulation_projection(partial, starting, "id", 2100);
+    REQUIRE(early.active == true && early.redcon == 2 && early.simulation &&
+            early.simulation->session_id == "quad-1" && early.simulation->session_deadline == 17 &&
+            !early.simulation->flight_deadline);
+    REQUIRE(parse_simulation_projection(partial, starting, "id", 6000).active == false);
+    REQUIRE(parse_simulation_projection(sparkplug, starting, "id", 2100).active == false);
+    REQUIRE(parse_simulation_projection(partial, simulation, "id", 2100).active == true);
     std::string generation;
     REQUIRE(observing_simulation(ready, generation).born && generation == "quad-1");
     auto replacement = ready;
@@ -145,8 +153,24 @@ void virtual_quad_observation() {
     REQUIRE(!assigned_run_lifecycle(run, replacement, assignment).born);
     REQUIRE(!assigned_run_lifecycle(run, parse_projection_observation(sparkplug, "id"), assignment).born);
 
+    MicrovmRun early_run = run;
+    early_run.deadline = 17;
+    auto early_assignment = assignment;
+    early_assignment.activation.activation->deadline = 17;
+    REQUIRE(assigned_run_lifecycle(early_run, early, early_assignment).redcon == 2);
+    const auto waiting_for_projection = parse_simulation_projection(partial, newer_watermark, "id", 2100);
+    bool pending = false;
+    try { assigned_run_lifecycle(early_run, waiting_for_projection, early_assignment); }
+    catch (const std::runtime_error&) { pending = true; }
+    REQUIRE(pending);
+
     Fixture f("virtual-quad");
-    f.session.verified({true, 1, f.now + 3s}, f.now);
+    f.session.verified({true, 2, f.now + 5s}, f.now);
+    REQUIRE(f.session.tick(f.now) && f.links.size() == 1);
+    auto telemetry = f.links[0];
+    REQUIRE(f.session.acquire("test"));
+    REQUIRE(f.session.tick(f.now) && telemetry->text.empty());
+    f.session.verified({true, 1, f.now + 5s}, f.now);
     REQUIRE(f.session.tick(f.now) && f.links.size() == 2);
     f.links[0]->events.data(frame(), true);
     f.links[1]->events.video({Bytes{1, 2, 3}, "h264", 100, std::chrono::system_clock::now()});
@@ -154,7 +178,11 @@ void virtual_quad_observation() {
     REQUIRE(!f.session.send(frame()) && f.links[0]->text.empty() && f.links[0]->binary.empty());
     f.acquire();
     REQUIRE(f.links[0]->binary == std::vector<Bytes>{frame(true)});
-    REQUIRE(!f.session.tick(f.now + 3s));
+    REQUIRE(f.session.send(frame()));
+    f.session.verified({true, 2, f.now + 5s}, f.now + 1s);
+    REQUIRE(f.session.tick(f.now + 1s) && telemetry->binary.size() == 1 && telemetry->stops == 0);
+    REQUIRE(f.links[1]->stops == 1 && telemetry->text.back().find("control.release_active") != std::string::npos);
+    REQUIRE(!f.session.tick(f.now + 5s));
     REQUIRE(f.links[0]->stops == 1 && f.links[1]->stops == 1);
     REQUIRE(!f.session.send(frame()));
 }

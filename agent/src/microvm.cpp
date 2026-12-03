@@ -168,7 +168,9 @@ void device_run(const MicrovmRun& run, MicrovmApplication& application, const st
                 TransportConfig{run.thing + "-agent-conversation", run.region, conversation_channel_label, ca,
                                 Media::data, Role::master},
                 run.thing, run.run_id, credentials, std::move(authorized), std::move(verify_assignment),
-                office_conversation_authenticator(run.region, ca, credentials));
+                [region = run.region, ca, credentials] {
+                    return office_conversation_authenticator(region, ca, credentials);
+                });
         } catch (const std::exception&) {
             std::cerr << "conversation initialization failed\n";
         }
@@ -224,9 +226,10 @@ Lifecycle assigned_run_lifecycle(const MicrovmRun& run, const ProjectionObservat
         assignment.run->microvm_id == run.id)) throw std::runtime_error("agent assignment pending");
     if (assignment.run->phase != RunPhase::running || assignment.run->microvm_id != run.id)
         return {false, 4};
-    if (run.simulation_bound != projection.simulation_bound || !projection.active || !*projection.active ||
-        projection.redcon < 1 || projection.redcon > 2)
+    if (run.simulation_bound != projection.simulation_bound || projection.redcon < 1 || projection.redcon > 2)
         return {false, 4};
+    if (!projection.active) throw std::runtime_error("agent readiness projection pending");
+    if (!*projection.active) return {false, 4};
     if (projection.simulation && projection.simulation->session_id != run.activation_id)
         return {false, 4};
     if (!projection_matches_active(assignment.activation, projection))

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,10 +19,11 @@ import (
 )
 
 type lambdaShadow struct {
-	mu           sync.Mutex
-	version      int64
-	state        session.State
-	publications int
+	mu             sync.Mutex
+	version        int64
+	state          session.State
+	publications   int
+	lastProjection []byte
 }
 
 type fakeSimulator struct {
@@ -576,7 +578,47 @@ func (s *lambdaShadow) Publish(_ context.Context, in *iotdataplane.PublishInput,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.publications++
+	s.lastProjection = in.Payload
 	return &iotdataplane.PublishOutput{}, nil
+}
+
+func TestAgentEligibilityFollowsMavlinkReadiness(t *testing.T) {
+	now := time.Now().UnixMilli()
+	state := session.State{Phase: "stopped"}
+	if err := state.Start(startID, "owner-1", testAssignment.TownID, testAssignment.RigID, 25, 0, now, now+900_000); err != nil {
+		t.Fatal(err)
+	}
+	client := &lambdaShadow{version: 1}
+	h := NewLambdaHandler(aws.Config{}, "example.test", testRegistry{awake: true}, client)
+	simulation := true
+	for i, tc := range []struct {
+		health                session.Health
+		redcon                uint8
+		mavlink, video, agent bool
+	}{
+		{session.Health{Heartbeat: true}, 3, false, false, false},
+		{session.Health{Heartbeat: true, Mavlink: true}, 2, true, false, true},
+		{session.Health{Heartbeat: true, Navigation: true, Mavlink: true, Video: true}, 1, true, true, true},
+		{session.Health{Heartbeat: true, Navigation: true, Mavlink: true}, 2, true, false, true},
+	} {
+		sampledAt := now + int64(i) + 1
+		if err := state.UpdateHealth("owner-1", tc.health, sampledAt); err != nil {
+			t.Fatal(err)
+		}
+		state.ProjectionTimestamp = sampledAt
+		client.state = state
+		if err := h.report(t.Context(), testAssignment.DeviceID); err != nil {
+			t.Fatal(err)
+		}
+		want := encodeProjection(lifecycle.Projection{
+			TimestampMS: sampledAt, REDCON: tc.redcon, SessionID: startID, Simulation: &simulation,
+			Mavlink: tc.mavlink, Video: tc.video, Agent: tc.agent,
+			Receipt: lifecycle.Receipt{RequestID: startID, Sequence: 25, REDCON: 1, Status: lifecycle.Status(state.Receipt.Status)},
+		})
+		if !bytes.Equal(client.lastProjection, want) {
+			t.Fatalf("wrong projection at REDCON %d with health %+v", tc.redcon, tc.health)
+		}
+	}
 }
 
 func TestStopAndFailureEventsAreFencedBySessionOwner(t *testing.T) {

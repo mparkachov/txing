@@ -458,7 +458,7 @@ func (h LambdaHandler) report(ctx context.Context, device string) error {
 	}
 	a := state.Availability(time.Now().UnixMilli())
 	p := lifecycle.Projection{TimestampMS: state.ProjectionTimestamp, REDCON: a.REDCON,
-		Simulation: &a.Simulation, Mavlink: a.Mavlink, Video: a.Video, Agent: a.REDCON == 1}
+		Simulation: &a.Simulation, Mavlink: a.Mavlink, Video: a.Video, Agent: a.Mavlink}
 	if state.SessionID != nil {
 		p.SessionID = *state.SessionID
 	} else if state.LastSessionID != nil {

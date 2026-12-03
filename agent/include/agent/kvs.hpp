@@ -39,9 +39,10 @@ inline constexpr char conversation_channel_label[] = "txing.conversation.v1";
 class ConversationMaster {
 public:
     using Verify = std::function<bool()>;
+    using PrepareAuthentication = std::function<AuthenticateConversation()>;
     ConversationMaster(TransportConfig, std::string thing, std::string run,
                        std::shared_ptr<Aws::Auth::AWSCredentialsProvider>, Verify authorized, Verify verify_assignment,
-                       AuthenticateConversation);
+                       PrepareAuthentication);
     ~ConversationMaster();
     void stop() noexcept;
 private:

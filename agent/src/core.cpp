@@ -259,11 +259,13 @@ bool Session::tick(Time now) {
     if (stopped_) return false;
     if (now - last_verified_ >= 15s) { shutdown("lifecycle unverified for 15 seconds"); return false; }
     if (now >= lifecycle_.expires_at) { shutdown("simulation readiness expired"); return false; }
-    if (has_verification_ && (!lifecycle_.born || lifecycle_.redcon < 1 || lifecycle_.redcon > profile_.highest_redcon)) {
+    if (has_verification_ && (!lifecycle_.born || lifecycle_.redcon < 1 || lifecycle_.redcon > 2)) {
         shutdown("device inactive or dead"); return false;
     }
     update(telemetry_, Stream::telemetry, has_verification_, now);
     update(video_, Stream::video, has_verification_ && lifecycle_.redcon == 1, now);
+    const bool control_ready = has_verification_ && lifecycle_.redcon <= profile_.highest_control_redcon;
+    if (!control_ready && (held_ || !pending_id_.empty())) lose("device posture does not permit control");
     if (response_overflow_.exchange(false)) lose("operator exception or control response overload");
     // Process current responses before queued operator actions. All authority
     // mutation is confined to this hosting thread.
@@ -278,7 +280,7 @@ bool Session::tick(Time now) {
             case Command::release: lose("operator released"); break;
             case Command::acquire:
                 if (held_) break;
-                if (pending_id_.empty() && telemetry_.transport &&
+                if (control_ready && pending_id_.empty() && telemetry_.transport &&
                     telemetry_.transport->state() == Connection::connected) {
                     last_client_ = now; request("control.activate", c.actor, now);
                 } else emit_control(false, "control unavailable");

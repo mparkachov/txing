@@ -87,7 +87,7 @@ ProjectionObservation parse_simulation_projection(const std::string& sparkplug, 
                                                   const std::string& thing, std::int64_t now_ms) {
     auto observation = parse_projection_observation(sparkplug, thing);
     observation.simulation_bound = true;
-    const bool ready = observation.active.value_or(false) && observation.redcon == 1;
+    const bool ready = observation.active.value_or(false);
     observation.active = false;
     if (!ready) return observation;
 
@@ -103,9 +103,12 @@ ProjectionObservation parse_simulation_projection(const std::string& sparkplug, 
     if (!reported.ValueExists("phase") || !reported.GetObject("phase").IsString())
         throw std::runtime_error("simulation shadow: missing phase");
     const auto phase = reported.GetString("phase");
-    if (phase == "starting" || phase == "stopping" || phase == "stopped" || phase == "failed") return observation;
-    if (phase != "operational" || !reported.ValueExists("sessionId") || !reported.GetObject("sessionId").IsString())
-        throw std::runtime_error("simulation shadow: invalid operational session");
+    if (phase == "stopping" || phase == "stopped" || phase == "failed") return observation;
+    const bool starting = phase == "starting";
+    if (starting && observation.redcon != 2) return observation;
+    if ((!starting && phase != "operational") ||
+        !reported.ValueExists("sessionId") || !reported.GetObject("sessionId").IsString())
+        throw std::runtime_error("simulation shadow: invalid active session");
     const std::string session_id = reported.GetString("sessionId").c_str();
     if (session_id.empty() || session_id.size() > 128 ||
         session_id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-:.") != std::string::npos)
@@ -115,29 +118,33 @@ ProjectionObservation parse_simulation_projection(const std::string& sparkplug, 
             throw std::runtime_error(std::string("simulation shadow: invalid ") + field);
         return reported.GetInt64(field);
     };
-    const auto deadline = positive_time("flightDeadlineMs");
+    const auto phase_deadline = positive_time(starting ? "startupDeadlineMs" : "flightDeadlineMs");
+    const auto session_deadline = starting || reported.ValueExists("shutdownDeadlineMs")
+        ? positive_time("shutdownDeadlineMs") : phase_deadline;
+    if (phase_deadline > session_deadline) throw std::runtime_error("simulation shadow: phase exceeds session deadline");
     const auto watermark = positive_time("availabilityWatermarkMs");
     if (now_ms <= 0) throw std::runtime_error("simulation lifecycle clock unavailable");
-    if (now_ms >= deadline || observation.source_timestamp_ms < watermark) return observation;
     if (!reported.ValueExists("availabilityExpiresAtMs")) return observation;
-    const auto expires_ms = std::min(positive_time("availabilityExpiresAtMs"), (deadline / 1000) * 1000);
+    const auto expires_ms = std::min(positive_time("availabilityExpiresAtMs"), (phase_deadline / 1000) * 1000);
     if (now_ms >= expires_ms) return observation;
 
-    const JsonValue projection(Aws::String(sparkplug.c_str()));
-    const auto metrics = projection.View().GetObject("state").GetObject("reported").GetObject("payload").GetObject("metrics");
-    if (!metrics.ValueExists("virtualQuad") || !metrics.GetObject("virtualQuad").IsObject()) return observation;
-    const auto quad = metrics.GetObject("virtualQuad");
-    if (!quad.ValueExists("sessionId") || !quad.GetObject("sessionId").IsString() ||
-        quad.GetString("sessionId") != session_id.c_str()) return observation;
+    if (observation.reported_session_id != session_id) return observation;
+    if (observation.source_timestamp_ms < watermark) {
+        // The simulation shadow advances before the matching Sparkplug report.
+        observation.active.reset();
+        return observation;
+    }
     observation.active = true;
     const auto remaining = std::min<std::int64_t>(expires_ms - now_ms, 15000);
     observation.simulation = SimulationActivation{
-        session_id, deadline / 1000, std::chrono::steady_clock::now() + std::chrono::milliseconds(remaining)};
+        session_id, session_deadline / 1000, std::chrono::steady_clock::now() + std::chrono::milliseconds(remaining),
+        starting ? std::nullopt : std::optional{phase_deadline / 1000}};
     return observation;
 }
 
 Lifecycle observing_simulation(const ProjectionObservation& projection, std::string& session_id) {
-    if (!projection.active.value_or(false) || !projection.simulation) return {false, 4};
+    if (!projection.active) throw std::runtime_error("simulation readiness projection pending");
+    if (!*projection.active || !projection.simulation) return {false, 4};
     const auto& simulation = *projection.simulation;
     if (session_id.empty()) session_id = simulation.session_id;
     if (session_id != simulation.session_id) return {false, 4};

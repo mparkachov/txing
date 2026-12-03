@@ -86,6 +86,24 @@ struct FakeDrain : DrainBackend {
     }
 };
 void tests() {
+    Fake starting_quad;
+    starting_quad.observed = ProjectionObservation{1, true, 1000, 2, SimulationActivation{"quad-early", 170}, true};
+    reconcile(starting_quad, 101, "1.0.0", {});
+    starting_quad.host.state = "RUNNING";
+    reconcile(starting_quad, 102, "1.0.0", {});
+    require(starting_quad.launches == 1 && starting_quad.stored.state.run->phase == RunPhase::running,
+            "verified REDCON 2 did not launch the simulator observer");
+    const auto early_run = starting_quad.stored.state.run->run_id;
+    starting_quad.observed->version = 2;
+    starting_quad.observed->source_timestamp_ms = 2000;
+    starting_quad.observed->redcon = 1;
+    starting_quad.observed->simulation->flight_deadline = 145;
+    reconcile(starting_quad, 103, "1.0.0", {});
+    require(starting_quad.launches == 1 && starting_quad.terminations == 0 &&
+            starting_quad.stored.state.run->run_id == early_run &&
+            starting_quad.stored.state.activation.activation->deadline == 170,
+            "video readiness changed the running observer assignment or its hosting deadline");
+
     Fake quad;
     quad.observed = ProjectionObservation{1, true, 1000, 1, SimulationActivation{"quad-1", 140}, true};
     reconcile(quad, 101, "1.0.0", {});
