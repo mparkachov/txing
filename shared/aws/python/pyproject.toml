@@ -6,11 +6,12 @@ version = "0.0.0"
 description = "Shared AWS runtime helpers for txing subprojects"
 requires-python = ">=3.12"
 dependencies = [
-    "boto3>=1.34,<2",
+    # Lambda MicroVMs are absent from earlier botocore service models.
+    "boto3>=1.44.18,<2",
 ]
 
 [build-system]
-requires = ["uv_build>=0.10.6,<0.11.0"]
+requires = ["uv_build>=0.13.12,<0.14.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
@@ -18,5 +19,5 @@ module-name = ["aws", "aws_admin"]
 
 [dependency-groups]
 dev = [
-    "pytest>=9.0.3,<10",
+    "pytest>=9.2.0,<10",
 ]

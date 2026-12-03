@@ -113,7 +113,7 @@ Resources:
     Properties:
       FunctionName: !Sub ${EnvironmentStackName}-aws-publish-release
       Description: Publishes txing release artifacts to Lambda.
-      Runtime: python3.12
+      Runtime: python3.15
       Handler: aws_admin.publish_release.handler.lambda_handler
       Code:
         S3Bucket: !Ref AwsAdminCodeS3Bucket

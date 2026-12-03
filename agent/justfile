@@ -584,6 +584,42 @@ publish version:
     jq -r '"Retained successful image versions: " + ([.keep[].imageVersion]|join(", "))' "$work/retention-plan.json"
     printf 'Agent publication and artifact retention complete. Evidence: %s\n' "$work"
 
+# Operator-run initial and publisher deployment recipes.
+# Deploy the dedicated release publisher.
+deploy-publisher:
+    #!/bin/sh
+    set -eu
+    cd "{{project_root}}/shared/aws"
+    . "{{project_root}}/shared/aws/scripts/aws_lib.sh"
+    eval "$(just --justfile "{{project_root}}/justfile" _project-aws-env aws '')"
+    txing_aws_init
+    : "${TXING_AWS_STACK:?set the environment stack prefix}"
+    base_version=$(aws lambda-microvms list-managed-microvm-image-versions --region eu-central-1 \
+        --image-identifier arn:aws:lambda:eu-central-1:aws:microvm-image:al2023-1 --output json | jq -er '
+        if (.nextToken // .NextToken // null) != null or (.items | type) != "array" then
+          error("Incomplete managed base inventory")
+        else
+          [.items[] | select(.status == "AVAILABLE" and any(.supportedCpuConfigurations[]?; .architecture == "ARM_64"))] |
+          if length == 0 then error("No available ARM64 managed base")
+          elif all(.[]; (.imageVersion | type == "string" and test("^(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*))*$"))) | not then
+            error("Unrecognized managed base version")
+          else sort_by(.imageVersion | split(".") | map(tonumber)) | last | .imageVersion end
+        end')
+    printf 'Using latest available ARM64 managed base version %s.\n' "$base_version"
+    agent_stack="${TXING_AWS_STACK}-agent"
+    stack_json=$(aws cloudformation describe-stacks --stack-name "$agent_stack" --output json)
+    output() { printf '%s' "$stack_json" | jq -er --arg name "$1" '.Stacks[0].Outputs[] | select(.OutputKey==$name) | .OutputValue'; }
+    image_name=$(printf '%s' "$stack_json" | jq -er '.Stacks[0].Parameters[] | select(.ParameterKey=="ImageName") | .ParameterValue')
+    if [ "$image_name" = disabled ]; then image_name=$agent_stack; fi
+    role_name=$(aws cloudformation describe-stack-resource --stack-name "$agent_stack" \
+        --logical-resource-id ControllerRole --query StackResourceDetail.PhysicalResourceId --output text)
+    controller_role=$(aws iam get-role --role-name "$role_name" --query Role.Arn --output text)
+    deploy_template "${TXING_AWS_STACK}-aws-publish-agent" "{{project_root}}/shared/aws/lambdas/aws-publish-agent/template.yaml" \
+        "EnvironmentStackName=$TXING_AWS_STACK" "AgentStackName=$agent_stack" "AgentImageName=$image_name" \
+        "AgentArtifactBucket=$(output ArtifactBucket)" "AgentBuildRoleArn=$(output BuildRoleArn)" \
+        "AgentControllerRoleArn=$controller_role" "AgentControllerArn=$(output ControllerArn)" \
+        "AgentAttachmentPolicyArn=$(output AttachmentPolicyArn)" "ManagedBaseVersion=$base_version"
+
 # Operator-run initial CloudFormation deployment. Always starts disabled.
 deploy:
     #!/bin/sh

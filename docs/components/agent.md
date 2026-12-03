@@ -450,8 +450,10 @@ dispatches, including those that select another branch.
 The GitHub workflow uses native ARM64 and the same
 `just agent::release-package` recipe as local validation. CI explicitly selects
 Docker. Workstation builds use Apple Container.
-The workflow checks the component's version/tag and creates one immutable
-GitHub archive. The operator publishes that archive separately.
+The workflow checks the publisher URL and component version/tag, creates one
+immutable GitHub archive, and waits for AWS to verify publication of the same
+tag and revision. If the AWS job fails, rerun that job while the release remains
+current. The GitHub archive stays immutable throughout the retry.
 
 To validate packaging locally, start Apple Container and run the release recipe.
 
@@ -469,12 +471,29 @@ inventories capture inputs for future builds. A dirty tree produces a
 validation candidate under `tmp/agent-releases/candidates/` marked
 `clean=false`. Publication requires clean provenance.
 
+### Deploy the agent publisher
+
+After the agent stack exists, run `just agent::deploy-publisher` with the
+established AWS environment. It selects the latest available ARM64 managed
+MicroVM base version, discovers the existing agent bucket, image and generated roles, and deploys a
+dedicated publisher stack. The stack output `AgentPublisherFunctionUrl` is the
+public endpoint; set the GitHub repository variable `AGENT_PUBLISH_URL` to that
+URL. The function accepts the current `agent-vX.Y.Z` release and returns success
+only after selection and retention finish. Its pinned Python SDK is included in
+the deployed admin bundle. The selected base stays fixed until the publisher is
+deployed again; redeploy to select the newest available base for future releases.
+Retry an interrupted release with its original base setting because its saved
+build input is immutable. If the publisher was redeployed with a newer base,
+use the manual recovery publisher with the original base for that release.
+Use only one publication path per environment at a time.
+
 ### Publish a release
 
 Use one publisher per environment at a time. Authenticate the AWS CLI and `gh`
 as the operator, with no credentials in the package. The root project AWS
 environment selects the established profile and stack. Publication uses
 `eu-central-1`. Review the available managed base versions before publishing.
+Use this manual path for recovery when the automatic publisher is not active.
 
 ```sh
 aws lambda-microvms list-managed-microvm-image-versions --region eu-central-1 \

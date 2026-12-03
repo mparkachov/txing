@@ -18,15 +18,28 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-24.04-arm
+    outputs:
+      tag: ${{ steps.release_metadata.outputs.tag }}
+      revision: ${{ steps.release_metadata.outputs.revision }}
     env:
       GH_TOKEN: ${{ github.token }}
       TXING_AGENT_CONTAINER_ENGINE: docker
     steps:
+      - name: Require the agent publisher URL
+        env:
+          AGENT_PUBLISH_URL: ${{ vars.AGENT_PUBLISH_URL }}
+        shell: sh
+        run: |
+          case "$AGENT_PUBLISH_URL" in
+            https://?*) ;;
+            *) echo 'Set the AGENT_PUBLISH_URL repository variable to the HTTPS Function URL.' >&2; exit 1 ;;
+          esac
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
       - uses: extractions/setup-just@v3
       - name: Validate immutable version
+        id: release_metadata
         shell: sh
         run: |
           set -eu
@@ -45,9 +58,12 @@ jobs:
             exit 1
           fi
           printf 'version=%s\ntag=%s\n' "$version" "$tag" >> "$GITHUB_ENV"
+          printf 'tag=%s\nrevision=%s\n' "$tag" "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Test publication failure and retry behavior without AWS
         shell: sh
-        run: python3 -m unittest discover -s agent/tests -p test_release.py -v
+        run: |
+          python3 -m unittest discover -s agent/tests -p test_release.py -v
+          python3 -m unittest discover -s shared/aws/python/tests -p test_agent_release_workflow.py -v
       - name: Build, test and repeat packaging
         shell: sh
         run: just agent::release-package
@@ -57,7 +73,7 @@ jobs:
           set -eu
           package="tmp/agent-releases/$version/txing-agent-release-linux-arm64.zip"
           unzip -p "$package" release.json > tmp/agent-release-notes.json
-          jq -e '.clean == true' tmp/agent-release-notes.json
+          jq -e --arg revision "$GITHUB_SHA" '.clean == true and .revision == $revision' tmp/agent-release-notes.json
           gh release create "$tag" "$package" --target "$GITHUB_SHA" \
             --title "$tag" --notes-file tmp/agent-release-notes.json --latest=false
       - name: Retain build and execution evidence
@@ -71,3 +87,42 @@ jobs:
             tmp/agent-release-*/packaged-build.log
             tmp/agent-release-*/stage/controller/provenance/
             tmp/agent-release-*/stage/runtime/txing/*.txt
+
+  publish-aws:
+    name: Publish agent release to AWS
+    runs-on: ubuntu-24.04-arm
+    needs: release
+    permissions: {}
+    timeout-minutes: 33
+    steps:
+      - name: Invoke the agent publisher
+        env:
+          AGENT_PUBLISH_URL: ${{ vars.AGENT_PUBLISH_URL }}
+          TAG: ${{ needs.release.outputs.tag }}
+          REVISION: ${{ needs.release.outputs.revision }}
+        shell: sh
+        run: |
+          set -eu
+          payload=$(jq -nc --arg release "$TAG" '{release:$release}')
+          response=$(mktemp)
+          trap 'rm -f "$response"' EXIT
+          if ! status=$(curl --silent --show-error --proto '=https' \
+            --connect-timeout 10 --max-time 1860 \
+            --header 'Content-Type: application/json' --data-binary "$payload" \
+            --output "$response" --write-out '%{http_code}' --url "$AGENT_PUBLISH_URL"); then
+            printf 'Agent publication request failed or timed out for %s; rerun this job.\n' "$TAG" >&2
+            exit 1
+          fi
+          if [ "$status" != 200 ]; then
+            printf 'Agent publisher returned HTTP %s for %s.\n' "$status" "$TAG" >&2
+            jq -c '{error,stage,imageVersion}' "$response" >&2 || true
+            exit 1
+          fi
+          if ! jq -e --arg tag "$TAG" --arg revision "$REVISION" '
+            .ok == true and .release == $tag and .revision == $revision and
+            (.imageVersion | type == "string" and length > 0)
+          ' "$response" >/dev/null; then
+            printf 'Agent publisher did not confirm the expected release, revision and image version.\n' >&2
+            exit 1
+          fi
+          jq -c '{release,revision,imageArn,imageVersion,retained}' "$response"

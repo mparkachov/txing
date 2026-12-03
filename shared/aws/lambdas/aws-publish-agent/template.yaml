@@ -1,0 +1,114 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Synchronous publisher for the current agent release.
+Parameters:
+  EnvironmentStackName: {Type: String, AllowedPattern: '^[A-Za-z0-9-]+$'}
+  AgentStackName: {Type: String, AllowedPattern: '^[A-Za-z0-9-]+$'}
+  AgentImageName: {Type: String, AllowedPattern: '^[A-Za-z0-9_-]+$'}
+  AgentArtifactBucket: {Type: String, MinLength: 3}
+  AgentBuildRoleArn: {Type: String}
+  AgentControllerRoleArn: {Type: String}
+  AgentControllerArn: {Type: String}
+  AgentAttachmentPolicyArn: {Type: String}
+  ManagedBaseVersion: {Type: String, MinLength: 1}
+  GithubRepository:
+    Type: String
+    Default: mparkachov/txing
+    AllowedPattern: '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+  AwsAdminCodeS3Bucket: {Type: String}
+  AwsAdminCodeS3Key: {Type: String}
+
+Resources:
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${EnvironmentStackName}-aws-publish-agent'
+      RetentionInDays: 14
+  PublisherRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: PublishAgent
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: [!GetAtt LogGroup.Arn, !Sub '${LogGroup.Arn}:*']
+              - Effect: Allow
+                Action: [cloudformation:DescribeStacks, cloudformation:UpdateStack]
+                Resource: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AgentStackName}/*'
+              - Effect: Allow
+                Action: s3:GetBucketVersioning
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${AgentArtifactBucket}'
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${AgentArtifactBucket}'
+                Condition: {StringLike: {'s3:prefix': 'agent/*'}}
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${AgentArtifactBucket}/agent/*'
+              - Effect: Allow
+                Action: [lambda:ListManagedMicrovmImageVersions, lambda:ListMicrovms]
+                Resource: '*'
+              - Effect: Allow
+                Action: [lambda:CreateMicrovmImage, lambda:UpdateMicrovmImage, lambda:GetMicrovmImage,
+                         lambda:GetMicrovmImageVersion, lambda:ListMicrovmImageVersions, lambda:DeleteMicrovmImageVersion]
+                Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:microvm-image:${AgentImageName}'
+              - Effect: Allow
+                Action: lambda:PassNetworkConnector
+                Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:aws:network-connector:aws-network-connector:INTERNET_EGRESS'
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: [!Ref AgentBuildRoleArn, !Ref AgentControllerRoleArn]
+                Condition: {StringEquals: {'iam:PassedToService': lambda.amazonaws.com}}
+              - Effect: Allow
+                Action: [lambda:GetFunction, lambda:GetFunctionConfiguration, lambda:UpdateFunctionCode,
+                         lambda:UpdateFunctionConfiguration]
+                Resource: !Ref AgentControllerArn
+              - Effect: Allow
+                Action: [iam:GetRole, iam:GetRolePolicy, iam:PutRolePolicy]
+                Resource: !Ref AgentControllerRoleArn
+              - Effect: Allow
+                Action: [iam:GetPolicy, iam:GetPolicyVersion, iam:ListPolicyVersions,
+                         iam:CreatePolicyVersion, iam:DeletePolicyVersion]
+                Resource: !Ref AgentAttachmentPolicyArn
+              - Effect: Allow
+                Action: ssm:GetParameters
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/txing/stack/WitnessFunctionArn'
+  Publisher:
+    Type: AWS::Lambda::Function
+    DependsOn: LogGroup
+    Properties:
+      FunctionName: !Sub '${EnvironmentStackName}-aws-publish-agent'
+      Runtime: python3.15
+      Architectures: [arm64]
+      Handler: aws_admin.publish_agent.handler.lambda_handler
+      Code: {S3Bucket: !Ref AwsAdminCodeS3Bucket, S3Key: !Ref AwsAdminCodeS3Key}
+      Role: !GetAtt PublisherRole.Arn
+      Timeout: 1800
+      MemorySize: 3008
+      ReservedConcurrentExecutions: 1
+      Environment:
+        Variables:
+          TXING_GITHUB_REPOSITORY: !Ref GithubRepository
+          TXING_AGENT_STACK: !Ref AgentStackName
+          TXING_AGENT_ARTIFACT_BUCKET: !Ref AgentArtifactBucket
+          TXING_AGENT_BASE_IMAGE_VERSION: !Ref ManagedBaseVersion
+  FunctionUrl:
+    Type: AWS::Lambda::Url
+    Properties: {AuthType: NONE, TargetFunctionArn: !GetAtt Publisher.Arn}
+  PublicInvokeUrl:
+    Type: AWS::Lambda::Permission
+    Properties: {Action: 'lambda:InvokeFunctionUrl', FunctionName: !Ref Publisher, FunctionUrlAuthType: NONE, Principal: '*'}
+  PublicInvokeViaUrl:
+    Type: AWS::Lambda::Permission
+    Properties: {Action: 'lambda:InvokeFunction', FunctionName: !Ref Publisher, InvokedViaFunctionUrl: true, Principal: '*'}
+Outputs:
+  AgentPublisherFunctionArn: {Value: !GetAtt Publisher.Arn}
+  AgentPublisherFunctionUrl: {Value: !GetAtt FunctionUrl.FunctionUrl}

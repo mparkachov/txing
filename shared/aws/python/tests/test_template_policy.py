@@ -996,7 +996,7 @@ class AwsTemplatePolicyTests(unittest.TestCase):
             enlist_template,
         )
         self.assertIn("RetentionInDays: 14", enlist_template)
-        self.assertIn("Runtime: python3.12", enlist_template)
+        self.assertIn("Runtime: python3.15", enlist_template)
         self.assertIn("Handler: aws_admin.enlist_txing.lambda_handler", enlist_template)
         self.assertNotIn("Handler: bootstrap", enlist_template)
         self.assertIn("AwsAdminCodeS3Bucket:", enlist_template)
@@ -1102,7 +1102,7 @@ class AwsTemplatePolicyTests(unittest.TestCase):
             "FunctionName: !Sub ${EnvironmentStackName}-aws-publish-release",
             publish_template,
         )
-        self.assertIn("Runtime: python3.12", publish_template)
+        self.assertIn("Runtime: python3.15", publish_template)
         self.assertIn("Handler: aws_admin.publish_release.handler.lambda_handler", publish_template)
         self.assertIn("AwsAdminCodeS3Bucket:", publish_template)
         self.assertIn("AwsAdminCodeS3Key:", publish_template)

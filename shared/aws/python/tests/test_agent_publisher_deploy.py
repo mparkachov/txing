@@ -1,0 +1,70 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import textwrap
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[4]
+
+
+class PublisherDeployTest(unittest.TestCase):
+    def deploy(self, inventory):
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="publisher-deploy-test-") as temp:
+            path = Path(temp)
+            aws = path / "aws"
+            aws.write_text(textwrap.dedent('''\
+                #!/usr/bin/env python3
+                import json, os, sys
+                args = sys.argv[1:]
+                if args[:2] == ['lambda-microvms', 'list-managed-microvm-image-versions']:
+                    print(os.environ['TEST_INVENTORY'])
+                elif args[:2] == ['cloudformation', 'describe-stacks']:
+                    outputs = {name: name for name in ['ArtifactBucket', 'BuildRoleArn', 'ControllerArn', 'AttachmentPolicyArn']}
+                    print(json.dumps({'Stacks': [{'Parameters': [{'ParameterKey': 'ImageName', 'ParameterValue': 'disabled'}],
+                          'Outputs': [{'OutputKey': k, 'OutputValue': v} for k, v in outputs.items()]}]}))
+                elif args[:2] == ['cloudformation', 'describe-stack-resource']:
+                    print('controller-role')
+                elif args[:2] == ['iam', 'get-role']:
+                    print('controller-role-arn')
+                else:
+                    sys.exit('unexpected AWS call: ' + repr(args))
+            '''))
+            aws.chmod(0o755)
+            just = path / "just"
+            just.write_text("#!/bin/sh\nprintf '%s\\n' 'export TXING_AWS_STACK=test'\n")
+            just.chmod(0o755)
+            recipe = (ROOT / "agent/justfile").read_text().split("\ndeploy-publisher:\n", 1)[1]
+            recipe = textwrap.dedent(recipe.split("\n# Operator-run initial CloudFormation", 1)[0])
+            recipe = recipe.replace("{{project_root}}", str(ROOT))
+            library = f'. "{ROOT}/shared/aws/scripts/aws_lib.sh"'
+            recipe = recipe.replace(library, 'txing_aws_init() { :; }\ndeploy_template() { printf "%s\\n" "$@" > "$TEST_RESULT"; }')
+            output = path / "result"
+            env = {**os.environ, "PATH": f"{path}:{os.environ['PATH']}", "TEST_RESULT": str(output),
+                   "TEST_INVENTORY": json.dumps(inventory), "TXING_AGENT_BASE_IMAGE_VERSION": "1"}
+            result = subprocess.run(["sh", "-c", recipe], env=env, capture_output=True, text=True, timeout=15)
+            return result, output.read_text() if output.exists() else ""
+
+    def test_selects_numerically_latest_available_arm64_version(self):
+        def image(version, status="AVAILABLE", architecture="ARM_64"):
+            return {"imageVersion": version, "status": status, "supportedCpuConfigurations": [{"architecture": architecture}]}
+        result, output = self.deploy({"items": [image("9"), image("10"), image("12", "EXPIRED"), image("11", architecture="X86_64")]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ManagedBaseVersion=10\n", output)
+        self.assertIn("base version 10", result.stdout)
+
+    def test_missing_incomplete_or_unrecognized_inventory_stops_deployment(self):
+        for inventory in ({"items": []}, {"items": [], "nextToken": "more"},
+                          {"items": [{"imageVersion": "latest", "status": "AVAILABLE",
+                                     "supportedCpuConfigurations": [{"architecture": "ARM_64"}]}]}):
+            with self.subTest(inventory=inventory):
+                result, output = self.deploy(inventory)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(output, "")
+
+
+if __name__ == "__main__":
+    unittest.main()

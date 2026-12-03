@@ -78,7 +78,7 @@ Resources:
       FunctionName: !Sub ${EnvironmentStackName}-aws-clean-stack
       Description: CloudFormation custom resources for txing cleanup and Fleet Indexing.
       Role: !GetAtt CleanStackRole.Arn
-      Runtime: python3.12
+      Runtime: python3.15
       Handler: aws_admin.clean_stack.lambda_handler
       MemorySize: 128
       Timeout: 300

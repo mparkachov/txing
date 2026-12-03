@@ -903,14 +903,37 @@ deploy_template() {
       echo "AWS admin Lambda source is missing: $admin_source_dir/aws_admin" >&2
       return 1
     fi
-    (
-      cd "$admin_source_dir"
-      find aws aws_admin -type f \
-        ! -path '*/__pycache__/*' \
-        ! -name '*.pyc' \
-        ! -name '*.pyo' \
-        -print | LC_ALL=C sort | zip -q -X "$admin_zip" -@
-    )
+    # All admin Lambdas use the same locked SDK rather than a runtime-provided
+    # version that can vary by region or lag MicroVM support.
+    admin_bundle="$packaged_template_dir/admin-bundle"
+    mkdir -p "$admin_bundle"
+    cp -R "$admin_source_dir/aws" "$admin_source_dir/aws_admin" "$admin_bundle/"
+    uv export --project python --frozen --no-dev --no-emit-project \
+      --output-file "$packaged_template_dir/requirements.txt"
+    uv pip install --target "$admin_bundle" --python-version 3.15 \
+      --python-platform aarch64-manylinux_2_17 --only-binary :all: --no-deps \
+      --require-hashes -r "$packaged_template_dir/requirements.txt"
+    # Normalize file order and ZIP metadata so the content-addressed key is
+    # stable across repeated installations of the same locked inputs.
+    python3 - "$admin_bundle" "$admin_zip" <<'PY'
+from pathlib import Path
+import sys
+import zipfile
+
+root, output = Path(sys.argv[1]), Path(sys.argv[2])
+for wheel in root.glob("*.dist-info/WHEEL"):
+    if "Root-Is-Purelib: true" not in wheel.read_text(encoding="utf-8"):
+        raise SystemExit(f"Admin Lambda bundle requires a portable wheel: {wheel.parent.name}")
+with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or "__pycache__" in path.parts or path.suffix in {".pyc", ".pyo"}:
+            continue
+        info = zipfile.ZipInfo(path.relative_to(root).as_posix(), (1980, 1, 1, 0, 0, 0))
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info.create_system = 3
+        info.external_attr = 0o644 << 16
+        archive.writestr(info, path.read_bytes())
+PY
     if command -v shasum >/dev/null 2>&1; then
       admin_hash="$(shasum -a 256 "$admin_zip" | awk '{print $1}')"
     elif command -v sha256sum >/dev/null 2>&1; then
