@@ -5,7 +5,12 @@ import { extractReportedRedcon, extractSparkplugCapabilityAvailability } from '.
 import { VirtualQuadLiveView, VirtualQuadMavlinkDiagnostics } from './VirtualQuadLiveView'
 import { readQuadMediaAvailability } from './virtual-quad-media-status'
 import { useVirtualQuadRedcon } from './virtual-quad-redcon'
-import { isVirtualQuadProjectionFresh, readVirtualQuadSession, useVirtualQuadSession } from './virtual-quad-session'
+import {
+  isVirtualQuadProjectionFresh,
+  readVirtualQuadNavigationTimeout,
+  readVirtualQuadSession,
+  useVirtualQuadSession,
+} from './virtual-quad-session'
 
 function displayRedcon(redcon: number | null, fresh: boolean) {
   return redcon !== null && redcon < 3 && !fresh ? 3 : redcon
@@ -24,11 +29,6 @@ function VirtualQuadDeviceView({
   const redcon = extractReportedRedcon(projection)
   const media = readQuadMediaAvailability(fresh, session?.phase, redcon, view.sparkplug)
   const hasMedia = sessionId !== null && (media.mavlink || media.video)
-  const deadline = session?.phase === 'starting' ? session.startupDeadlineMs
-    : session?.phase === 'operational' ? session.flightDeadlineMs
-      : session?.phase === 'stopping' ? session.shutdownDeadlineMs : null
-  const seconds = deadline === null ? null : Math.max(0, Math.ceil((deadline - now) / 1_000))
-
   return children({
     sparkplug: projection,
     redcon: displayRedcon(redcon, fresh),
@@ -36,11 +36,7 @@ function VirtualQuadDeviceView({
     canStart: commands.canStart,
     canStop: commands.canStop,
     selectRedcon: commands.select,
-    statusDetail: seconds === null ? null : (
-      <span aria-label="Session time remaining">
-        {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
-      </span>
-    ),
+    navigationTimeout: readVirtualQuadNavigationTimeout(session),
     agentStatus: readAgentStatus(agentShadow, now, fresh ? sessionId : null),
     conversationActivationId: media.mavlink && extractSparkplugCapabilityAvailability(view.sparkplug, 'agent') === true
       ? sessionId : null,

@@ -80,22 +80,30 @@ MAVLink heartbeat reception by the browser peer. Media connection
 state has no authority to advance the reported REDCON.
 [Virtual quadcopter architecture](../virtual-quadcopter-architecture.md#office-and-flight-authority)
 
+All device types use the same Office navigation panel on the device and video
+routes. An adapter may supply a labeled timeout with an absolute deadline
+for its current state. Office renders the countdown below the profile button
+and hides it when the deadline or the adapter's source validity expires.
+Virtual quad supplies its startup, flight, or shutdown deadline. TBot supplies
+the activation deadline for its currently verified running agent. Devices
+without a current timeout leave that space empty.
+
 ## Agent chat
 
-Open **Chat** in the device header of a TBot or virtual quad. Select **Video**
-in the header to open the live video view, and use the device breadcrumb to
-return. The conversation stays open across both views of the same run.
-Chat is ready after Office verifies the current run and the agent
-authenticates your Office session. Chat works at REDCON 2 when the agent is
-running, including with the camera off. Opening the panel on a stopped device
-shows **Chat unavailable for this run**.
+**Agent chat** appears below the main device content and above Session Log
+and Debug when the device's Agent badge turns green. Office connects
+automatically, including at REDCON 2 with the camera off. The composer becomes
+available after Office verifies the current run and the agent authenticates
+your Office session. The conversation stays open across the device and video
+views of the same run.
 
-Enter a message and select **Send**. The first release replies `Roger` to each
-accepted message. **Busy** means another Office conversation holds the slot.
-Close that conversation before connecting again. An unanswered message is
-marked **Interrupted** when the connection or run ends. Reconnect for a new
-conversation. The panel holds its transcript in memory and closes when you
-leave the device or sign out.
+Type a message and press Enter or select the send arrow. The first release
+replies `Roger` to each accepted message. **Busy** means another Office
+conversation holds the slot. Use **Retry** after that conversation ends or
+after a connection failure. An unanswered message is marked **Interrupted**
+when the connection ends. The panel hides and disconnects when the Agent
+badge goes gray. The transcript scrolls within the panel and stays in memory
+for the current conversation.
 [Cloud agent chat and qualification](agent.md#office-chat)
 
 ## MAVLink controller

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getThingNamedShadow } from '../../../office/src/catalog-api'
-import type { DeviceCommandTarget } from '../../../office/src/device-adapter'
+import type { DeviceCommandTarget, DeviceNavigationTimeout } from '../../../office/src/device-adapter'
 import {
   extractReportedState,
   extractSparkplugMetrics,
@@ -56,6 +56,19 @@ export const readVirtualQuadSession = (shadow: unknown): Session | null => {
   }
 }
 
+const navigationTimeouts = {
+  starting: { deadlineField: 'startupDeadlineMs', label: 'Simulator startup time remaining' },
+  operational: { deadlineField: 'flightDeadlineMs', label: 'Flight time remaining' },
+  stopping: { deadlineField: 'shutdownDeadlineMs', label: 'Simulator shutdown time remaining' },
+} as const
+
+export function readVirtualQuadNavigationTimeout(session: Session | null): DeviceNavigationTimeout | null {
+  if (!session || session.phase === 'stopped' || session.phase === 'failed') return null
+  const { deadlineField, label } = navigationTimeouts[session.phase]
+  const deadlineMs = session[deadlineField]
+  return deadlineMs === null ? null : { deadlineMs, label }
+}
+
 export const virtualQuadProjectedSession = (sparkplug: unknown): string | null => {
   const data = extractSparkplugMetrics(sparkplug)?.virtualQuad
   return data && typeof data === 'object' && 'sessionId' in data ? text(data.sessionId) : null
@@ -108,11 +121,11 @@ export const useVirtualQuadSession = (
       nextPoll = window.setTimeout(() => { void refresh() }, 1_000)
     }
     void refresh()
-    const countdown = window.setInterval(() => setNow(Date.now()), 1_000)
+    const lifecycleClock = window.setInterval(() => setNow(Date.now()), 1_000)
     return () => {
       cancelled = true
       window.clearTimeout(nextPoll)
-      window.clearInterval(countdown)
+      window.clearInterval(lifecycleClock)
     }
   }, [target, resolveIdToken])
 

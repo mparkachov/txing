@@ -353,20 +353,21 @@ virtual quad Lambda for REDCON 2 startup, then publish Office.
 Qualify the published versions on a virtual quad first.
 
 1. Start the session and verify the agent starts when MAVLink reaches REDCON 2.
-   Open Chat when the agent is running. Verify the same run continues at REDCON 1.
+   Verify Agent chat appears and connects automatically when the Agent badge
+   turns green. Verify the same run continues at REDCON 1.
    Send two messages and check that each gets one `Roger`. Open the browser's
    WebRTC diagnostics and check the selected candidate pair for the conversation
    peer. Record a selected relay candidate for the TURN check.
-2. Switch between the device and live video views with chat open. Open
-   Chat in a second tab to check **Busy**. Repeat the check after the TURN
+2. Switch between the device and live video views with chat connected.
+   Open the device in a second tab to check **Busy**. Repeat after the TURN
    credentials expire, with the original chat still open. Check rejection
    with an invalid credential in the qualification environment. Verify that
    typing motion keys into the composer leaves the device stationary and that
    an independent QGroundControl attachment keeps receiving telemetry.
 3. Check closure when stopping or replacing the agent. Verify that an
    unanswered turn is interrupted and that reconnecting to a new run does
-   not resend it. Close Chat during an authorized run and confirm that
-   device observation continues. Stop the run and confirm terminal agent
+   not resend it. Leave the device view during an authorized run and confirm
+   that QGroundControl observation continues. Stop the run and confirm terminal agent
    inventory.
 4. Repeat the text and coexistence checks on a TBot at REDCON 2 with the
    camera off. Record release identities, observed states, and results in

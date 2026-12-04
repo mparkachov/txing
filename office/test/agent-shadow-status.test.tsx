@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
+import tbotDeviceAdapter from '../../devices/tbot/web/tbot-adapter'
 import virtualQuadAdapter from '../../devices/virtual-quad/web/virtual-quad-adapter'
 import { readAgentStatus } from '../src/agent-shadow-status'
+import { AgentChat } from '../src/AgentChat'
 import CapabilityStack from '../src/CapabilityStack'
 
 const now = 1_700_000_000_000
@@ -54,7 +56,9 @@ describe('virtual quad agent shadow status', () => {
 
     expect(status(sparkplug('quad-1'))).toEqual({
       redcon: 1,
-      agentStatus: { active: true, label: 'running', expiresAtMs: now + 15_000 },
+      agentStatus: {
+        active: true, label: 'running', activationDeadlineMs: now + 120_000, expiresAtMs: now + 15_000,
+      },
       simulationExpiresAtMs: now + 5_000,
     })
     const degraded = status(sparkplug('quad-1', 2))
@@ -112,17 +116,19 @@ test('a verified running lifecycle is independent of the runtime media sample', 
   expect(readAgentStatus(undefined, now).active).toBe(false)
 })
 
-test('TBot catalog and device badges show a verified running agent with video off', () => {
+test('TBot badges, chat and timeout follow the verified running agent with video off', () => {
   const nowMs = Date.now()
   const sample = { ...reported,
-    activation: { id: 'tbot-activation', deadline: Math.floor(nowMs / 1000) + 60 },
+    activation: { id: 'tbot-activation', deadline: Math.floor(nowMs / 1000) + 120 },
     lifecycle: { state: 'running', verifiedAt: Math.floor(nowMs / 1000) },
     runtime: { ...reported.runtime, video: { state: 'disconnected' } },
   }
-  const ready = readAgentStatus({ state: { reported: sample } }, nowMs)
+  const shadow = { state: { reported: sample } }
+  const ready = readAgentStatus(shadow, nowMs)
   const projection = (agent: boolean) => ({
     state: { reported: { payload: { metrics: { redcon: 2, capability: { agent, video: false } } } } },
   })
+  const expiredVerification = { ...ready, expiresAtMs: nowMs }
   const badge = (catalog: boolean, agentStatus?: typeof ready, eligible = true) => renderToStaticMarkup(
     <CapabilityStack thingName="tbot" label="TBot" capabilities={['sparkplug', 'agent', 'video']}
       sparkplugShadow={catalog ? projection(eligible) : { namedShadows: { sparkplug: projection(eligible) } }}
@@ -132,8 +138,37 @@ test('TBot catalog and device badges show a verified running agent with video of
     expect(badge(catalog)).toContain('catalog-status-capability-inactive" title="agent: unavailable"')
     expect(badge(catalog, ready)).toContain('catalog-status-capability-active" title="agent: running"')
     expect(badge(catalog, ready)).toContain('catalog-status-capability-inactive" title="video: inactive"')
-    expect(badge(catalog, { active: true, label: 'running', expiresAtMs: nowMs }))
+    expect(badge(catalog, expiredVerification))
       .toContain('catalog-status-capability-inactive" title="agent: unavailable"')
     expect(badge(catalog, ready, false)).toContain('catalog-status-capability-inactive" title="agent: unavailable"')
   }
+
+  const chat = (agentStatus: typeof ready, eligible = true, sparkplugReady = true) => renderToStaticMarkup(
+    <AgentChat agentStatus={agentStatus} sparkplugShadow={projection(eligible)} sparkplugReady={sparkplugReady}
+      discoveredRun={{ thingId: 'tbot', runId: 'run-1', deadlineMs: nowMs + 60_000 }}
+      tokens={async () => { throw new Error('Rendering the static panel must not request credentials') }} />,
+  )
+  const markup = chat(ready)
+  expect(markup).toContain('class="card agent-chat-panel" aria-label="Agent chat"')
+  expect(markup).toContain('Connecting…')
+  expect(markup).not.toContain('<h2')
+  expect(markup).not.toContain('>Connect</button>')
+  expect(markup).toContain('<input type="text" aria-label="Message to the agent"')
+  expect(markup).toContain('type="submit" class="agent-chat-send" aria-label="Send message"')
+  expect(chat({ active: false, label: 'starting' })).toBe('')
+  expect(chat(expiredVerification)).toBe('')
+  expect(chat(ready, false)).toBe('')
+  expect(chat(ready, true, false)).toBe('')
+
+  const timeout = tbotDeviceAdapter.readNavigationTimeout?.({ sparkplug: projection(true), agentStatus: ready })
+  expect(timeout).toEqual({
+    label: 'Agent time remaining',
+    deadlineMs: sample.activation.deadline * 1_000,
+    validUntilMs: sample.lifecycle.verifiedAt * 1_000 + 75_000,
+  })
+  expect(tbotDeviceAdapter.readNavigationTimeout?.({ sparkplug: projection(false), agentStatus: ready })).toBeNull()
+  expect(tbotDeviceAdapter.readNavigationTimeout?.({
+    sparkplug: projection(true),
+    agentStatus: readAgentStatus(shadow, sample.activation.deadline * 1_000),
+  })).toBeNull()
 })

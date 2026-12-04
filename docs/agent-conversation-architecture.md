@@ -74,9 +74,10 @@ WebRTC. [Stage 1 milestone](https://github.com/mparkachov/txing/milestone/16)
   against the configured pool and client, binds the verified subject and run
   to this peer, and acknowledges readiness. A KVS viewer ID or a run ID is
   insufficient proof of user identity. Close the conversation on token expiry,
-  sign-out, run replacement or loss of execution authority. The green agent
-  badge measures device media readiness. Use the live handshake to establish
-  chat readiness at REDCON 2 on either device while the camera is off or starting.
+  sign-out, run replacement or loss of execution authority. The green Agent
+  badge reflects a verified running assignment and controls panel visibility.
+  The live handshake establishes chat readiness at REDCON 2 on either device
+  while the camera is off or starting.
   [Office access model](components/office.md#access-model) · [Cognito token verification](https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-tokens-verifying-a-jwt.html)
 - **Peer and message contract.** Extend the existing viewer-only signaling
   path to answer Office offers and route candidates to the correct peer. Use a
@@ -87,16 +88,17 @@ WebRTC. [Stage 1 milestone](https://github.com/mparkachov/txing/milestone/16)
   visible exchange. Bound message sizes, queued turns and connection retries.
   Isolate conversation work from device telemetry, lease timers and shutdown.
   [Native signaling](../agent/src/kvs.cpp) · [Native peer](../agent/src/peer.cpp) · [Office viewer peer](../office/src/kvs-viewer-peer.ts)
-- **Office behavior.** Open the shared panel from the device header on both
-  routes and preserve the conversation when switching views of the same run.
+- **Office behavior.** Show the shared panel above Session Log and Debug on
+  both routes when the Agent badge is green and connect automatically to the
+  discovered run. Preserve the conversation when switching views of the same run.
   Show connecting, ready, busy and ended states, pending messages and delivery
   failures. Admit one Office conversation per run. A second tab or
   user sees **Busy** and cannot displace the first. The existing QGroundControl
-  attachment has independent admission. Closing the panel ends the peer and
-  leaves the authorized observer running. After connection loss, an explicit
-  reconnect starts a new conversation. Office marks pending messages
-  interrupted and requires the operator to submit a new turn. Keep the
-  transcript in memory and isolate typing from flight and drive shortcuts.
+  attachment has independent admission. Leaving the device ends the peer and
+  leaves the authorized observer running. **Retry** starts a fresh conversation
+  after a failure while the run is still available. Office marks pending messages
+  interrupted if the connection ends and never resends them. Keep the transcript
+  in memory and isolate typing from flight and drive shortcuts.
 
 The v1 data channel carries UTF-8 JSON. The agent sends `hello` with
 `thingId` and `runId`. Office checks both and sends `auth` with a Cognito

@@ -1,4 +1,4 @@
-import type { ComponentType, ReactElement, ReactNode } from 'react'
+import type { ComponentType, ReactElement } from 'react'
 import type { McpTransportKind } from './mcp-descriptor'
 import type { RobotControlState } from './shadow-api'
 import type { AppNotificationInput } from './app-notifications'
@@ -68,12 +68,22 @@ type DeviceAdapterIdentity = {
   displayName: string
 }
 
+export type DeviceNavigationTimeout = {
+  label: string
+  deadlineMs: number
+  validUntilMs?: number
+}
+
 export type DeviceWebAdapter = DeviceAdapterIdentity & {
   buildVideoChannelName: (deviceId: string) => string
   buildMavlinkChannelName?: (deviceId: string) => string
   canUseBoardVideo: (reportedRedcon: number | null) => boolean
   canUseDriveControl: (reportedRedcon: number | null) => boolean
   extractTelemetry: (shadow: unknown) => DeviceTelemetry
+  readNavigationTimeout?: (input: {
+    sparkplug: unknown
+    agentStatus: AgentCapabilityStatus
+  }) => DeviceNavigationTimeout | null
   getAutoOpenState: (input: DeviceAutoOpenInput) => DeviceAutoOpenState | null
   shouldCloseDetail: (input: DeviceDetailCloseInput) => boolean
   renderDetail: (props: DeviceDetailRenderProps) => ReactElement
@@ -97,7 +107,7 @@ export type DeviceSessionView = DeviceSessionStatus & {
   canStart: boolean
   canStop: boolean
   selectRedcon: (redcon: RedconLevel) => Promise<void>
-  statusDetail: ReactNode
+  navigationTimeout?: DeviceNavigationTimeout | null
   content: ReactElement
   debugDiagnostics?: ReactElement
 }

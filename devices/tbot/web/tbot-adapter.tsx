@@ -1,4 +1,5 @@
 import type { DeviceWebAdapter } from '../../../office/src/device-adapter'
+import { extractSparkplugCapabilityAvailability } from '../../../office/src/sparkplug-model'
 import VideoPanel from '../../../office/src/VideoPanel'
 import CyberbrickPanel from '../../cyberbrick/web/CyberbrickPanel'
 import { RoverMavlinkDebugPanel } from '../../cyberbrick/web/MavlinkControlPanel'
@@ -28,6 +29,14 @@ const tbotDeviceAdapter: DeviceWebAdapter = {
     reportedMcuOnline: extractReportedMcuOnline(shadow),
     reportedMcuPower: extractReportedMcuPower(shadow),
   }),
+  readNavigationTimeout: ({ sparkplug, agentStatus }) => {
+    if (!agentStatus.active || extractSparkplugCapabilityAvailability(sparkplug, 'agent') !== true) return null
+    return {
+      label: 'Agent time remaining',
+      deadlineMs: agentStatus.activationDeadlineMs,
+      validUntilMs: agentStatus.expiresAtMs,
+    }
+  },
   getAutoOpenState: ({
     detailRedcon,
     hasActiveSession,

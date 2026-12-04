@@ -20,7 +20,6 @@ import {
 } from './auth'
 import {
   buildDevicePath,
-  buildDeviceVideoPath,
   buildRigPath,
   buildTownPath,
   describeRouteTown,
@@ -74,6 +73,7 @@ import {
 import type { McpTransportKind } from './mcp-descriptor'
 import { getMcpSteadyMotionHeartbeatIntervalMs } from './mcp-active-control'
 import CapabilityStack, { type CapabilityStackStatus } from './CapabilityStack'
+import NavigationCountdown from './NavigationCountdown'
 import NavigationUserMenu from './NavigationUserMenu'
 import NotificationLogPanel from './NotificationLogPanel'
 import NotificationTray from './NotificationTray'
@@ -2065,6 +2065,8 @@ function App({ initialAuthError = '' }: AppProps) {
   const renderDevicePage = (session: DeviceSessionView | null): ReactElement => {
     const navigationCapabilityShadow = session ? session.sparkplug : routeCapabilityShadow
     const navigationRedcon = session ? session.redcon : reportedRedcon
+    const navigationAgentStatus = session?.agentStatus ??
+      readAgentStatus(currentAgentShadow?.shadow, currentAgentShadow?.readAtMs ?? 0)
     const navigationCapabilityStatus: CapabilityStackStatus =
       routeHeaderState.status !== 'ready'
         ? 'loading'
@@ -2073,6 +2075,14 @@ function App({ initialAuthError = '' }: AppProps) {
           : routeHeaderShadowWarning
             ? 'error'
             : 'loading'
+    const navigationTimeout = session?.navigationTimeout ?? (
+      isSelectedDeviceValid && navigationCapabilityStatus === 'ready'
+        ? currentDeviceAdapter?.readNavigationTimeout?.({
+          sparkplug: navigationCapabilityShadow,
+          agentStatus: navigationAgentStatus,
+        })
+        : null
+    )
     const navigationCapabilities =
       currentRouteThingName !== null && routeHeaderMetadata !== null ? (
         <CapabilityStack
@@ -2081,7 +2091,7 @@ function App({ initialAuthError = '' }: AppProps) {
           capabilities={routeHeaderMetadata.capabilities}
           sparkplugShadow={navigationCapabilityShadow}
           sparkplugShadowStatus={navigationCapabilityStatus}
-          agentStatus={session?.agentStatus ?? readAgentStatus(currentAgentShadow?.shadow, currentAgentShadow?.readAtMs ?? 0)}
+          agentStatus={navigationAgentStatus}
           simulationExpiresAtMs={session?.simulationExpiresAtMs}
           className="navigation-capabilities"
         />
@@ -2121,9 +2131,6 @@ function App({ initialAuthError = '' }: AppProps) {
                   <span className="navigation-current-link">route not found</span>
                 )}
               </div>
-              {route.kind === 'device' && isSelectedDeviceValid && hasDeviceVideoRoute &&
-                renderInlineRouteLink(buildDeviceVideoPath(route.town, route.rig, route.device), 'Video')}
-              {chatThing && <AgentChat key={chatThing} run={conversationRun} tokens={resolveSessionTokens} />}
             </div>
           </div>
           <div className="navigation-panel-actions">
@@ -2154,8 +2161,8 @@ function App({ initialAuthError = '' }: AppProps) {
               }}
             />
             {navigationCapabilities}
-            {session?.statusDetail && (
-              <div className="navigation-session-time">{session.statusDetail}</div>
+            {navigationTimeout && (
+              <NavigationCountdown key={navigationTimeout.deadlineMs} {...navigationTimeout} />
             )}
           </div>
         </section>
@@ -2408,6 +2415,16 @@ function App({ initialAuthError = '' }: AppProps) {
           {routeHeaderShadowNotice}
           {shadowAvailabilityNotice}
           {content}
+          {chatThing && (
+            <AgentChat
+              key={chatThing}
+              agentStatus={navigationAgentStatus}
+              sparkplugShadow={navigationCapabilityShadow}
+              sparkplugReady={navigationCapabilityStatus === 'ready'}
+              discoveredRun={conversationRun}
+              tokens={resolveSessionTokens}
+            />
+          )}
 
           <NotificationTray
             notifications={notifications}

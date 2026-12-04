@@ -3,6 +3,7 @@ import { readQuadMavlinkStatus, readQuadMediaAvailability } from '../../devices/
 import { canStartVirtualQuad, readVirtualQuadCommandResult, readVirtualQuadLifecycleMessage } from '../../devices/virtual-quad/web/virtual-quad-redcon'
 import {
   isVirtualQuadProjectionFresh,
+  readVirtualQuadNavigationTimeout,
   readVirtualQuadSession,
   type QuadTarget,
 } from '../../devices/virtual-quad/web/virtual-quad-session'
@@ -39,6 +40,24 @@ test('virtual quad session phase requires a matching reservation shape', () => {
   expect(readVirtualQuadSession(simulation('stopped', null))?.terminalRevision).toBe(8)
   expect(readVirtualQuadSession(simulation('stopped', 'new-session'))).toBeNull()
   expect(readVirtualQuadSession(simulation('starting', null))).toBeNull()
+})
+
+test('virtual quad publishes the deadline for the current phase', () => {
+  const timeouts = [
+    { phase: 'starting', sessionId: 'quad-1', deadlineMs: 90_000 },
+    { phase: 'operational', sessionId: 'quad-1', deadlineMs: 720_000 },
+    { phase: 'stopping', sessionId: 'quad-1', deadlineMs: 750_000 },
+    { phase: 'stopped', sessionId: null, deadlineMs: null },
+    { phase: 'failed', sessionId: null, deadlineMs: null },
+  ]
+  for (const { phase, sessionId, deadlineMs } of timeouts) {
+    const snapshot = simulation(phase, sessionId)
+    const session = readVirtualQuadSession({ state: { reported: {
+      ...snapshot.state.reported, startupDeadlineMs: 90_000, flightDeadlineMs: 720_000, shutdownDeadlineMs: 750_000,
+    } } })
+    expect(readVirtualQuadNavigationTimeout(session)?.deadlineMs ?? null).toBe(deadlineMs)
+  }
+  expect(readVirtualQuadNavigationTimeout(readVirtualQuadSession(simulation('starting', 'quad-1')))).toBeNull()
 })
 
 test('virtual quad can start through Sparkplug while the simulator is inactive', () => {

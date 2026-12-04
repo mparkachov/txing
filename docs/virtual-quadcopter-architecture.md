@@ -94,8 +94,9 @@ recorded invocation hard deadline. [Session implementation](../devices/virtual-q
 
 The device adapter submits the correlated command through Office's shared
 Sparkplug publishing and records lifecycle messages in the Session Log.
-Failures also appear in the notification tray. It presents session deadlines and uses
-the shared video panel and a separate MAVLink viewer. The rig catalog and
+Failures also appear in the notification tray. The adapter supplies the current
+phase's deadline to the shared Office navigation countdown and uses the shared
+video panel and a separate MAVLink viewer. The rig catalog and
 device header report service availability from the Sparkplug shadow. The
 video overlay reports the browser's MAVLink heartbeat. Both routes apply the
 session freshness check to REDCON. The agent indicator reads the actual agent

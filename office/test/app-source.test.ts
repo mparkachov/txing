@@ -67,8 +67,9 @@ describe('app route catalog source wiring', () => {
   test('uses the same chat and header route identity for the device and video views', () => {
     const appSource = readFileSync(resolve(repoRoot, 'office/src/App.tsx'), 'utf-8')
     expect(appSource).toContain("routeHeaderKind = route.kind === 'device_video' ? 'device' : route.kind")
-    expect(appSource).toContain("renderInlineRouteLink(buildDeviceVideoPath(route.town, route.rig, route.device), 'Video')")
-    expect(appSource).toContain('<AgentChat key={chatThing} run={conversationRun} tokens={resolveSessionTokens} />')
+    expect(appSource).not.toContain('buildDeviceVideoPath')
+    expect(appSource).toMatch(/{content}\s+{chatThing && \(\s+<AgentChat\s+key={chatThing}/)
+    expect(appSource).toMatch(/<AgentChat[\s\S]*?<NotificationLogPanel[\s\S]*?<DebugPanel/)
     expect(appSource).toContain('session?.conversationActivationId')
   })
 
