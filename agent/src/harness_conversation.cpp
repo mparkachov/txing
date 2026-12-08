@@ -1,6 +1,7 @@
 #include "agent/harness_conversation.hpp"
 #include <aws/core/utils/json/JsonSerializer.h>
 #include <algorithm>
+#include <cstring>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -10,6 +11,22 @@ using namespace std::chrono_literals;
 using Aws::Utils::Json::JsonValue;
 namespace {
 std::string compact(const JsonValue& value) { const auto text = value.View().WriteCompact(false); return {text.begin(), text.end()}; }
+// Some Nova responses put a private thinking block before the JSON answer.
+// Discard only that recognized leading block; all remaining text must still
+// parse as the complete evidence envelope, and thinking is never returned.
+std::string completion_json(const std::string& text) {
+    auto start = text.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos) return {};
+    constexpr auto open = "<thinking>";
+    constexpr auto close = "</thinking>";
+    if (text.compare(start, std::strlen(open), open) == 0) {
+        const auto end = text.find(close, start + std::strlen(open));
+        if (end == std::string::npos) throw std::runtime_error("invalid harness completion");
+        start = text.find_first_not_of(" \t\r\n", end + std::strlen(close));
+        if (start == std::string::npos) return {};
+    }
+    return text.substr(start);
+}
 JsonValue text_message(const std::string& role, const std::string& text) {
     JsonValue block; block.WithString("text", text.c_str());
     Aws::Utils::Array<JsonValue> content(1); content[0] = std::move(block);
@@ -106,7 +123,8 @@ HarnessAnswer HarnessConversation::turn(const std::string& question, Time deadli
             continue;
         }
         if (response.stop_reason != "end_turn" || response.text.size() > 16384) throw std::runtime_error("invalid harness completion");
-        const JsonValue completion(Aws::String(response.text.data(), response.text.size()));
+        const auto envelope = completion_json(response.text);
+        const JsonValue completion(Aws::String(envelope.data(), envelope.size()));
         const auto view = completion.View();
         if (!completion.WasParseSuccessful() || !view.IsObject() || !view.ValueExists("answer") || !view.GetObject("answer").IsString() ||
             !view.ValueExists("currentState") || !view.GetObject("currentState").IsBool() || !view.ValueExists("evidence") ||

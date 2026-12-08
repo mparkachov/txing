@@ -33,6 +33,29 @@ int main() {
         return {R"({"answer":"Armed means ready to operate.","currentState":false,"evidence":[],"currentEvidence":[]})", "end_turn", {}};
     };
     require(conversation.turn("What does armed mean?", deadline, valid, followup, tool).evidence.empty(), "definition without a tool");
+    auto thinking = [](const std::string&) -> HarnessResponse {
+        return {" \n<thinking>private synthetic reasoning</thinking>\n"
+                R"({"answer":"MAVLink is a protocol.","currentState":false,"evidence":[],"currentEvidence":[]})", "end_turn", {}};
+    };
+    const auto thinking_answer = conversation.turn("What is MAVLink?", deadline, valid, thinking, tool);
+    require(thinking_answer.text == "MAVLink is a protocol." && thinking_answer.evidence.empty(),
+            "leading thinking is discarded before validating the answer");
+    auto history_after_thinking = [](const std::string& history) -> HarnessResponse {
+        require(history.find("private synthetic reasoning") == std::string::npos,
+                "thinking must not enter conversation history");
+        return {R"({"answer":"Understood.","currentState":false,"evidence":[],"currentEvidence":[]})", "end_turn", {}};
+    };
+    conversation.turn("Thanks", deadline, valid, history_after_thinking, tool);
+    auto incomplete_thinking = [](const std::string&) -> HarnessResponse {
+        return {R"(<thinking>private {"answer":"no"})", "end_turn", {}};
+    };
+    require(fails([&] { conversation.turn("Question?", deadline, valid, incomplete_thinking, tool); }),
+            "unterminated thinking is rejected");
+    auto invalid_envelope = [](const std::string&) -> HarnessResponse {
+        return {R"(<thinking>private</thinking>{"answer":"state","currentState":true,"evidence":[],"currentEvidence":[]})", "end_turn", {}};
+    };
+    require(fails([&] { conversation.turn("State?", deadline, valid, invalid_envelope, tool); }),
+            "thinking wrapper does not bypass evidence checks");
     auto unsupported = [](const std::string&) -> HarnessResponse {
         return {R"({"answer":"It is armed.","currentState":true,"evidence":[],"currentEvidence":[]})", "end_turn", {}};
     };
