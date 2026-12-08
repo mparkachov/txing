@@ -1,4 +1,9 @@
 #include "agent/core.hpp"
+#include "agent/discovery.hpp"
+#include "agent/parameter_inventory.hpp"
+#include "agent/harness_tools.hpp"
+#include "agent/harness_provider.hpp"
+#include <mavlink/v2.0/common/mavlink.h>
 #include "agent/aws.hpp"
 #include "agent/controller_shadow.hpp"
 #include "agent/cloud.hpp"
@@ -103,6 +108,226 @@ struct Fixture {
         eventually([&] { session.tick(now); return !links[0]->binary.empty(); });
     }
 };
+void discovery_peer_lifecycle() {
+    Fixture f;
+    f.active(2);
+    mavlink_message_t msg{};
+    mavlink_msg_heartbeat_pack(1, 1, &msg, MAV_TYPE_GROUND_ROVER, MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 0, MAV_STATE_ACTIVE);
+    Bytes bytes(MAVLINK_MAX_PACKET_LEN);
+    bytes.resize(mavlink_msg_to_send_buffer(bytes.data(), &msg));
+    auto peer = f.links[0];
+    peer->events.data(bytes, true);
+    REQUIRE(f.session.discovery().snapshot(std::chrono::steady_clock::now()).available);
+    peer->state = Connection::failed;
+    REQUIRE(f.session.tick(f.now + 1s));
+    REQUIRE(f.session.discovery().snapshot(std::chrono::steady_clock::now()).availability == "peer_unavailable");
+    peer->events.data(bytes, true);
+    REQUIRE(f.session.discovery().snapshot(std::chrono::steady_clock::now()).observed.empty());
+    REQUIRE(f.session.tick(f.now + 2s));
+    REQUIRE(f.links.size() == 2);
+    f.links[1]->events.data(bytes, true);
+    REQUIRE(f.session.discovery().snapshot(std::chrono::steady_clock::now()).available);
+    f.session.shutdown("test run ended");
+    REQUIRE(f.session.discovery().snapshot(std::chrono::steady_clock::now()).availability == "peer_unavailable");
+}
+void parameter_tools_authority() {
+    RecordingOperator op;
+    std::vector<std::shared_ptr<FakeState>> links;
+    Session session(profile("virtual-quad", "id", "region", "ca"), [&] {
+        auto state = std::make_shared<FakeState>(); links.push_back(state); return std::make_unique<FakeTransport>(state);
+    }, op, std::chrono::steady_clock::now());
+    const auto tick = [&] {
+        const auto now = std::chrono::steady_clock::now(); session.verified({true, 2}, now); REQUIRE(session.tick(now));
+    };
+    tick(); REQUIRE(links.size() == 1);
+    mavlink_message_t heartbeat{};
+    mavlink_msg_heartbeat_pack(1, 1, &heartbeat, MAV_TYPE_QUADROTOR, MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 0, MAV_STATE_ACTIVE);
+    Bytes bytes(MAVLINK_MAX_PACKET_LEN); bytes.resize(mavlink_msg_to_send_buffer(bytes.data(), &heartbeat));
+    links[0]->events.data(bytes, true); tick();
+    HarnessTools passive(session, 0, std::chrono::steady_clock::now() + 2s, [] { return true; });
+    JsonValue identity(passive.invoke("describe_vehicle", "{}").c_str());
+    REQUIRE(identity.WasParseSuccessful() && identity.View().GetString("vehicleTypeName") == "quadcopter");
+    JsonValue page(passive.invoke("describe_vehicle", R"({"message":"HEARTBEAT"})").c_str());
+    REQUIRE(page.WasParseSuccessful() && page.View().GetArray("observedMessages").GetLength() == 1);
+    JsonValue armed(passive.invoke("inspect_telemetry", R"({"message":"HEARTBEAT","field":"base_mode"})").c_str());
+    REQUIRE(armed.WasParseSuccessful() && armed.View().GetString("availability") == "available");
+    mavlink_message_t position{};
+    mavlink_msg_global_position_int_pack(1, 1, &position, 42, 10000000, 20000000, 0, 0, 0, 0, 0, 0);
+    Bytes position_bytes(MAVLINK_MAX_PACKET_LEN);
+    position_bytes.resize(mavlink_msg_to_send_buffer(position_bytes.data(), &position));
+    links[0]->events.data(position_bytes, true); tick();
+    JsonValue latitude(passive.invoke("inspect_telemetry", R"({"message":"GLOBAL_POSITION_INT","field":"lat"})").c_str());
+    REQUIRE(latitude.WasParseSuccessful() && latitude.View().GetString("availability") == "available" &&
+            latitude.View().ValueExists("heartbeatAgeMs") && latitude.View().GetInt64("heartbeatAgeMs") < 2500);
+    JsonValue denied(passive.invoke("search_parameters", R"({"query":"RATE"})").c_str());
+    REQUIRE(denied.View().GetString("availability") == "parameter_queries_disabled");
+    JsonValue unknown(passive.invoke("write_parameter", "{}").c_str());
+    REQUIRE(unknown.View().GetString("availability") == "unknown_tool");
+    JsonValue invalid(passive.invoke("describe_vehicle", R"({"extra":true})").c_str());
+    REQUIRE(invalid.View().GetString("availability") == "invalid_request");
+    const auto grant = session.enable_parameter_queries(); REQUIRE(grant);
+    REQUIRE(session.parameter_query_status(grant) == "ineligible_redcon");
+    REQUIRE(links[0]->text.empty() && links[0]->binary.empty());
+    REQUIRE(session.query_parameters(grant)); tick();
+    REQUIRE(session.parameter_result(grant) && session.parameter_result(grant)->availability == "ineligible_redcon");
+    REQUIRE(links[0]->text.empty() && links[0]->binary.empty());
+    const auto active_tick = [&] {
+        const auto now = std::chrono::steady_clock::now(); session.verified({true, 1}, now); REQUIRE(session.tick(now));
+    };
+    REQUIRE(session.query_parameters(grant)); active_tick();
+    REQUIRE(!links[0]->text.empty() && links[0]->binary.empty());
+    active_tick(); REQUIRE(links[0]->binary.size() == 1);
+    REQUIRE(links[0]->binary[0][7] == MAVLINK_MSG_ID_PARAM_REQUEST_LIST);
+    REQUIRE(!session.send(frame()));
+    mavlink_message_t value{};
+    const char name[16] = "RATE_TEST";
+    mavlink_msg_param_value_pack(1, 1, &value, name, 42.0f, MAV_PARAM_TYPE_REAL32, 1, 0);
+    bytes.resize(MAVLINK_MAX_PACKET_LEN); bytes.resize(mavlink_msg_to_send_buffer(bytes.data(), &value));
+    links[0]->events.data(bytes, true); active_tick();
+    auto inventory = session.parameter_result(grant);
+    REQUIRE(inventory && inventory->availability == "available" && inventory->inventory.complete);
+    REQUIRE(inventory->inventory.entries.size() == 1 && inventory->inventory.entries[0].name == "RATE_TEST");
+    REQUIRE(links[0]->text.back().find("control.release_active") != std::string::npos);
+    const auto sent_before_cache = links[0]->binary.size(), controls_before_cache = links[0]->text.size();
+    REQUIRE(session.query_parameters(grant)); active_tick();
+    REQUIRE(session.parameter_result(grant)->availability == "available");
+    REQUIRE(links[0]->binary.size() == sent_before_cache && links[0]->text.size() == controls_before_cache);
+    REQUIRE(session.search_parameters(grant, "rate")); active_tick();
+    REQUIRE(session.parameter_result(grant)->inventory.complete && session.parameter_result(grant)->inventory.entries.size() == 1);
+    REQUIRE(session.search_parameters(grant, "absent")); active_tick();
+    REQUIRE(session.parameter_result(grant)->inventory.complete && session.parameter_result(grant)->inventory.entries.empty());
+    REQUIRE(session.query_parameters(grant, "MISSING")); active_tick();
+    REQUIRE(session.parameter_result(grant)->availability == "not_found");
+    REQUIRE(links[0]->binary.size() == sent_before_cache && links[0]->text.size() == controls_before_cache);
+    links[0]->busy = true;
+    REQUIRE(session.query_parameters(grant, "RATE_TEST")); active_tick(); active_tick();
+    REQUIRE(session.parameter_result(grant)->availability == "lease_busy");
+    REQUIRE(session.parameter_query_status(grant) == "lease_busy");
+    REQUIRE(links[0]->binary.size() == sent_before_cache);
+    REQUIRE(session.discovery().identity(std::chrono::steady_clock::now()).available);
+    links[0]->busy = false;
+    REQUIRE(session.query_parameters(grant, "RATE_TEST")); active_tick(); active_tick();
+    REQUIRE(links[0]->binary.size() == 2 && links[0]->binary.back()[7] == MAVLINK_MSG_ID_PARAM_REQUEST_READ);
+    links[0]->events.data(bytes, true); active_tick();
+    auto read = session.parameter_result(grant);
+    REQUIRE(read && read->availability == "available" && read->value && read->value->name == "RATE_TEST" &&
+            read->value_availability == "available" && std::get<double>(*read->decoded_value) == 42.0);
+    const auto integer_read = [&](std::uint64_t capabilities, bool advertise, float raw) {
+        if (advertise) {
+            mavlink_message_t version{}; mavlink_autopilot_version_t info{}; info.capabilities = capabilities;
+            mavlink_msg_autopilot_version_encode(1, 1, &version, &info);
+            Bytes encoded(MAVLINK_MAX_PACKET_LEN); encoded.resize(mavlink_msg_to_send_buffer(encoded.data(), &version));
+            links[0]->events.data(encoded, true); active_tick();
+        }
+        REQUIRE(session.query_parameters(grant, "RATE_TEST")); active_tick(); active_tick();
+        mavlink_message_t response{};
+        mavlink_msg_param_value_pack(1, 1, &response, name, raw, MAV_PARAM_TYPE_UINT32, 1, 0);
+        Bytes encoded(MAVLINK_MAX_PACKET_LEN); encoded.resize(mavlink_msg_to_send_buffer(encoded.data(), &response));
+        links[0]->events.data(encoded, true); active_tick(); return session.parameter_result(grant);
+    };
+    auto unknown_encoding = integer_read(0, false, 42.0f);
+    REQUIRE(unknown_encoding->value_availability == "encoding_unknown" && !unknown_encoding->decoded_value);
+    auto cast_encoding = integer_read(MAV_PROTOCOL_CAPABILITY_PARAM_ENCODE_C_CAST, true, 42.0f);
+    REQUIRE(cast_encoding->encoding == "c_cast" && std::get<std::uint64_t>(*cast_encoding->decoded_value) == 42);
+    mavlink_param_union_t raw{}; raw.param_uint32 = 0xdeadbeef;
+    auto byte_encoding = integer_read(MAV_PROTOCOL_CAPABILITY_PARAM_ENCODE_BYTEWISE, true, raw.param_float);
+    REQUIRE(byte_encoding->encoding == "bytewise" && std::get<std::uint64_t>(*byte_encoding->decoded_value) == 0xdeadbeef);
+    mavlink_message_t changed{};
+    mavlink_msg_heartbeat_pack(1, 1, &changed, MAV_TYPE_GROUND_ROVER, MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 0, MAV_STATE_ACTIVE);
+    Bytes changed_frame(MAVLINK_MAX_PACKET_LEN); changed_frame.resize(mavlink_msg_to_send_buffer(changed_frame.data(), &changed));
+    links[0]->events.data(changed_frame, true);
+    Bytes original_frame(MAVLINK_MAX_PACKET_LEN); original_frame.resize(mavlink_msg_to_send_buffer(original_frame.data(), &heartbeat));
+    links[0]->events.data(original_frame, true);
+    REQUIRE(session.parameter_result(grant)->availability == "telemetry_unavailable");
+    REQUIRE(session.query_parameters(grant, "RATE_TEST")); active_tick(); active_tick();
+    REQUIRE(links[0]->binary.size() == 6 && links[0]->binary.back()[7] == MAVLINK_MSG_ID_PARAM_REQUEST_READ);
+    session.disable_parameter_queries(grant); active_tick();
+    REQUIRE(!session.parameter_result(grant));
+    REQUIRE(links[0]->text.back().find("control.release_active") != std::string::npos);
+    links[0]->events.data(bytes, true); active_tick(); REQUIRE(!session.parameter_result(grant));
+    REQUIRE(session.acquire("manual")); active_tick(); active_tick();
+    const auto manual_grant = session.enable_parameter_queries();
+    REQUIRE(session.parameter_query_status(manual_grant) == "manual_busy");
+    const auto manual_text_count = links[0]->text.size(), manual_frame_count = links[0]->binary.size();
+    REQUIRE(session.query_parameters(manual_grant, "RATE_TEST")); active_tick();
+    REQUIRE(session.parameter_result(manual_grant)->availability == "lease_busy");
+    REQUIRE(links[0]->text.size() == manual_text_count && links[0]->binary.size() == manual_frame_count);
+    session.release(); active_tick();
+    REQUIRE(session.query_parameters(manual_grant, "RATE_TEST")); active_tick();
+    session.disable_parameter_queries(manual_grant); active_tick();
+    REQUIRE(links[0]->binary.size() == manual_frame_count && !session.parameter_result(manual_grant));
+    REQUIRE(links[0]->text.back().find("control.release_active") != std::string::npos);
+    for (const auto& frame : links[0]->binary)
+        REQUIRE(frame[7] == MAVLINK_MSG_ID_PARAM_REQUEST_LIST || frame[7] == MAVLINK_MSG_ID_PARAM_REQUEST_READ);
+    session.shutdown("test"); REQUIRE(!session.enable_parameter_queries());
+}
+void parameter_tools_failure_paths() {
+    RecordingOperator op;
+    std::vector<std::shared_ptr<FakeState>> links;
+    Session session(profile("tbot", "id", "region", "ca"), [&] {
+        auto state = std::make_shared<FakeState>(); links.push_back(state); return std::make_unique<FakeTransport>(state);
+    }, op, std::chrono::steady_clock::now());
+    const auto tick = [&](Time now) { session.verified({true, 2}, now); REQUIRE(session.tick(now)); };
+    auto now = std::chrono::steady_clock::now(); tick(now);
+    const auto grant = session.enable_parameter_queries(); REQUIRE(session.query_parameters(grant));
+    now = std::chrono::steady_clock::now(); tick(now);
+    REQUIRE(session.parameter_result(grant)->availability == "telemetry_unavailable" && links[0]->text.empty());
+    mavlink_message_t heartbeat{};
+    mavlink_msg_heartbeat_pack(1, 1, &heartbeat, MAV_TYPE_GROUND_ROVER, MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 0, MAV_STATE_ACTIVE);
+    Bytes bytes(MAVLINK_MAX_PACKET_LEN); bytes.resize(mavlink_msg_to_send_buffer(bytes.data(), &heartbeat));
+    links[0]->events.data(bytes, true); now = std::chrono::steady_clock::now(); tick(now);
+    REQUIRE(session.query_parameters(grant)); tick(now); tick(now);
+    REQUIRE(links[0]->binary.size() == 1 && links[0]->binary.back()[7] == MAVLINK_MSG_ID_PARAM_REQUEST_LIST);
+    mavlink_message_t value{}; const char name[16] = "PARTIAL";
+    mavlink_msg_param_value_pack(1, 1, &value, name, 1.0f, MAV_PARAM_TYPE_REAL32, 2, 0);
+    bytes.resize(MAVLINK_MAX_PACKET_LEN); bytes.resize(mavlink_msg_to_send_buffer(bytes.data(), &value));
+    links[0]->events.data(bytes, true);
+    for (int i = 1; i <= 10; ++i) tick(now + std::chrono::seconds(i));
+    auto partial = session.parameter_result(grant);
+    REQUIRE(partial && partial->availability == "partial" && !partial->inventory.complete && partial->inventory.entries.size() == 1);
+    REQUIRE(links[0]->text.back().find("control.release_active") != std::string::npos);
+    REQUIRE(session.query_parameters(grant, "PARTIAL"));
+    tick(now + 10s); tick(now + 10s);
+    REQUIRE(links[0]->binary.size() == 2 && links[0]->binary.back()[7] == MAVLINK_MSG_ID_PARAM_REQUEST_READ);
+    links[0]->state = Connection::failed; tick(now + 11s);
+    auto lost = session.parameter_result(grant);
+    REQUIRE(lost && (lost->availability == "peer_replaced" || lost->availability == "telemetry_unavailable") && lost->inventory.entries.empty());
+    links[0]->events.data(bytes, true); tick(now + 12s);
+    auto after_replacement = session.parameter_result(grant);
+    REQUIRE(!after_replacement || after_replacement->inventory.entries.empty());
+
+    RecordingOperator other_op;
+    std::shared_ptr<FakeState> other_link;
+    Session other(profile("tbot", "id", "region", "ca"), [&] {
+        other_link = std::make_shared<FakeState>(); return std::make_unique<FakeTransport>(other_link);
+    }, other_op, std::chrono::steady_clock::now());
+    auto other_now = std::chrono::steady_clock::now();
+    const auto other_tick = [&](Time at) { other.verified({true, 2}, at); REQUIRE(other.tick(at)); };
+    other_tick(other_now);
+    Bytes hb(MAVLINK_MAX_PACKET_LEN); hb.resize(mavlink_msg_to_send_buffer(hb.data(), &heartbeat));
+    other_link->events.data(hb, true); other_now = std::chrono::steady_clock::now(); other_tick(other_now);
+    const auto other_grant = other.enable_parameter_queries();
+    REQUIRE(other.query_parameters(other_grant, "MISSING")); other_tick(other_now); other_tick(other_now);
+    for (int i = 1; i <= 10; ++i) other_tick(other_now + std::chrono::seconds(i));
+    REQUIRE(other.parameter_result(other_grant)->availability == "timeout");
+    REQUIRE(other_link->text.back().find("control.release_active") != std::string::npos);
+}
+void harness_configuration_guard() {
+    const std::string arn = "arn:aws:bedrock-agentcore:eu-central-1:123456789012:harness/txing_poc-0123456789";
+    REQUIRE(parse_harness_config(arn + "|false").privacy_confirmed == false);
+    REQUIRE(parse_harness_config(arn + "|true").arn == arn);
+    bool rejected = false;
+    try { parse_harness_config("arn:aws:bedrock-agentcore:us-east-1:123456789012:harness/txing_poc-0123456789|true"); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    REQUIRE(rejected);
+    auto credentials = Aws::MakeShared<Aws::Auth::SimpleAWSCredentialsProvider>("test", "key", "secret");
+    rejected = false;
+    try {
+        invoke_harness({arn, false}, "123456789012345678901234567890123", "[]", "eu-central-1", "ca", credentials,
+                       std::chrono::steady_clock::now() + 1s, [] { return true; });
+    } catch (const std::runtime_error&) { rejected = true; }
+    REQUIRE(rejected);
+}
 void profile_and_framing() {
     auto p = profile("tbot", "unrelated-name", "region", "ca");
     REQUIRE(p.telemetry.channel == "unrelated-name-mavlink");
@@ -646,6 +871,10 @@ int main() {
         KvsRuntime runtime;
         for (const auto& test : std::vector<std::pair<const char*, void(*)()>>{
             {"profile and framing", profile_and_framing}, {"virtual quad observation", virtual_quad_observation},
+            {"discovery peer lifecycle", discovery_peer_lifecycle},
+            {"parameter tools authority", parameter_tools_authority},
+            {"parameter tools failure paths", parameter_tools_failure_paths},
+            {"harness configuration guard", harness_configuration_guard},
             {"lifecycle and recovery", lifecycle_and_recovery},
             {"silent telemetry recovery", silent_telemetry_recovery},
             {"operator and authority", operator_and_authority}, {"loss and shutdown", loss_and_shutdown},

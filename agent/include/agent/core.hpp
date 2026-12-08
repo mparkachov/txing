@@ -14,6 +14,9 @@
 #include <vector>
 
 namespace txing::agent {
+class Discovery;
+class ParameterTools;
+struct ParameterQueryResult;
 using Bytes = std::vector<std::uint8_t>;
 using Time = std::chrono::steady_clock::time_point;
 enum class Stream { telemetry, video };
@@ -31,6 +34,7 @@ struct Profile {
     TransportConfig telemetry, video;
     bool allows_control = true;
     int highest_control_redcon = 2;
+    bool position_qualified = false;
 };
 Profile profile(const std::string& registered_type, const std::string& thing,
                 const std::string& region, const std::string& ca_path);
@@ -133,13 +137,25 @@ public:
     void release() override;
     void client_activity() override;
     std::size_t video_dropped() const { return videos_.dropped(); }
+    const Discovery& discovery() const { return *discovery_; }
+    // Called only by the authenticated conversation owner. A fresh grant is
+    // required per conversation; these operations never accept raw MAVLink.
+    std::uint64_t enable_parameter_queries();
+    void disable_parameter_queries(std::uint64_t grant);
+    void cancel_parameter_query(std::uint64_t grant);
+    bool query_parameters(std::uint64_t grant, std::string name = {});
+    bool search_parameters(std::uint64_t grant, std::string filter);
+    std::shared_ptr<const ParameterQueryResult> parameter_result(std::uint64_t grant) const;
+    std::string parameter_query_status(std::uint64_t grant) const;
 private:
+    friend class ParameterTools;
     struct Link {
         TransportConfig config;
         std::unique_ptr<Transport> transport;
         std::unique_ptr<Transport> retiring;
         std::shared_ptr<std::atomic<bool>> accepting;
         std::shared_ptr<std::atomic<std::uint64_t>> received;
+        std::shared_ptr<std::atomic<std::uint64_t>> discovery_generation;
         std::uint64_t received_count = 0;
         Connection previous = Connection::stopped;
         Time attempted{}, retry_at{}, last_received{};
@@ -169,13 +185,20 @@ private:
     Profile profile_;
     TransportFactory factory_;
     Operator& operator_;
+    std::unique_ptr<Discovery> discovery_;
+    std::unique_ptr<ParameterTools> parameter_tools_;
     Link telemetry_, video_;
     Lifecycle lifecycle_;
     Time last_verified_, last_client_{}, last_renewed_{}, next_renew_{}, request_at_{};
     bool has_verification_ = false, stopped_ = false, held_ = false;
+    bool tool_current_ = false;
+    std::string tool_error_;
     std::uint64_t epoch_ = 0, sequence_ = 0;
     std::uint64_t control_generation_ = 0;
     std::atomic<std::uint64_t> authorized_generation_{0};
+    std::atomic<std::uint64_t> evidence_generation_{0};
+    std::atomic<int> observed_redcon_{4};
+    std::atomic<bool> manual_control_held_{false};
     std::string session_id_, pending_id_, pending_type_;
     std::string stop_reason_;
     Queue<Observation> observations_{256, 256 * 1024};

@@ -1,4 +1,5 @@
 #include "agent/microvm.hpp"
+#include "agent/harness_provider.hpp"
 #include <aws/core/Aws.h>
 #include <aws/core/utils/json/JsonSerializer.h>
 #include <csignal>
@@ -90,6 +91,33 @@ void tests() {
     require(!app.outgoing(), "unattached observations retained");
     require(app.hook("/terminate", "").status == 200 && starts == 1 && prepares == 1, "termination/idempotent start failed");
     require(app.hook("/run", run).status == 409, "stopped run restarted");
+
+    const std::string synthetic_run = R"({"microvmId":"mvm-test-3","runHookPayload":"{\"mode\":\"harness-synthetic\",\"region\":\"eu-central-1\"}"})";
+    std::atomic<bool> synthetic_started{false};
+    MicrovmApplication synthetic([&](const MicrovmRun& selected, MicrovmApplication& host) {
+        synthetic_started = selected.harness_synthetic && selected.thing == "synthetic";
+        while (!host.stopping()) std::this_thread::sleep_for(1ms);
+    });
+    require(synthetic.hook("/run", synthetic_run).status == 200, "synthetic probe run rejected");
+    const auto synthetic_deadline = std::chrono::steady_clock::now() + 2s;
+    while (!synthetic_started && std::chrono::steady_clock::now() < synthetic_deadline) std::this_thread::sleep_for(1ms);
+    require(synthetic_started, "synthetic mode did not reach restored runner");
+    synthetic.stop();
+    SyntheticDiagnostic diagnostic{SyntheticPhase::initial_request, 403};
+    require(synthetic_failure_reason(diagnostic) == "synthetic failure: initial_request HTTP 403", "synthetic stage and HTTP status omitted");
+    diagnostic.http_status = 9999;
+    require(synthetic_failure_reason(diagnostic) == "synthetic failure: initial_request", "invalid HTTP status exposed");
+    MicrovmApplication synthetic_failed([&](const MicrovmRun&, MicrovmApplication& host) {
+        host.stopped(synthetic_failure_reason({SyntheticPhase::continuation_event, 0}));
+    });
+    require(synthetic_failed.hook("/run", synthetic_run).status == 200, "synthetic failure probe rejected");
+    const auto failure_deadline = std::chrono::steady_clock::now() + 2s;
+    while (synthetic_failed.status().find("synthetic failure:") == std::string::npos &&
+           std::chrono::steady_clock::now() < failure_deadline) std::this_thread::sleep_for(1ms);
+    require(synthetic_failed.status().find("synthetic failure: continuation_event") != std::string::npos,
+            "safe synthetic failure stage absent from status");
+    MicrovmApplication synthetic_cloud([](const MicrovmRun&, MicrovmApplication&) {}, {}, true);
+    require(synthetic_cloud.hook("/run", synthetic_run).status == 400, "production host accepted probe-only synthetic mode");
 
     std::string cloud_run = R"({"microvmId":"mvm-test-2","runHookPayload":"{\"thingId\":\"tbot-test\",\"region\":\"eu-central-1\",\"runId\":\"run-1\",\"activationId\":\"act-1\",\"deadline\":\"1900000000\"}"})";
     const auto wall_now = std::chrono::duration_cast<std::chrono::seconds>(

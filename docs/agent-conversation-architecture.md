@@ -2,6 +2,8 @@
 
 **Status — Stage 1 implemented.** [Qualification and rollout](https://github.com/mparkachov/txing/issues/205)
 
+The approved Stage 2 discovery PoC has its own [milestone #18](https://github.com/mparkachov/txing/milestone/18). Its results inform the production design.
+
 An operator selects a device in Office and talks to its currently running cloud
 agent. Stage 1 proves the connection with a fixed text reply. Stage 2 answers
 questions from live device telemetry. Stage 3 adds a two-way spoken conversation
@@ -12,7 +14,8 @@ The initial devices are TBot and virtual quad, the two profiles supported by the
 shared C++ agent. All three stages are read-only with respect to the device.
 Executing a future request such as “fly around the virtual house” would require a
 separate mission design covering execution authority, progress and cancellation.
-A conversation alone grants no device control. [Agent profiles and control authority](components/agent.md#profiles-and-lifecycle)
+A conversation starts in observation mode. The PoC lets an operator separately
+authorize lease-gated parameter queries for that conversation. [Agent profiles and control authority](components/agent.md#profiles-and-lifecycle)
 
 ## Session architecture
 
@@ -119,47 +122,185 @@ pending reply. The replacement receives no old turn. An active QGroundControl
 attachment continues to receive telemetry, and chat neither requests a lease
 nor counts as manual-client activity.
 
-## Stage 2 — AgentCore harness and live position
+## Stage 2 — Model-directed MAVLink telemetry questions
 
-**Outcome.** The operator asks “What is our current position?” and receives the
-selected device's measured position, or a specific explanation that current
-position is unavailable. Office uses the Stage 1 connection.
+**Outcome.** An operator asks a question in ordinary language. The model in
+the AgentCore harness decides whether it needs device observations, chooses
+what to read, interprets the results, and writes the answer. Office sends the
+operator's original text over the existing WebRTC conversation. The C++ agent
+executes read-only telemetry lookups against the admitted device and run.
 
-1. The C++ agent opens a managed harness session on the first accepted turn
-   and invokes `InvokeHarness` using its execution role. Bind the harness
-   session and its history to the admitted operator, conversation and device
-   run. Allocate a fresh session for a new conversation and isolate its memory
-   from previous runs and operators. The server selects the harness, prompt,
-   model and allowed tools. The browser supplies
-   user input. Allow only the read-only inline function `get_current_position`
-   for this stage. No additional inbound route from AgentCore to the MicroVM
-   is necessary. [InvokeHarness](https://docs.aws.amazon.com/bedrock-agentcore/latest/APIReference/API_InvokeHarness.html) · [Harness access controls](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/harness-security.html)
-2. The harness requests the tool. The C++ agent reads its latest valid
-   `GLOBAL_POSITION_INT` from the selected vehicle on the current MAVLink peer.
-   Return latitude and longitude in degrees, observation time or age, and an
-   explicit availability state. If altitude is included, label its units and
-   reference. Validate the frame, source, coordinate ranges and freshness.
-   Use monotonic receipt time for freshness and invalidate samples when the
-   device peer changes. For virtual quad, align with Office's fresh heartbeat
-   and position window (position age below two seconds). Stage 2 planning must
-   establish an appropriate window for TBot from its actual reporting cadence.
-   Unsupported, stale or missing position produces an unavailable result.
-   [MAVLink position fields](https://mavlink.io/en/messages/common.html#GLOBAL_POSITION_INT) · [Office virtual-quad telemetry](../devices/virtual-quad/web/virtual-quad-flight.ts)
-3. The C++ agent returns the result with the tool-call ID in the same harness
-   session and sends the correlated answer to Office. A current-position
-   answer must be backed by a successful tool result **for this turn**. Present
-   the authoritative sample and its age with the reply. Reject unsupported
-   coordinates or a claim of success after a failed lookup. Bound the model
-   and tool wait by the turn timeout and remaining run lifetime. Discard late
-   responses after disconnect or replacement and surface provider errors as a
-   failed turn. [AgentCore inline tool protocol](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/harness-tools.html)
+### Approved PoC — Harness-driven MAVLink discovery and parameter reads
 
-**Acceptance.** Compare an answer with independently observed virtual-quad
-telemetry at the reported sample time. Ask again after the device moves. Test
-a stale sample, a device without a usable position, a denied harness call and
-a late tool result from a replaced run. Each produces an accurate answer or
-explicit failure. Every case works in view-only mode and writes no MAVLink
-frames to the device.
+The harness is the only tool client. The C++ agent binds each inline call to
+the authenticated conversation, current Thing, peer and run. The model
+discovers capabilities from live MAVLink. The compiled device profiles still
+govern transport and lifecycle. The pinned dialect describes message fields,
+while live evidence establishes vehicle identity, advertised capabilities
+and what the agent actually observed. [Agent profiles](components/agent.md#profiles-and-lifecycle) · [AWS inline tools](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/harness-tools.html)
+
+The four operations describe the connected vehicle, inspect observed telemetry
+by message and field, search its parameter inventory, and read named parameter
+values. Each result carries source, availability and observation age. Mark
+partial inventories explicitly. Invalidate inventory and outstanding queries
+on peer or run replacement.
+
+**Enable parameter queries** starts off in each Office conversation. When
+enabled, the agent can acquire a free device lease for a lookup, send
+`PARAM_REQUEST_LIST` or `PARAM_REQUEST_READ`, correlate `PARAM_VALUE` replies,
+and release that lease at lookup completion. Revocation, conversation end or
+authority loss cancels pending queries and releases any lease acquired for
+them. Passive lookups remain available during contention or ineligible
+REDCON. In particular, virtual quad can observe MAVLink at REDCON 2 and
+requires REDCON 1 for its flight-control lease. If traffic stops while chat
+is connected, the model tells the operator that telemetry is unavailable.
+[Device lease contract](contracts/board-mavlink.md) · [MAVLink parameter protocol](https://mavlink.io/en/services/parameter.html)
+
+| Operator asks | Expected model behavior |
+| --- | --- |
+| “What kind of vehicle are you connected to?” | Discover live identity and observations, distinguishing confirmed capabilities from unknowns. |
+| “Which parameters govern the telemetry connection? What is one set to?” | Search names from the vehicle, select a relevant parameter, and read its value. Explain any authorization, lease, or traffic limitation. |
+| “Where are we?” | Request position and describe the measured location and when it was observed. |
+| “And are we armed?” | Use conversation context to resolve “we,” then request a fresh armed state. |
+| “Where are we, and are we armed?” | Obtain both observations and answer each part, including any unavailable field. |
+| “What does ‘armed’ mean?” | Explain the term directly. A definition requires no live telemetry. |
+
+Qualify these behaviors with paraphrases and inspect the tool calls as well
+as the replies. Instruct the model to support each claim about **current**
+vehicle state with evidence from the current turn. The PoC checks cited
+evidence for provenance, availability and freshness, but it cannot reliably
+verify that model-written prose agrees with that evidence or identify every
+uncited claim. Treat the answer as model output, not a verified control signal;
+record unsupported or contradictory claims during qualification. A follow-up
+can use earlier messages to interpret the
+question. The harness must fetch fresh evidence to answer “what about now?”
+Qualify the real Office → agent → harness path on both virtual quad and TBot,
+compare values with independent MAVLink observations, and record timings,
+outcomes and interface limitations. Routine logs exclude chat text,
+coordinates, parameter values and credentials. [PoC qualification](https://github.com/mparkachov/txing/issues/215)
+
+### Production Stage 2 considerations for review after the PoC
+
+The running C++ MicroVM remains the Office peer and telemetry owner. The
+**first accepted Stage 2 text turn** starts the provider session. Auto-connect,
+a second tab that receives **Busy**, and switching between device and video
+views should all produce zero additional harness sessions. Voice and mission
+execution belong to later work.
+
+1. **Qualify and provision the managed harness.** Add a declarative
+   `AWS::BedrockAgentCore::Harness` and its execution role to the agent
+   deployment. Frankfurt supports the harness. The selected PoC model profile
+   is `eu.amazon.nova-lite-v1:0`, which uses EU geographic inference
+   from Frankfurt. Pin the selected model or profile, prompt, and explicit
+   MAVLink read-tool allowlist in deployment configuration. Expose the harness ARN and
+   qualifier to the agent after MicroVM restoration. Scope the MicroVM role's
+   `InvokeHarness` and required `InvokeAgentRuntime` permissions to the selected
+   harness. Scope the separate harness role to the selected inference resources
+   and required runtime services. Office continues to authenticate to the agent.
+   [CloudFormation resource](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-bedrockagentcore-harness.html) · [Regional support](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agentcore-regions.html) · [Model geography](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-lite.html) · [Harness IAM](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/harness-security.html)
+
+   The project's pinned AWS C++ SDK 1.11.913 contains the `bedrock-agentcore`
+   client and its event-stream handlers. Add that client to the ARM64 agent
+   build. Prove a round trip using synthetic telemetry, restored execution
+   credentials and the same session ID across the tool handoff. Measure cold
+   and warm latency and the effect on the existing release publisher's build
+   budget. Explicitly disable managed Memory, configure bounded idle time and
+   session lifetime, and check what the service records by default. Inspect
+   traces and logs with synthetic markers. Enable live telemetry only after
+   confirming that routine logs and traces exclude message and tool payloads.
+   Record timings, counts and outcomes only. Verify follow-ups with Memory
+   disabled and measure how quickly provider compute drains after disconnect.
+   [Pinned build](../agent/CMakeLists.txt) · [Memory defaults](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/harness-memory.html) · [Tracing and limits](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/harness-operations.html)
+
+2. **Expose typed observations from the current MAVLink peer.** Keep the
+   selected autopilot's latest heartbeat and global position. For `armed`,
+   decode the heartbeat's armed flag. A missing or expired heartbeat gives
+   an unknown armed state. For `position`, decode latitude and longitude.
+   Record monotonic receipt time and peer generation at ingress, before
+   queueing. Decode and validate the common-dialect checksum, source system
+   and component, and latitude/longitude ranges. The existing transport
+   check validates MAVLink 2 framing only. Preserve the existing observation
+   stream for QGroundControl. Invalidate the snapshot on disconnect, peer
+   replacement, vehicle identity change or run end. Validate requested fields
+   against the published tool schema and return availability per field.
+   [Native receive path](../agent/src/core.cpp) · [MAVLink fields](https://mavlink.io/en/messages/common.html#GLOBAL_POSITION_INT)
+
+   | Profile | Rule for reporting current position |
+   | --- | --- |
+   | Virtual quad | Require a connected current peer, selected autopilot heartbeat age below 2.5 seconds and position age below 2 seconds. Test both exact expiry boundaries. Camera state is independent. |
+   | TBot | Initially report position unavailable. Qualify through passive observation at REDCON 2 and 1, recording source, estimate validity, heartbeat and position interarrival statistics during stable reception and link loss. Enable numeric answers only with a documented, tested maximum age based on that evidence. |
+
+   Return degrees and sample age for the first release. Distinguish an
+   unsupported profile, a missing estimate, a stale observation, and a lost
+   peer. The quad configures its position stream at 5 Hz. The TBot defaults
+   specify no corresponding rate. Keep altitude outside the initial answer.
+   [Quad stream configuration](../devices/virtual-quad/runtime/arducopter.parm) · [TBot defaults](../devices/tbot/ardupilot/defaults.parm) · [Office freshness rules](../devices/virtual-quad/web/virtual-quad-flight.ts)
+
+3. **Run one cancellable turn per admitted conversation.** Allocate a
+   random UUID session ID bound locally to the verified subject, Thing,
+   run, and admitted viewer generation. Keep provider I/O on a bounded worker
+   outside the conversation event loop and device observation thread. Forward
+   each user turn to the harness with the telemetry tool available. The model
+   can answer directly or select fields to look up. For a tool call, assemble
+   the streamed name, arguments, and `toolUseId`, wait for the `tool_use`
+   handoff, validate the request, and return the matching `toolResult` in the
+   same session. Resume the model to compose the final text. Permit bounded
+   subsequent lookups when the first result prompts another question about the
+   data. Apply a per-turn call limit and one overall deadline. Deduplicate
+   repeated turn and tool-call IDs.
+   [Current fixed responder](../agent/src/conversation_master.cpp) · [AWS inline continuation](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/harness-tools.html)
+
+   Deliver the model's answer with the observations it used. Retain those
+   observations with the pending turn so numeric values, units, and sample
+   times can be checked against the exact tool results. Ask the model to
+   distinguish measured facts, unavailable fields, and inferences. Reject
+   invalid or stale citations, and reject unavailable citations when they are
+   offered as current evidence. Reject model-declared current claims without
+   current evidence. These checks do not prove that the prose is supported or
+   that the model classified every claim correctly. On an uncertain
+   continuation, discard the provider session before the next explicit turn.
+   On token expiry, run change, lost authority or disconnect, cancel outstanding
+   work and discard late completions. Check viewer generation and turn ID
+   before delivery.
+
+4. **Negotiate Stage 2 in the existing Office chat.** Propose an optional
+   `telemetry_v1` feature in `auth` and `ready` on
+   `txing.conversation.v1`. Both sides must opt in. Older clients and
+   agents retain Stage 1 text behavior. Keep the existing single pending turn
+   and correlated `reply`. Add correlated `turn_error` for provider failure
+   or timeout while a peer is healthy. Mark that turn failed and allow a
+   fresh operator message. An unavailable measurement is an answered turn.
+   Loss of the run or peer still interrupts pending work.
+   [Office protocol](../office/src/agent-conversation.ts) · [Office panel](../office/src/AgentChat.tsx)
+
+   Office currently closes the entire conversation after ten seconds without
+   a reply. Propose a 30-second **total** native budget across all tool calls and
+   model continuations and a 35-second Office watchdog for the negotiated feature. Clip
+   native work to the remaining authorization and run lifetime. Tune the
+   budgets against cold and warm measurements before rollout.
+
+5. **Qualify and roll out.** Cover telemetry decoding and stale generations,
+   fragmented tool events, duplicate turns, denied and throttled calls,
+   disconnect during continuation, and mixed Office/agent versions. Run the
+   agent tests, Linux ARM64 package check, shared AWS tests and Office tests,
+   lint and build. Deploy the harness and IAM, prove the synthetic round
+   trip, publish the compatible agent, then publish Office. Rollback disables
+   Stage 2 negotiation for subsequent connections and restores fixed replies.
+
+   Exercise the four example questions above with varied wording and a
+   change in fixture values between turns. Verify the model selected the fields,
+   used current-turn evidence, and composed the replies. Include a mixed
+   available/unavailable result and a definition answered without a tool call.
+   On virtual quad, compare two independently observed positions at their
+   sample times, including after the simulated position changes. Confirm
+   an expired sample and a TBot without a qualified estimate produce distinct
+   explanations. Repeat with the camera off at REDCON 2, QGroundControl
+   observing, a second Office tab, and a replacement run while a turn is
+   pending. Verify that every chat-originated uplink is an authorized parameter
+   query and that the query lease is released. Record zero replayed
+   turns, zero harness invocations for an empty chat, and bounded teardown
+   for both compute lifecycles. Preserve aggregate qualification evidence in
+   the implementation issues.
 
 ## Stage 3 — Live two-way voice
 
@@ -181,7 +322,7 @@ speaking. Typed follow-ups use the same conversation.
   playback on interruption, and link interim and final transcripts to turn IDs.
   Each finalized utterance enters the Stage 2 reasoning path once. The agent
   serializes typed and spoken turns in one conversation and sends the harness
-  answer to the speech service for voicing. The same position evidence feeds
+  answer to the speech service for voicing. The same telemetry evidence feeds
   both outputs. Interrupting playback is a conversation event and has no
   device-control effect.
 - **Speech backend decision.** Amazon Nova 2 Sonic is a candidate for speech
@@ -212,7 +353,7 @@ disappears. A provisioned signaling channel, TURN usage, model requests and
 speech processing have distinct costs. Measure them separately from the
 device observer. Record connection state, run and turn correlation, tool
 outcome, latency and shutdown reason. Keep raw audio, transcripts, coordinates,
-tokens and SDP out of routine logs and shadows. Review managed harness memory,
+parameter values, tokens and SDP out of routine logs and shadows. Review managed harness memory,
 trace capture and retention before enabling live telemetry there.
 [Idle contract](cloud-agent-event-driven-architecture.md#idle-and-hosting-contract) · [Harness operations and costs](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/harness-operations.html)
 

@@ -1,4 +1,6 @@
 #include "agent/core.hpp"
+#include "agent/discovery.hpp"
+#include "agent/parameter_tools.hpp"
 #include <aws/core/utils/json/JsonSerializer.h>
 #include <algorithm>
 #include <stdexcept>
@@ -14,7 +16,7 @@ Profile profile(const std::string& type, const std::string& thing,
     if (thing.empty() || region.empty() || ca.empty()) throw std::invalid_argument("Thing, region and CA path are required");
     return {{thing + "-mavlink", region, "txing.mavlink.v1", ca, Media::data, Role::viewer, virtual_quad},
             {thing + "-board-video", region, "", ca, Media::h264, Role::viewer, virtual_quad},
-            true, virtual_quad ? 1 : 2};
+            true, virtual_quad ? 1 : 2, virtual_quad};
 }
 
 bool valid_mavlink2(const Bytes& b) {
@@ -24,7 +26,9 @@ bool valid_mavlink2(const Bytes& b) {
 }
 
 Session::Session(Profile p, TransportFactory f, Operator& op, Time now)
-    : profile_(std::move(p)), factory_(std::move(f)), operator_(op), last_verified_(now) {
+    : profile_(std::move(p)), factory_(std::move(f)), operator_(op),
+      discovery_(std::make_unique<Discovery>(profile_.position_qualified)),
+      parameter_tools_(std::make_unique<ParameterTools>()), last_verified_(now) {
     telemetry_.config = profile_.telemetry;
     video_.config = profile_.video;
     observation_thread_ = std::thread([this] {
@@ -67,6 +71,7 @@ Session::~Session() {
 void Session::verified(Lifecycle state, Time now) {
     if (stopped_) return;
     lifecycle_ = state; has_verification_ = true; last_verified_ = now;
+    observed_redcon_ = state.born ? state.redcon : 4;
 }
 
 bool Session::enqueue(Command command) {
@@ -92,6 +97,13 @@ void Session::client_activity() {
     if (!profile_.allows_control) return;
     if (!enqueue({Command::activity, {}, {}})) response_overflow_ = true;
 }
+std::uint64_t Session::enable_parameter_queries() { return parameter_tools_->enable(); }
+void Session::disable_parameter_queries(std::uint64_t grant) { parameter_tools_->disable(grant); }
+void Session::cancel_parameter_query(std::uint64_t grant) { parameter_tools_->cancel(grant); }
+bool Session::query_parameters(std::uint64_t grant, std::string name) { return parameter_tools_->query(grant, std::move(name)); }
+bool Session::search_parameters(std::uint64_t grant, std::string filter) { return parameter_tools_->query(grant, {}, std::move(filter)); }
+std::shared_ptr<const ParameterQueryResult> Session::parameter_result(std::uint64_t grant) const { return parameter_tools_->result(grant, *this); }
+std::string Session::parameter_query_status(std::uint64_t grant) const { return parameter_tools_->status(grant, *this); }
 
 void Session::emit_control(bool held, const std::string& reason) {
     Observation event{}; event.kind = Observation::control; event.held = held; event.detail = reason;
@@ -113,6 +125,9 @@ void Session::request(const std::string& type, const std::string& actor, Time no
 }
 void Session::lose(const std::string& reason, bool release_lease) {
     authorized_generation_ = 0;
+    manual_control_held_ = false;
+    const bool tool = tool_current_;
+    if (tool) { tool_error_ = reason; tool_current_ = false; }
     const bool was_authorized = held_ || !pending_id_.empty();
     if (held_ && release_lease) {
         JsonValue release;
@@ -122,7 +137,7 @@ void Session::lose(const std::string& reason, bool release_lease) {
         text(release.View().WriteCompact().c_str());
     }
     held_ = false; pending_id_.clear(); pending_type_.clear(); session_id_.clear();
-    if (was_authorized) emit_control(false, reason);
+    if (was_authorized && !tool) emit_control(false, reason);
 }
 
 void Session::response(const std::string& payload, Time now) {
@@ -169,8 +184,9 @@ void Session::response(const std::string& payload, Time now) {
         session_id_ = active.GetString("sessionId").c_str();
         epoch_ = static_cast<std::uint64_t>(active.GetInt64("epoch"));
         held_ = true; last_renewed_ = now; next_renew_ = now + 1s;
-        authorized_generation_ = ++control_generation_;
-        pending_id_.clear(); pending_type_.clear(); emit_control(true, "acquired");
+        if (!tool_current_) { authorized_generation_ = ++control_generation_; manual_control_held_ = true; }
+        pending_id_.clear(); pending_type_.clear();
+        if (!tool_current_) emit_control(true, "acquired");
     } else if (pending_type_ == "control.renew_active" && type == "control.renewed" && held_) {
         last_renewed_ = now; next_renew_ = now + 1s; pending_id_.clear(); pending_type_.clear();
     } else lose("unexpected control response");
@@ -179,11 +195,14 @@ void Session::response(const std::string& payload, Time now) {
 void Session::update(Link& link, Stream stream, bool wanted, Time now) {
     if (link.retiring && link.retiring->finished()) link.retiring.reset();
     if (!wanted && link.transport) {
-        if (stream == Stream::telemetry) lose("telemetry stopped");
+        if (stream == Stream::telemetry) { evidence_generation_ = 0; *link.discovery_generation = 0; discovery_->end(); lose("telemetry stopped"); }
         *link.accepting = false;
         link.transport->stop(); link.retiring = std::move(link.transport); link.backoff = 1;
     }
     auto state = link.transport ? link.transport->state() : Connection::stopped;
+    if (stream == Stream::telemetry && link.transport && link.previous == Connection::connected && state != Connection::connected) {
+        evidence_generation_ = 0; *link.discovery_generation = 0; discovery_->end();
+    }
     bool telemetry_silent = false;
     if (stream == Stream::telemetry && state == Connection::connected) {
         const auto received = link.received->load();
@@ -202,7 +221,7 @@ void Session::update(Link& link, Stream stream, bool wanted, Time now) {
             link.last_error = "peer negotiation exceeded 20 seconds" +
                 (link.last_error.empty() ? std::string{} : ": " + link.last_error);
         } else if (link.last_error.empty()) link.last_error = "transport failed";
-        if (stream == Stream::telemetry) lose("telemetry connection lost");
+        if (stream == Stream::telemetry) { evidence_generation_ = 0; *link.discovery_generation = 0; discovery_->end(); lose("telemetry connection lost"); }
         *link.accepting = false;
         link.transport->stop(); link.retiring = std::move(link.transport);
         link.retry_at = now + std::chrono::seconds(link.backoff);
@@ -212,15 +231,23 @@ void Session::update(Link& link, Stream stream, bool wanted, Time now) {
         link.transport = factory_(); link.attempted = now;
         link.accepting = std::make_shared<std::atomic<bool>>(true);
         link.received = std::make_shared<std::atomic<std::uint64_t>>(0);
+        link.discovery_generation = std::make_shared<std::atomic<std::uint64_t>>(0);
         link.received_count = 0;
         link.last_received = now;
         auto accepting = link.accepting;
         auto received = link.received;
+        auto discovery_generation = link.discovery_generation;
         TransportEvents events;
-        events.data = [this, accepting, received](Bytes bytes, bool binary) {
+        events.data = [this, accepting, received, discovery_generation](Bytes bytes, bool binary) {
             if (!*accepting) return;
             if (binary) {
                 if (!valid_mavlink2(bytes)) return;
+                const auto generation = discovery_generation->load();
+                if (generation) {
+                    const auto now = std::chrono::steady_clock::now();
+                    discovery_->observe(generation, bytes, now);
+                    parameter_tools_->observe(generation, bytes, now);
+                }
                 ++*received;
                 const auto size = bytes.size();
                 Observation e{}; e.kind = Observation::telemetry; e.bytes = std::move(bytes);
@@ -239,13 +266,20 @@ void Session::update(Link& link, Stream stream, bool wanted, Time now) {
         };
         try { link.transport->start(link.config, std::move(events)); state = link.transport->state(); }
         catch (const std::exception& e) {
+            if (stream == Stream::telemetry) discovery_->end();
             link.last_error = e.what(); *link.accepting = false;
             link.transport->stop(); link.retiring = std::move(link.transport);
             link.retry_at = now + std::chrono::seconds(link.backoff);
             link.backoff = std::min(10, link.backoff * 2); state = Connection::failed;
         }
     }
-    if (state == Connection::connected) { link.backoff = 1; link.last_error.clear(); }
+    if (state == Connection::connected) {
+        if (stream == Stream::telemetry && !link.discovery_generation->load()) {
+            const auto generation = discovery_->begin();
+            evidence_generation_ = generation; *link.discovery_generation = generation;
+        }
+        link.backoff = 1; link.last_error.clear();
+    }
     if (state != link.previous) {
         Observation e{}; e.kind = Observation::connection; e.stream = stream;
         e.state = state; e.detail = link.last_error;
@@ -279,7 +313,7 @@ bool Session::tick(Time now) {
             case Command::activity: last_client_ = now; break;
             case Command::release: lose("operator released"); break;
             case Command::acquire:
-                if (held_) break;
+                if (held_) { if (tool_current_) emit_control(false, "control_busy"); break; }
                 if (control_ready && pending_id_.empty() && telemetry_.transport &&
                     telemetry_.transport->state() == Connection::connected) {
                     last_client_ = now; request("control.activate", c.actor, now);
@@ -292,15 +326,17 @@ bool Session::tick(Time now) {
                 break;
         }
     }
+    parameter_tools_->drive(*this, now);
     if (held_ && pending_id_.empty() && now >= next_renew_) request("control.renew_active", "", now);
     return true;
 }
 
 void Session::shutdown(const std::string& reason) {
     if (stopped_) return;
-    stopped_ = true; stop_reason_ = reason; lose(reason);
+    stopped_ = true; stop_reason_ = reason; observed_redcon_ = 4; evidence_generation_ = 0; discovery_->end(); lose(reason); parameter_tools_->shutdown();
     for (auto* link : {&telemetry_, &video_}) {
         if (link->transport) {
+            *link->discovery_generation = 0;
             *link->accepting = false;
             link->transport->stop(); link->retiring = std::move(link->transport);
         }

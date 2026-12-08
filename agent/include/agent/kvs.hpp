@@ -40,9 +40,18 @@ class ConversationMaster {
 public:
     using Verify = std::function<bool()>;
     using PrepareAuthentication = std::function<AuthenticateConversation()>;
+    struct ParameterGrant {
+        std::function<std::uint64_t()> enable;
+        std::function<void(std::uint64_t)> disable;
+        std::function<std::string(std::uint64_t)> status;
+    };
+    struct Harness {
+        Session* session;
+        std::string arn;
+    };
     ConversationMaster(TransportConfig, std::string thing, std::string run,
                        std::shared_ptr<Aws::Auth::AWSCredentialsProvider>, Verify authorized, Verify verify_assignment,
-                       PrepareAuthentication);
+                       PrepareAuthentication, ParameterGrant = {}, Harness = {});
     ~ConversationMaster();
     void stop() noexcept;
 private:

@@ -10,6 +10,7 @@ struct MicrovmRun {
     std::string run_id, activation_id;
     std::int64_t deadline = 0;
     bool simulation_bound = false;
+    bool harness_synthetic = false;
 };
 struct ProjectionObservation;
 struct ControllerState;

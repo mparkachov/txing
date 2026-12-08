@@ -85,6 +85,37 @@ MAVLink telemetry frame triggers bounded peer recovery. The runtime measures
 receipt per peer generation, releases authority and fences queued sends before
 retiring the peer. Healthy video continues and control requires a fresh request.
 
+The session also maintains a passive discovery snapshot for the current peer.
+It accepts only common-dialect messages with a valid MAVLink checksum and
+selects identity from an autopilot-component heartbeat. The heartbeat reports
+vehicle type and autopilot; `AUTOPILOT_VERSION` separately reports its
+capability bits when observed. The snapshot lists observed message IDs and
+the pinned dialect's field names and types, with source and monotonic receipt
+times. A dialect field definition does not assert that a command or mission
+is supported, and absent capability advertisements remain unknown. A heartbeat
+at least fifteen seconds old makes the vehicle unavailable. Peer retirement,
+identity change and session shutdown clear the snapshot, and retired callbacks
+cannot repopulate it. This internal snapshot does not itself enable chat tools
+or send any MAVLink traffic.
+
+The native lookup interface can inspect typed fields from those observations.
+It applies a two-second position window and a 2.5-second heartbeat window to
+virtual quad, and leaves TBot position unavailable until its reporting cadence
+is qualified. Parameter lookups require a separate conversation grant. They
+request a free lease without takeover and release the lease after the lookup;
+they do not share an existing manual-control lease. The only parameter-tool
+uplinks are `PARAM_REQUEST_LIST` and `PARAM_REQUEST_READ`. A download is bounded
+and reports partial or inconsistent inventories; searches reuse the current
+peer's completed name inventory, while named reads request a new value. The
+agent matches replies to the selected system, component and parameter, and
+discards evidence after peer or vehicle identity replacement. MAVLink does not
+attach a transaction ID to a parameter response, so matching also relies on
+the response arriving after the request. Integer decoding requires a reported,
+unambiguous bytewise or C-cast capability; otherwise its encoding is unknown.
+The returned values carry their source and receipt time. The existing lease
+release behavior still applies: the board requests neutral, Hold and disarm,
+while virtual quad starts landing on authority loss. [Board lease contract](../contracts/board-mavlink.md#office-operation-and-safety-semantics) · [Virtual quad operation](../../devices/virtual-quad/README.md)
+
 ### Control authority
 
 Follow the [board MAVLink contract](../contracts/board-mavlink.md).
@@ -748,6 +779,54 @@ just agent::build
 just agent::trust
 tmp/agent-build/agent-live-tests <thing-id> eu-central-1 "$PWD/tmp/agent-trust/aws-roots.pem"
 ```
+
+### AgentCore discovery proof of concept
+
+The harness proof of concept is opt-in. The stack defaults
+`HarnessPocEnabled` and `HarnessPrivacyConfirmed` to `false`; existing fixed
+chat remains available when the proof of concept is disabled or its
+configuration is absent. The enabled harness uses the EU Nova Lite profile,
+four named inline read tools selected with `@` selectors, no managed Memory,
+and bounded sessions. The
+agent reads the harness configuration after restoration and verifies it again
+for each invocation. Existing runs must be replaced to pick up a newly enabled
+harness. The agent checks the freshness and provenance of cited observations,
+but it cannot prove that model-written answers agree with those observations.
+[Answer and evidence behavior](../agent-conversation-architecture.md#approved-poc--harness-driven-mavlink-discovery-and-parameter-reads)
+
+Before sending any Office text or live telemetry to the harness, an operator
+must run a synthetic handoff and inspect all provider logs and traces for the
+markers `TXING_SYNTHETIC_4821` and `TXING_SYNTHETIC_TOOL_7319`. AgentCore's
+documented observability can include model and tool payloads. The default
+privacy gate remains closed until inspection confirms that routine provider
+logs and traces exclude those markers. Disabling injected ADOT configuration
+alone does not establish that result. If the markers are present, keep the gate
+closed and investigate the provider configuration. Do not copy chat, position
+or parameter values into routine logs or issue comments.
+
+For a restored ARM64 check, prepare the disposable probe with
+`just agent::probe-package`, build its MicroVM image, and run it using the
+agent stack's `ExecutionRoleArn`, Frankfurt public egress and CloudWatch log
+group. Supply the run-hook payload
+`{"mode":"harness-synthetic","region":"eu-central-1"}`. This probe-only
+mode performs a fixed synthetic inline-tool handoff after restoration; the
+production run hook rejects it. The probe reports a fixed failure stage and,
+when available, an HTTP status; successful status includes the synthetic
+session identifier. Routine diagnostics exclude model text and tool data. Inspect the
+probe log and AgentCore runtime logs and traces using that session identifier;
+record the marker inspection, provider settings, cold/warm timing and the
+scoped execution-role result in the implementation issue. Terminate the
+disposable MicroVM and remove its temporary image and artifacts manually when
+the evidence is retained. The local binary also supports
+`txing-agent --harness-synthetic --ca <verified-pem>` for a synthetic check
+with the caller's credentials; that does not prove restored-role behavior.
+
+Only after that evidence is accepted should the operator set
+`HarnessPrivacyConfirmed=true` in the agent stack and start a fresh run. The
+agent rejects live invocation while the setting is false or unreadable. A
+parameter lookup acquires and releases a free control lease, so its release can
+stop the board or initiate landing in virtual quad. Follow the live
+qualification issue before making any production Stage 2 decision.
 
 Validate a new hosting path with an operator-run disposable MicroVM before
 enabling automation. Verify both device streams, role credentials, authenticated

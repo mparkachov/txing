@@ -3,6 +3,7 @@
 #include "agent/manual.hpp"
 #include "agent/microvm.hpp"
 #include "agent/attach.hpp"
+#include "agent/harness_provider.hpp"
 #include <aws/core/Aws.h>
 #include <aws/core/auth/AWSCredentialsProviderChain.h>
 #include <aws/core/client/DefaultRetryStrategy.h>
@@ -10,12 +11,38 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <openssl/rand.h>
 
 namespace {
 volatile std::sig_atomic_t interrupted = 0;
 void interrupt(int) { interrupted = 1; }
+int synthetic_harness(int argc, char** argv) {
+    std::string ca;
+    if (const auto* value = std::getenv("TXING_AGENT_CA_PATH")) ca = value;
+    if (argc == 4 && std::string(argv[2]) == "--ca") ca = argv[3];
+    else if (argc != 2) { std::cerr << "Use --harness-synthetic [--ca <verified-pem>]\n"; return 2; }
+    if (ca.empty() || !std::ifstream(ca).good()) { std::cerr << "Readable verified CA PEM required.\n"; return 2; }
+    Aws::SDKOptions options; Aws::InitAPI(options);
+    int result = 0;
+    try {
+        unsigned char random[24];
+        if (RAND_bytes(random, sizeof(random)) != 1) throw std::runtime_error("session randomness unavailable");
+        constexpr char hex[] = "0123456789abcdef";
+        std::string session;
+        for (auto byte : random) { session.push_back(hex[byte >> 4]); session.push_back(hex[byte & 15]); }
+        auto credentials = Aws::MakeShared<Aws::Auth::DefaultAWSCredentialsProviderChain>("harness-synthetic");
+        const auto started = std::chrono::steady_clock::now();
+        const auto config = txing::agent::read_harness_config("eu-central-1", ca, credentials);
+        const auto response = txing::agent::invoke_synthetic_harness(config, session, "eu-central-1", ca, credentials, started + std::chrono::seconds(60));
+        if (response.stop_reason != "end_turn") throw std::runtime_error("synthetic continuation incomplete");
+        std::cout << "Synthetic harness handoff completed. Session=" << session << " elapsedMs="
+                  << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count() << '\n';
+    } catch (const std::exception&) { std::cerr << "Synthetic harness check failed.\n"; result = 1; }
+    Aws::ShutdownAPI(options); return result;
+}
 }
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "--harness-synthetic") return synthetic_harness(argc, argv);
     if (argc > 1 && std::string(argv[1]) == "--microvm")
         return txing::agent::microvm_main(argc - 1, argv + 1);
     if (argc > 1 && std::string(argv[1]) == "--attach")
@@ -33,6 +60,7 @@ int main(int argc, char** argv) {
                              "Foreground observation by default; --control attempts a free lease once.\n"
                              "Ctrl-C releases and closes both sessions.\n"
                              "txing-agent --attach <thing-id> [udp-port] [--control] [--qgc-port <port>] [--ca <verified-pem>]\n"
+                             "txing-agent --harness-synthetic [--ca <verified-pem>]\n"
                              "txing-agent --microvm --ca <verified-pem> [--hook-port 8080] [--attachment-port 8081]\n";
                 return 0;
             }

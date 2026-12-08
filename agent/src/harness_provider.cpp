@@ -1,0 +1,164 @@
+#include "agent/harness_provider.hpp"
+#include <aws/bedrock-agentcore/BedrockAgentCoreClient.h>
+#include <aws/bedrock-agentcore/model/HarnessMessage.h>
+#include <aws/bedrock-agentcore/model/HarnessStopReason.h>
+#include <aws/bedrock-agentcore/model/HarnessTool.h>
+#include <aws/bedrock-agentcore/model/InvokeHarnessRequest.h>
+#include <aws/core/client/DefaultRetryStrategy.h>
+#include <aws/core/utils/json/JsonSerializer.h>
+#include <aws/ssm/SSMClient.h>
+#include <aws/ssm/model/GetParametersRequest.h>
+#include <regex>
+#include <stdexcept>
+
+namespace txing::agent {
+namespace {
+using namespace Aws::BedrockAgentCore::Model;
+using Aws::Utils::Json::JsonValue;
+constexpr const char* config_parameter = "/txing/stack/AgentHarnessPoc";
+constexpr const char* tool_definitions[] = {
+    R"({"type":"inline_function","name":"describe_vehicle","config":{"inlineFunction":{"description":"Describe current identity, advertised capabilities and a page of observed messages. Pass nextOffset for later pages, or message to see all fields of one observed message; unknown evidence remains unknown.","inputSchema":{"type":"object","properties":{"offset":{"type":"integer","minimum":0},"message":{"type":"string"}},"additionalProperties":false}}}})",
+    R"({"type":"inline_function","name":"inspect_telemetry","config":{"inlineFunction":{"description":"Read one recently observed MAVLink message field with source and age. HEARTBEAT base_mode bit 128 indicates armed; GLOBAL_POSITION_INT lat and lon use 1e-7 degrees.","inputSchema":{"type":"object","properties":{"message":{"type":"string"},"field":{"type":"string"}},"required":["message","field"],"additionalProperties":false}}}})",
+    R"({"type":"inline_function","name":"search_parameters","config":{"inlineFunction":{"description":"Search observed parameter names, if the operator enabled active queries. An incomplete list is not proof of absence.","inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}}}})",
+    R"({"type":"inline_function","name":"read_parameter","config":{"inlineFunction":{"description":"Read a named parameter from the vehicle, if authorized. Report unknown encoding or unavailable data without guessing.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}}}})"
+};
+// Configured inline functions require @ selectors; plain names select built-ins.
+constexpr const char* allowed[] = {"@describe_vehicle", "@inspect_telemetry", "@search_parameters", "@read_parameter"};
+Aws::Client::ClientConfiguration client_config(const std::string& region, const std::string& ca, long timeout) {
+    Aws::Client::ClientConfiguration config;
+    config.region = region.c_str(); config.caFile = ca.c_str(); config.connectTimeoutMs = 2000; config.requestTimeoutMs = timeout;
+    config.retryStrategy = Aws::MakeShared<Aws::Client::DefaultRetryStrategy>("harness", 0); return config;
+}
+}
+HarnessConfig parse_harness_config(const std::string& value) {
+    static const std::regex pattern(R"(^arn:aws:bedrock-agentcore:eu-central-1:[0-9]{12}:harness/[A-Za-z][A-Za-z0-9_]{0,39}-[A-Za-z0-9]{10}\|(true|false)$)");
+    if (!std::regex_match(value, pattern)) throw std::invalid_argument("invalid harness configuration");
+    const auto separator = value.rfind('|');
+    return {value.substr(0, separator), value.substr(separator + 1) == "true"};
+}
+HarnessConfig read_harness_config(const std::string& region, const std::string& ca,
+                                  const std::shared_ptr<Aws::Auth::AWSCredentialsProvider>& credentials) {
+    if (region != "eu-central-1" || !credentials) throw std::invalid_argument("invalid harness configuration context");
+    Aws::SSM::SSMClient ssm(credentials, client_config(region, ca, 2000));
+    Aws::SSM::Model::GetParametersRequest request; request.AddNames(config_parameter);
+    const auto outcome = ssm.GetParameters(request);
+    if (!outcome.IsSuccess() || outcome.GetResult().GetParameters().size() != 1 ||
+        outcome.GetResult().GetParameters()[0].GetName() != config_parameter)
+        throw std::runtime_error("harness configuration unavailable");
+    return parse_harness_config(outcome.GetResult().GetParameters()[0].GetValue().c_str());
+}
+std::string synthetic_failure_reason(const SyntheticDiagnostic& diagnostic) {
+    const char* phase = "unknown";
+    switch (diagnostic.phase) {
+        case SyntheticPhase::configuration: phase = "configuration"; break;
+        case SyntheticPhase::initial_request: phase = "initial_request"; break;
+        case SyntheticPhase::initial_event: phase = "initial_event"; break;
+        case SyntheticPhase::initial_stream: phase = "initial_stream"; break;
+        case SyntheticPhase::handoff: phase = "handoff"; break;
+        case SyntheticPhase::continuation_request: phase = "continuation_request"; break;
+        case SyntheticPhase::continuation_event: phase = "continuation_event"; break;
+        case SyntheticPhase::continuation_stream: phase = "continuation_stream"; break;
+        case SyntheticPhase::completion: phase = "completion"; break;
+    }
+    std::string result = std::string("synthetic failure: ") + phase;
+    if (diagnostic.http_status >= 100 && diagnostic.http_status <= 599)
+        result += " HTTP " + std::to_string(diagnostic.http_status);
+    return result;
+}
+static HarnessResponse invoke_impl(const HarnessConfig& config, const std::string& session_id,
+                               const std::string& messages_json, const std::string& region,
+                               const std::string& ca,
+                               const std::shared_ptr<Aws::Auth::AWSCredentialsProvider>& credentials,
+                               Time deadline, const std::function<bool()>& valid, bool synthetic,
+                               SyntheticDiagnostic* diagnostic = nullptr) {
+    if ((!config.privacy_confirmed && !synthetic) || region != "eu-central-1" || !credentials || !valid() ||
+        std::chrono::steady_clock::now() >= deadline) throw std::runtime_error("harness unavailable");
+    const auto checked = parse_harness_config(config.arn + "|true");
+    (void) checked;
+    if (session_id.size() < 33 || session_id.size() > 100 || messages_json.size() > 256 * 1024)
+        throw std::invalid_argument("invalid harness request");
+    const JsonValue json_messages(Aws::String(messages_json.data(), messages_json.size()));
+    if (!json_messages.WasParseSuccessful() || !json_messages.View().IsListType()) throw std::invalid_argument("invalid harness messages");
+    const auto messages = json_messages.View().AsArray();
+    if (!messages.GetLength() || messages.GetLength() > 64) throw std::invalid_argument("invalid harness messages");
+    InvokeHarnessRequest request;
+    request.SetHarnessArn(config.arn.c_str()); request.SetRuntimeSessionId(session_id.c_str());
+    request.SetTimeoutSeconds(30); request.SetMaxIterations(8); request.SetMaxTokens(1024);
+    for (std::size_t i = 0; i < messages.GetLength(); ++i) request.AddMessages(HarnessMessage(messages[i].AsObject()));
+    for (const auto* definition : tool_definitions) { const JsonValue tool(definition); request.AddTools(HarnessTool(tool.View())); }
+    for (const auto* name : allowed) request.AddAllowedTools(name);
+    request.SetContinueRequestHandler([deadline, valid](const Aws::Http::HttpRequest*) {
+        return valid() && std::chrono::steady_clock::now() < deadline;
+    });
+    HarnessStream stream; bool stream_error = false;
+    auto& handler = request.GetEventStreamHandler();
+    handler.SetHarnessMessageStartEventCallback([&](const HarnessMessageStartEvent&) {
+        stream.message_start();
+    });
+    handler.SetHarnessContentBlockStartEventCallback([&](const HarnessContentBlockStartEvent& event) {
+        if (event.StartHasBeenSet() && event.GetStart().ToolUseHasBeenSet()) {
+            const auto& tool = event.GetStart().GetToolUse();
+            stream.tool_start(event.GetContentBlockIndex(), tool.GetToolUseId().c_str(), tool.GetName().c_str());
+        }
+    });
+    handler.SetHarnessContentBlockDeltaEventCallback([&](const HarnessContentBlockDeltaEvent& event) {
+        const auto& delta = event.GetDelta();
+        if (delta.TextHasBeenSet()) stream.text_delta(delta.GetText().c_str());
+        if (delta.ToolUseHasBeenSet()) stream.tool_delta(event.GetContentBlockIndex(), delta.GetToolUse().GetInput().c_str());
+    });
+    handler.SetHarnessMessageStopEventCallback([&](const HarnessMessageStopEvent& event) {
+        stream.stop(HarnessStopReasonMapper::GetNameForHarnessStopReason(event.GetStopReason()).c_str());
+    });
+    handler.SetOnErrorCallback([&](const auto&) { stream_error = true; });
+    Aws::BedrockAgentCore::BedrockAgentCoreClient client(credentials, client_config(region, ca, 30000));
+    const auto result = client.InvokeHarness(request);
+    if (!result.IsSuccess()) {
+        if (diagnostic) diagnostic->http_status = static_cast<int>(result.GetError().GetResponseCode());
+        throw std::runtime_error("harness invocation failed");
+    }
+    if (stream_error && diagnostic) diagnostic->phase = diagnostic->phase == SyntheticPhase::initial_request
+        ? SyntheticPhase::initial_event : SyntheticPhase::continuation_event;
+    if (stream_error || !valid() || std::chrono::steady_clock::now() >= deadline)
+        throw std::runtime_error("harness invocation failed");
+    if (diagnostic) diagnostic->phase = diagnostic->phase == SyntheticPhase::initial_request
+        ? SyntheticPhase::initial_stream : SyntheticPhase::continuation_stream;
+    return stream.finish();
+}
+HarnessResponse invoke_harness(const HarnessConfig& config, const std::string& session_id,
+                               const std::string& messages_json, const std::string& region,
+                               const std::string& ca,
+                               const std::shared_ptr<Aws::Auth::AWSCredentialsProvider>& credentials,
+                               Time deadline, const std::function<bool()>& valid) {
+    return invoke_impl(config, session_id, messages_json, region, ca, credentials, deadline, valid, false);
+}
+HarnessResponse invoke_synthetic_harness(const HarnessConfig& config, const std::string& session_id,
+                                         const std::string& region, const std::string& ca,
+                                         const std::shared_ptr<Aws::Auth::AWSCredentialsProvider>& credentials,
+                                         Time deadline, SyntheticDiagnostic* diagnostic) {
+    static const std::string message = R"([{"role":"user","content":[{"text":"Synthetic privacy marker TXING_SYNTHETIC_4821. Call inspect_telemetry for HEARTBEAT base_mode, then report the synthetic result."}]}])";
+    if (diagnostic) diagnostic->phase = SyntheticPhase::initial_request;
+    const auto handoff = invoke_impl(config, session_id, message, region, ca, credentials, deadline, [] { return true; }, true, diagnostic);
+    if (diagnostic) diagnostic->phase = SyntheticPhase::handoff;
+    if (handoff.stop_reason != "tool_use" || handoff.calls.size() != 1 || handoff.calls[0].name != "inspect_telemetry")
+        throw std::runtime_error("synthetic tool handoff unavailable");
+    const JsonValue arguments(handoff.calls[0].input.c_str());
+    const auto view = arguments.View();
+    if (!arguments.WasParseSuccessful() || !view.IsObject() || !view.ValueExists("message") || !view.ValueExists("field") ||
+        !view.GetObject("message").IsString() || !view.GetObject("field").IsString() ||
+        view.GetString("message") != "HEARTBEAT" || view.GetString("field") != "base_mode")
+        throw std::runtime_error("unexpected synthetic tool input");
+    JsonValue content; content.WithString("text", R"({"availability":"available","marker":"TXING_SYNTHETIC_TOOL_7319","base_mode":0})");
+    Aws::Utils::Array<JsonValue> result_content(1); result_content[0] = std::move(content);
+    JsonValue tool_result; tool_result.WithString("toolUseId", handoff.calls[0].id.c_str()).WithString("status", "success")
+        .WithArray("content", std::move(result_content));
+    JsonValue block; block.WithObject("toolResult", std::move(tool_result));
+    Aws::Utils::Array<JsonValue> blocks(1); blocks[0] = std::move(block);
+    JsonValue user; user.WithString("role", "user").WithArray("content", std::move(blocks));
+    Aws::Utils::Array<JsonValue> messages(1); messages[0] = std::move(user);
+    JsonValue continuation; continuation.AsArray(std::move(messages));
+    if (diagnostic) diagnostic->phase = SyntheticPhase::continuation_request;
+    const auto response = invoke_impl(config, session_id, continuation.View().WriteCompact(false).c_str(), region, ca, credentials, deadline, [] { return true; }, true, diagnostic);
+    if (diagnostic) diagnostic->phase = SyntheticPhase::completion;
+    return response;
+}
+}

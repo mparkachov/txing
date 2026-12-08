@@ -1,4 +1,6 @@
 #include "agent/microvm.hpp"
+#include "agent/harness_provider.hpp"
+#include <openssl/rand.h>
 #include "agent/aws.hpp"
 #include "agent/controller_shadow.hpp"
 #include "agent/runtime_sample.hpp"
@@ -122,6 +124,27 @@ void device_run(const MicrovmRun& run, MicrovmApplication& application, const st
     }
     auto chain = Aws::MakeShared<Aws::Auth::DefaultAWSCredentialsProviderChain>("microvm-run");
     auto credentials = Aws::MakeShared<AuditedCredentials>("microvm-run", chain);
+    if (run.harness_synthetic) {
+        SyntheticDiagnostic diagnostic;
+        try {
+            unsigned char random[24];
+            if (RAND_bytes(random, sizeof(random)) != 1) throw std::runtime_error("session randomness unavailable");
+            constexpr char hex[] = "0123456789abcdef";
+            std::string id;
+            for (auto byte : random) { id.push_back(hex[byte >> 4]); id.push_back(hex[byte & 15]); }
+            const auto started = std::chrono::steady_clock::now();
+            const auto configured = read_harness_config(run.region, ca, credentials);
+            const auto response = invoke_synthetic_harness(configured, id, run.region, ca, credentials, started + 60s, &diagnostic);
+            if (response.stop_reason != "end_turn") throw std::runtime_error("synthetic continuation incomplete");
+            std::cerr << "synthetic harness completed session=" << id << " elapsedMs="
+                      << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count() << '\n';
+            application.stopped("synthetic harness completed session=" + id); return;
+        } catch (...) {
+            const auto reason = synthetic_failure_reason(diagnostic);
+            std::cerr << reason << '\n';
+            application.stopped(reason); return;
+        }
+    }
     Aws::Client::ClientConfiguration config;
     config.region = run.region.c_str(); config.caFile = ca.c_str();
     config.connectTimeoutMs = 2000; config.requestTimeoutMs = 2000;
@@ -144,6 +167,13 @@ void device_run(const MicrovmRun& run, MicrovmApplication& application, const st
                     application, std::chrono::steady_clock::now());
     std::unique_ptr<ConversationMaster> conversation;
     if (deadline && !run.run_id.empty()) {
+        ConversationMaster::Harness harness{};
+        try {
+            const auto configured = read_harness_config(run.region, ca, credentials);
+            if (configured.privacy_confirmed) { harness.session = &session; harness.arn = configured.arn; }
+        } catch (const std::exception&) {
+            // Optional PoC configuration may be absent. Preserve Stage 1 chat.
+        }
         const auto active = [](const Lifecycle& state, Time now) {
             return state.born && state.redcon <= 2 && now < state.expires_at;
         };
@@ -170,7 +200,10 @@ void device_run(const MicrovmRun& run, MicrovmApplication& application, const st
                 run.thing, run.run_id, credentials, std::move(authorized), std::move(verify_assignment),
                 [region = run.region, ca, credentials] {
                     return office_conversation_authenticator(region, ca, credentials);
-                });
+                }, ConversationMaster::ParameterGrant{
+                    [&session] { return session.enable_parameter_queries(); },
+                    [&session](std::uint64_t grant) { session.disable_parameter_queries(grant); },
+                    [&session](std::uint64_t grant) { return session.parameter_query_status(grant); }}, std::move(harness));
         } catch (const std::exception&) {
             std::cerr << "conversation initialization failed\n";
         }
@@ -288,6 +321,12 @@ HookReply MicrovmApplication::hook(const std::string& path, const std::string& b
         if (envelope.size() != 2) throw std::invalid_argument("unexpected envelope fields");
         next.id = envelope.at("microvmId");
         auto payload = string_fields(envelope.at("runHookPayload"));
+        if (!require_assignment_ && payload.size() == 2 && payload.count("mode") &&
+            payload.at("mode") == "harness-synthetic" && payload.count("region") && payload.at("region") == "eu-central-1") {
+            next.harness_synthetic = true;
+            next.thing = "synthetic";
+            next.region = payload.at("region");
+        } else {
         next.simulation_bound = require_assignment_ && payload.count("deviceType");
         if (payload.size() != (require_assignment_ ? (next.simulation_bound ? 6u : 5u) : 2u) ||
             (next.simulation_bound && payload.at("deviceType") != "virtual-quad"))
@@ -305,6 +344,8 @@ HookReply MicrovmApplication::hook(const std::string& path, const std::string& b
         }
         if (!identifier(next.id, 256) || !identifier(next.thing, 128) || next.region != "eu-central-1")
             throw std::invalid_argument("invalid probe identity or region");
+        }
+        if (!identifier(next.id, 256)) throw std::invalid_argument("invalid MicroVM identity");
     } catch (...) { return reply(400, "invalid MicroVM identity or run payload"); }
     const auto deadline_error = [&]() -> unsigned {
         if (!require_assignment_) return 0;
@@ -324,7 +365,7 @@ HookReply MicrovmApplication::hook(const std::string& path, const std::string& b
     if (phase_ != "waiting-for-run") {
         return reply(run_.id == next.id && run_.thing == next.thing && run_.region == next.region &&
                      run_.run_id == next.run_id && run_.activation_id == next.activation_id && run_.deadline == next.deadline &&
-                     run_.simulation_bound == next.simulation_bound &&
+                     run_.simulation_bound == next.simulation_bound && run_.harness_synthetic == next.harness_synthetic &&
                      phase_ == "running" ? 200 : 409, "run already initialized");
     }
     try {

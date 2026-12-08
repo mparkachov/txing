@@ -686,6 +686,28 @@ class AwsTemplatePolicyTests(unittest.TestCase):
              for line in cognito.splitlines() if ":parameter/" in line],
             ["txing/stack/WebCognitoUserPoolId", "txing/stack/WebCognitoUserPoolClientId"],
         )
+        harness = role.split("Sid: DiscoveryHarnessConfig", 1)[1].split("- !If", 1)[0]
+        self.assertIn("Action: ssm:GetParameters", harness)
+        self.assertEqual(
+            [line.strip().split(":parameter/", 1)[1].removesuffix("'")
+             for line in harness.splitlines() if ":parameter/" in line],
+            ["txing/stack/AgentHarnessPoc"],
+        )
+        invocation = role.split("Sid: DiscoveryHarnessInvoke", 1)[1].split("- !Ref AWS::NoValue", 1)[0]
+        self.assertIn("bedrock-agentcore:InvokeHarness", invocation)
+        self.assertIn("bedrock-agentcore:InvokeAgentRuntime", invocation)
+        self.assertIn("!GetAtt DiscoveryHarness.Arn", invocation)
+        self.assertIn("!GetAtt DiscoveryHarness.Environment.AgentCoreRuntimeEnvironment.AgentRuntimeArn", invocation)
+        self.assertIn("${DiscoveryHarness.Environment.AgentCoreRuntimeEnvironment.AgentRuntimeArn}/runtime-endpoint/DEFAULT", invocation)
+
+    def test_agent_harness_selects_only_named_inline_functions(self) -> None:
+        template = (REPO_ROOT / "agent/stack.yaml").read_text(encoding="utf-8")
+        provider = (REPO_ROOT / "agent/src/harness_provider.cpp").read_text(encoding="utf-8")
+        names = ["describe_vehicle", "inspect_telemetry", "search_parameters", "read_parameter"]
+        expected_template = "AllowedTools: [" + ", ".join(f"'@{name}'" for name in names) + "]"
+        expected_request = "constexpr const char* allowed[] = {" + ", ".join(f'\"@{name}\"' for name in names) + "};"
+        self.assertIn(expected_template, template)
+        self.assertIn(expected_request, provider)
 
     def test_template_defines_rig_daemon_credential_resources(self) -> None:
         template = _template_text()
