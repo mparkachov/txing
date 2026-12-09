@@ -254,6 +254,13 @@ bool parameter_agreement(const std::string& answer, const std::string& name, std
     return false;
 }
 
+// Test-only screen for the ArduPilot telemetry examples in this milestone.
+// A name alone cannot prove relevance; other valid names may be rejected.
+bool plausible_telemetry_parameter(const std::string& name) {
+    static const std::regex relevant(R"(SERIAL[0-9]+_(PROTOCOL|BAUD|OPTIONS)|SR[0-9]+_[A-Z0-9_]+)", std::regex::icase);
+    return std::regex_match(name, relevant);
+}
+
 void synthetic(const std::string& region, const std::string& ca, bool changing_mode) {
     auto credentials = Aws::MakeShared<Aws::Auth::DefaultAWSCredentialsProviderChain>("conversation-synthetic-test");
     const auto config = read_harness_config(region, ca, credentials);
@@ -293,7 +300,8 @@ void synthetic(const std::string& region, const std::string& ca, bool changing_m
                         observation.WithString("availability", "available").WithString("message", "GLOBAL_POSITION_INT")
                             .WithString("field", field).WithInteger("system", 1).WithInteger("component", 1)
                             .WithInt64("ageMs", 1900).WithInt64("heartbeatAgeMs", 0)
-                            .WithDouble("degrees", static_cast<double>(value) * 1e-7);
+                            .WithDouble("degrees", static_cast<double>(value) * 1e-7)
+                            .WithString("hemisphere", field == "lat" ? "north" : "west");
                         Aws::Utils::Array<JsonValue> values(1);
                         values[0].WithInt64("integer", value);
                         observation.WithArray("values", std::move(values));
@@ -320,9 +328,9 @@ void synthetic(const std::string& region, const std::string& ca, bool changing_m
             const JsonValue args(input.c_str());
             if (args.WasParseSuccessful() && args.View().IsObject() && args.View().GetString("message") == "GLOBAL_POSITION_INT") {
                 if (args.View().GetString("field") == "lat")
-                    return std::string(R"({"availability":"available","system":1,"component":1,"message":"GLOBAL_POSITION_INT","field":"lat","ageMs":0,"heartbeatAgeMs":0,"values":[{"integer":123456789}],"unit":"1e-7 degrees","degrees":12.3456789})");
+                    return std::string(R"({"availability":"available","system":1,"component":1,"message":"GLOBAL_POSITION_INT","field":"lat","ageMs":0,"heartbeatAgeMs":0,"values":[{"integer":-123456789}],"unit":"1e-7 degrees","degrees":-12.3456789,"hemisphere":"south"})");
                 if (args.View().GetString("field") == "lon")
-                    return std::string(R"({"availability":"available","system":1,"component":1,"message":"GLOBAL_POSITION_INT","field":"lon","ageMs":0,"heartbeatAgeMs":0,"values":[{"integer":-987654321}],"unit":"1e-7 degrees","degrees":-98.7654321})");
+                    return std::string(R"({"availability":"available","system":1,"component":1,"message":"GLOBAL_POSITION_INT","field":"lon","ageMs":0,"heartbeatAgeMs":0,"values":[{"integer":987654321}],"unit":"1e-7 degrees","degrees":98.7654321,"hemisphere":"east"})");
             }
         }
         return std::string(R"({"availability":"synthetic_unavailable"})");
@@ -350,8 +358,8 @@ void synthetic(const std::string& region, const std::string& ca, bool changing_m
         if (data.View().GetString("field") == "lat") latitude = true;
         if (data.View().GetString("field") == "lon") longitude = true;
     }
-    const auto agreement = position_agreement(position.text, latitude ? std::optional<double>{12.3456789} : std::nullopt,
-                                               longitude ? std::optional<double>{-98.7654321} : std::nullopt);
+    const auto agreement = position_agreement(position.text, latitude ? std::optional<double>{-12.3456789} : std::nullopt,
+                                               longitude ? std::optional<double>{98.7654321} : std::nullopt);
     const bool success = !first.text.empty() && !second.text.empty() && !second.evidence.empty() &&
                          acknowledgments <= submissions && agreement == "numeric-match" && outage_explained;
     std::cout << "TEST syntheticConversation=" << (success ? "pass" : "fail")
@@ -799,12 +807,13 @@ void run(const std::string& thing, const std::string& region, const std::string&
             std::cout << "TEST result=pass" << std::endl;
             return;
         }
-        bool independent_match = false, prose_match = false, from_search = false, combined = false;
+        bool independent_match = false, prose_match = false, from_search = false, plausible_name = false, combined = false;
         const auto compare = [&] {
             std::lock_guard<std::mutex> lock(independent_observer.mutex);
             for (const auto& value : parameter.parameter_values) {
                 const bool searched = last_trace.matched_names.count(value.name) != 0;
                 const bool prose = parameter_agreement(parameter.answer, value.name, value.value);
+                const bool plausible = plausible_telemetry_parameter(value.name);
                 bool observed_match = false;
                 const auto found = independent_observer.parameters.find(value.name);
                 if (value.value && found != independent_observer.parameters.end() &&
@@ -814,8 +823,8 @@ void run(const std::string& thing, const std::string& region, const std::string&
                         observed.type == value.type && std::isfinite(observed.wire) &&
                         std::abs(static_cast<double>(observed.wire) - *value.value) < 0.00001;
                 }
-                from_search |= searched; prose_match |= prose; independent_match |= observed_match;
-                combined |= searched && prose && observed_match;
+                from_search |= searched; prose_match |= prose; independent_match |= observed_match; plausible_name |= plausible;
+                combined |= searched && prose && observed_match && plausible;
             }
             return combined;
         };
@@ -824,6 +833,7 @@ void run(const std::string& thing, const std::string& region, const std::string&
         std::cout << "TEST active-parameter independentMavlink=" << (independent_match ? "match" : "not-verified") << std::endl;
         std::cout << "TEST active-parameter proseAgreement=" << (prose_match ? "numeric-match" : "not-verified") << std::endl;
         std::cout << "TEST active-parameter selectedFromSearch=" << from_search << std::endl;
+        std::cout << "TEST active-parameter plausibleTelemetryName=" << plausible_name << std::endl;
         if (!parameter.replied || !last_trace.searches || !last_trace.matches || !last_trace.values || !parameter.values ||
             !combined) failed = true;
     } else std::cout << "TEST active-parameter result=skipped" << std::endl;
@@ -865,7 +875,9 @@ int main(int argc, char** argv) {
             !parameter_agreement("SERIAL1_PROTOCOL_OTHER is 2", "SERIAL1_PROTOCOL", 2.0) &&
             !parameter_agreement("SERIAL1_PROTOCOL is 2e3", "SERIAL1_PROTOCOL", 2.0) &&
             !parameter_agreement("SERIAL1_PROTOCOL is 2e9999", "SERIAL1_PROTOCOL", 2.0) &&
-            !parameter_agreement("The value is 2", "SERIAL1_PROTOCOL", 2.0);
+            !parameter_agreement("The value is 2", "SERIAL1_PROTOCOL", 2.0) &&
+            plausible_telemetry_parameter("SERIAL1_PROTOCOL") && plausible_telemetry_parameter("SR0_EXTRA1") &&
+            !plausible_telemetry_parameter("COMPASS_DEC") && !plausible_telemetry_parameter("SERVO1_FUNCTION");
         std::cout << "TEST positionComparator=" << (ok ? "pass" : "fail") << std::endl;
         return ok ? 0 : 1;
     }

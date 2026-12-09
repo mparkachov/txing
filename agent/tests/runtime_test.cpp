@@ -168,7 +168,26 @@ void parameter_tools_authority() {
     JsonValue latitude(passive.invoke("inspect_telemetry", R"({"message":"GLOBAL_POSITION_INT","field":"lat"})").c_str());
     REQUIRE(latitude.WasParseSuccessful() && latitude.View().GetString("availability") == "available" &&
             latitude.View().ValueExists("heartbeatAgeMs") && latitude.View().GetInt64("heartbeatAgeMs") < 2500 &&
-            latitude.View().ValueExists("degrees") && latitude.View().GetDouble("degrees") == 1.0);
+            latitude.View().ValueExists("degrees") && latitude.View().GetDouble("degrees") == 1.0 &&
+            latitude.View().GetString("hemisphere") == "north");
+    JsonValue east(passive.invoke("inspect_telemetry", R"({"message":"GLOBAL_POSITION_INT","field":"lon"})").c_str());
+    REQUIRE(east.View().GetDouble("degrees") == 2.0 && east.View().GetString("hemisphere") == "east");
+    mavlink_msg_global_position_int_pack(1, 1, &position, 43, -10000000, -20000000, 0, 0, 0, 0, 0, 0);
+    position_bytes.resize(MAVLINK_MAX_PACKET_LEN);
+    position_bytes.resize(mavlink_msg_to_send_buffer(position_bytes.data(), &position));
+    links[0]->events.data(position_bytes, true); tick();
+    JsonValue south(passive.invoke("inspect_telemetry", R"({"message":"GLOBAL_POSITION_INT","field":"lat"})").c_str());
+    JsonValue west(passive.invoke("inspect_telemetry", R"({"message":"GLOBAL_POSITION_INT","field":"lon"})").c_str());
+    REQUIRE(south.View().GetDouble("degrees") == -1.0 && south.View().GetString("hemisphere") == "south");
+    REQUIRE(west.View().GetDouble("degrees") == -2.0 && west.View().GetString("hemisphere") == "west");
+    mavlink_msg_global_position_int_pack(1, 1, &position, 44, 0, 0, 0, 0, 0, 0, 0, 0);
+    position_bytes.resize(MAVLINK_MAX_PACKET_LEN);
+    position_bytes.resize(mavlink_msg_to_send_buffer(position_bytes.data(), &position));
+    links[0]->events.data(position_bytes, true); tick();
+    JsonValue equator(passive.invoke("inspect_telemetry", R"({"message":"GLOBAL_POSITION_INT","field":"lat"})").c_str());
+    JsonValue prime(passive.invoke("inspect_telemetry", R"({"message":"GLOBAL_POSITION_INT","field":"lon"})").c_str());
+    REQUIRE(equator.View().GetDouble("degrees") == 0.0 && equator.View().GetString("hemisphere") == "equator");
+    REQUIRE(prime.View().GetDouble("degrees") == 0.0 && prime.View().GetString("hemisphere") == "prime meridian");
     JsonValue denied(passive.invoke("search_parameters", R"({"query":"RATE"})").c_str());
     REQUIRE(denied.View().GetString("availability") == "parameter_queries_disabled");
     JsonValue unknown(passive.invoke("write_parameter", "{}").c_str());

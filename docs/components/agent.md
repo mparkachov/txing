@@ -256,14 +256,24 @@ do not prove that the two sessions received the same packet. To include a real p
 explicitly add `--active-reads`; the runner compares its source, type and value
 with an independent MAVLink observation and checks the value in the reply.
 These conservative checks may reject valid wording and cannot verify every
-model claim. A parameter lookup can acquire a control lease; releasing the
-lease can stop or land the vehicle. The live test uses AWS and is not part of
-CTest.
+model claim. The unhinted parameter check also screens the selected name against
+a narrow set of ArduPilot serial-link and stream-rate name families; that
+screen rejects some potentially valid choices and does not prove relevance.
+Review the model's answer and parameter meaning separately. A parameter lookup
+can acquire a control lease; releasing the lease can stop or land the vehicle.
+The live test uses AWS and is not part of CTest.
 
 For `HEARTBEAT.base_mode`, the telemetry tool includes an `armed` boolean
 derived from the MAVLink safety-armed bit alongside the raw value. This gives
 the model an explicit interpretation; it does not guarantee that its prose
 agrees with the evidence.
+For qualified `GLOBAL_POSITION_INT` latitude and longitude, the tool also
+includes signed degrees and a hemisphere derived from the raw coordinate;
+zero is reported as the equator or prime meridian. These fields do not verify
+the model's answer. Parameter search returns names rather than descriptions,
+so a returned match does not establish that it is relevant to the question.
+Its tool guidance suggests general communication-related search terms such as
+serial, port, stream and rate; the model still selects searches and reads.
 An unqualified position lookup includes the reason the source is unavailable
 for a current-position answer; it does not expose a coordinate from that source.
 When that result is cited, Office displays the qualification reason alongside

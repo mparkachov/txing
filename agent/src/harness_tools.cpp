@@ -107,8 +107,11 @@ std::string HarnessTools::invoke(const std::string& name, const std::string& inp
         if (message == "GLOBAL_POSITION_INT" && (field == "lat" || field == "lon")) {
             result.WithString("unit", "1e-7 degrees");
             if (sample.values.size() == 1) {
-                if (const auto* raw = std::get_if<std::int64_t>(&sample.values[0]))
+                if (const auto* raw = std::get_if<std::int64_t>(&sample.values[0])) {
                     result.WithDouble("degrees", static_cast<double>(*raw) * 1e-7);
+                    result.WithString("hemisphere", *raw == 0 ? (field == "lat" ? "equator" : "prime meridian") :
+                        field == "lat" ? (*raw < 0 ? "south" : "north") : (*raw < 0 ? "west" : "east"));
+                }
             }
         }
         if (message == "HEARTBEAT" && field == "base_mode") {
@@ -159,7 +162,7 @@ std::string HarnessTools::invoke(const std::string& name, const std::string& inp
                 result.WithArray("matches", std::move(entries)).WithBool("matchesTruncated", more);
                 if (more) result.WithInt64("nextOffset", static_cast<long long>(start + count));
                 if (!argument.empty() && offset == 0 && count == 0 && (value->availability == "available" || value->availability == "partial"))
-                    result.WithString("searchAdvice", "No names matched. Try a different short substring, or an empty query to browse reported names.");
+                    result.WithString("searchAdvice", "No names matched. Try related short substrings before browsing with an empty query. For communication settings, names may use serial, port, stream or rate.");
             } else if (value->value) {
                 result.WithString("name", value->value->name.c_str()).WithInteger("parameterType", value->value->type)
                     .WithInt64("ageMs", age(std::chrono::steady_clock::now(), value->value->received))
