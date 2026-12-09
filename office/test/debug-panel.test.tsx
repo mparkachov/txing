@@ -13,6 +13,16 @@ const common = {
 }
 
 describe('debug panel', () => {
+  test('contains the session log even when no device shadow is selected', () => {
+    const markup = renderToStaticMarkup(<DebugPanel {...common} hasShadowTarget={false}
+      notificationLog={[{ id: 'one', tone: 'neutral', message: 'Agent available', dedupeKey: 'agent', createdAtMs: 1 }]} />)
+    expect(markup).toContain('aria-label="Debug"')
+    expect(markup).toContain('Session Log')
+    expect(markup).toContain('Agent available')
+    expect(markup).not.toContain('Load Shadow')
+    expect(markup).not.toContain('Sparkplug shadow JSON')
+  })
+
   test('renders load shadow control before the last-shadow timestamp', () => {
     const markup = renderToStaticMarkup(<DebugPanel {...common} />)
 

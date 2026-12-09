@@ -6,12 +6,13 @@ const field = (value: unknown, key: string): unknown =>
     ? (value as Record<string, unknown>)[key]
     : undefined
 
-// The agent controller refreshes verification on the one-minute repair pass.
-const verificationMaxAgeMs = 75_000
+// Follow-ups are rounded to the next minute, and EventBridge Scheduler can
+// deliver within that minute. Allow 15 seconds for processing and polling too.
+const verificationMaxAgeMs = 135_000
 
 export type AgentCapabilityStatus =
   | { active: true; label: 'running'; activationDeadlineMs: number; expiresAtMs: number }
-  | { active: false; label: 'stopped' | 'stopping' | 'expired' | 'error' | 'unavailable' | 'starting' }
+  | { active: false; label: 'stopped' | 'stopping' | 'expired' | 'error' | 'unavailable' | 'starting'; reason?: string }
 
 export function useAgentCapabilityActive(
   status: AgentCapabilityStatus | undefined, sparkplugShadow: unknown, sparkplugReady: boolean,
@@ -35,23 +36,28 @@ export function readAgentStatus(shadow: unknown, nowMs: number, sessionId?: stri
     return { active: false, label: lifecycle }
   }
   const activationId = field(reported?.activation, 'id')
-  if (!reported || typeof activationId !== 'string' || !activationId ||
-    (sessionId !== undefined && activationId !== sessionId)) return { active: false, label: 'unavailable' }
+  if (!reported) return { active: false, label: 'unavailable', reason: 'agent shadow unavailable' }
+  if (typeof activationId !== 'string' || !activationId)
+    return { active: false, label: 'unavailable', reason: 'agent activation missing' }
+  if (sessionId !== undefined && activationId !== sessionId)
+    return { active: false, label: 'unavailable', reason: 'agent activation does not match the device session' }
   const deadline = field(reported.activation, 'deadline')
-  if (typeof deadline !== 'number' || !Number.isSafeInteger(deadline)) return { active: false, label: 'unavailable' }
+  if (typeof deadline !== 'number' || !Number.isSafeInteger(deadline))
+    return { active: false, label: 'unavailable', reason: 'agent activation deadline missing or invalid' }
   const activationDeadlineMs = deadline * 1_000
   if (activationDeadlineMs <= nowMs) return { active: false, label: 'expired' }
   if (lifecycle === 'starting') return { active: false, label: 'starting' }
-  if (lifecycle !== 'running') return { active: false, label: 'unavailable' }
+  if (lifecycle !== 'running') return { active: false, label: 'unavailable', reason: 'agent lifecycle unavailable' }
 
   const runId = field(reported.run, 'id')
   const verifiedAt = field(reported.lifecycle, 'verifiedAt')
-  if (typeof runId !== 'string' || !runId ||
-    typeof verifiedAt !== 'number' || !Number.isSafeInteger(verifiedAt) || verifiedAt <= 0) {
-    return { active: false, label: 'unavailable' }
-  }
+  if (typeof runId !== 'string' || !runId)
+    return { active: false, label: 'unavailable', reason: 'agent run missing' }
+  if (typeof verifiedAt !== 'number' || !Number.isSafeInteger(verifiedAt) || verifiedAt <= 0)
+    return { active: false, label: 'unavailable', reason: 'agent verification time missing or invalid' }
   const age = nowMs - verifiedAt * 1000
-  if (age < 0 || age >= verificationMaxAgeMs) return { active: false, label: 'unavailable' }
+  if (age < 0) return { active: false, label: 'unavailable', reason: 'agent verification time is in the future' }
+  if (age >= verificationMaxAgeMs) return { active: false, label: 'unavailable', reason: 'agent verification expired' }
   return {
     active: true,
     label: 'running',

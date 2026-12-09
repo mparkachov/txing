@@ -44,6 +44,10 @@ import { shouldSuppressBoardVideoRuntimeError, type DeviceSessionView } from './
 import { readAgentStatus } from './agent-shadow-status'
 import { readAgentConversationRun } from './agent-conversation'
 import { AgentChat } from './AgentChat'
+import { SessionEventProvider } from './SessionEventProvider'
+import { SessionEventTracker } from './session-event-tracker'
+import { DeviceTransitionLog } from './DeviceTransitionLog'
+import { inventoryTransitions } from './device-transition-events'
 import { getDeviceWebAdapter } from './device-registry'
 import {
   describeThingMetadata,
@@ -75,7 +79,6 @@ import { getMcpSteadyMotionHeartbeatIntervalMs } from './mcp-active-control'
 import CapabilityStack, { type CapabilityStackStatus } from './CapabilityStack'
 import NavigationCountdown from './NavigationCountdown'
 import NavigationUserMenu from './NavigationUserMenu'
-import NotificationLogPanel from './NotificationLogPanel'
 import NotificationTray from './NotificationTray'
 import type {
   ActiveControlLossEvent,
@@ -310,7 +313,6 @@ function App({ initialAuthError = '' }: AppProps) {
   const [isRigPanelOpen, setIsRigPanelOpen] = useState(false)
   const [isBotPanelOpen, setIsBotPanelOpen] = useState(false)
   const [isBoardVideoExpanded, setIsBoardVideoExpanded] = useState(false)
-  const [isSessionLogVisible, setIsSessionLogVisible] = useState(false)
   const [blockingError, setBlockingError] = useState<string>(initialAuthError)
   const [notifications, setNotifications] = useState<AppNotification[]>([])
   const [notificationLog, setNotificationLog] = useState<AppNotificationLogEntry[]>(() => {
@@ -601,6 +603,46 @@ function App({ initialAuthError = '' }: AppProps) {
       appendNotificationLogEntry(currentNotificationLog, notification, nowMs, nextNotificationLogId),
     )
   }, [])
+
+  // Keep this observer outside the route's conditional content: a failed
+  // metadata refresh can itself unmount the device panels and their logs.
+  const routeLogRef = useRef<{ thingName: string; tracker: SessionEventTracker } | null>(null)
+  useEffect(() => {
+    if (status !== 'signed_in' || !currentRouteThingName) {
+      routeLogRef.current = null
+      return
+    }
+    if (routeLogRef.current?.thingName !== currentRouteThingName)
+      routeLogRef.current = { thingName: currentRouteThingName, tracker: new SessionEventTracker(currentRouteThingName, appendSessionLogEntry) }
+    const tracker = routeLogRef.current.tracker
+    const routeState = isRouteHeaderReadyForCurrentThing ? 'ready' : routeHeaderState.status === 'error' ? 'unavailable' : 'loading'
+    tracker.transition('route-information', routeState, routeState === 'ready' ? 'Thing information available' :
+      routeState === 'unavailable' ? 'Thing information unavailable' : 'Thing information loading')
+    const projection = routeHeaderShadowWarning ? 'unavailable' : routeSparkplugShadow ? 'available' : 'loading'
+    tracker.transition('route-sparkplug', projection, projection === 'available' ? 'Sparkplug state available' :
+      projection === 'unavailable' ? 'Sparkplug state unavailable' : 'Sparkplug state loading')
+    const catalog = route.kind === 'rig' ? deviceCatalog.status : route.kind === 'town' ? rigCatalog.status : null
+    if (catalog) {
+      const state = catalog === 'ready' ? 'ready' : catalog === 'error' || catalog === 'not_found' ? 'unavailable' : 'loading'
+      tracker.transition('catalog', state, state === 'ready' ? 'Inventory available' :
+        state === 'unavailable' ? 'Inventory unavailable' : 'Inventory loading')
+    }
+  }, [status, currentRouteThingName, appendSessionLogEntry, isRouteHeaderReadyForCurrentThing,
+    routeHeaderState.status, routeHeaderShadowWarning, routeSparkplugShadow, route.kind, deviceCatalog.status, rigCatalog.status])
+
+  const catalogLogRef = useRef<{ scope: string; things: string[] } | null>(null)
+  useEffect(() => {
+    const scope = status === 'signed_in' && currentRouteThingName && (route.kind === 'rig' || route.kind === 'town')
+      ? `${route.kind}:${currentRouteThingName}` : null
+    if (!scope) { catalogLogRef.current = null; return }
+    const things = route.kind === 'rig' && deviceCatalog.status === 'ready' ? deviceCatalog.devices.map((item) => item.thingName)
+      : route.kind === 'town' && rigCatalog.status === 'ready' ? rigCatalog.rigs.map((item) => item.thingName) : null
+    if (!things) return
+    if (catalogLogRef.current?.scope === scope) {
+      for (const entry of inventoryTransitions(catalogLogRef.current.things, things)) appendSessionLogEntry(entry)
+    }
+    catalogLogRef.current = { scope, things }
+  }, [status, currentRouteThingName, route.kind, deviceCatalog, rigCatalog, appendSessionLogEntry])
 
   const dismissNotification = useCallback((notificationId: string): void => {
     setNotifications((currentNotifications) =>
@@ -1882,6 +1924,7 @@ function App({ initialAuthError = '' }: AppProps) {
           : describeRedcon(redcon)
 
     return (
+      <SessionEventProvider thingId={item.thingName} log={appendSessionLogEntry}>
       <a
         href={path}
         className="catalog-card-link catalog-status-link"
@@ -1889,6 +1932,7 @@ function App({ initialAuthError = '' }: AppProps) {
           handleRouteLinkClick(event, path)
         }}
       >
+        <DeviceTransitionLog redcon={redcon} />
         <span className="catalog-status-summary">
           <span
             className={`catalog-status-redcon-ring ${getTxingRedconToneClass(redcon)}`}
@@ -1909,6 +1953,7 @@ function App({ initialAuthError = '' }: AppProps) {
           simulationExpiresAtMs={sessionStatus?.simulationExpiresAtMs}
         />
       </a>
+      </SessionEventProvider>
     )
   }
 
@@ -2094,6 +2139,7 @@ function App({ initialAuthError = '' }: AppProps) {
           sparkplugShadowStatus={navigationCapabilityStatus}
           agentStatus={navigationAgentStatus}
           simulationExpiresAtMs={session?.simulationExpiresAtMs}
+          logAgent={!(isSelectedDeviceValid && hasAgentCapability)}
           className="navigation-capabilities"
         />
       ) : null
@@ -2154,12 +2200,8 @@ function App({ initialAuthError = '' }: AppProps) {
               authUser={authUser}
               txingVersion={appConfig.txingVersion}
               isDebugEnabled={isDebugEnabled}
-              isSessionLogVisible={isSessionLogVisible}
               onSignOff={handleSignOff}
-              onToggleDebug={isDeviceShadowTargetCurrent ? handleToggleDebug : undefined}
-              onToggleSessionLog={() => {
-                setIsSessionLogVisible((currentValue) => !currentValue)
-              }}
+              onToggleDebug={handleToggleDebug}
             />
             {navigationCapabilities}
             {navigationTimeout && (
@@ -2399,6 +2441,7 @@ function App({ initialAuthError = '' }: AppProps) {
       ) : null
 
     return (
+      <SessionEventProvider thingId={currentRouteThingName} log={appendSessionLogEntry}>
       <MavlinkControlProvider
         key={mavlinkChannelName}
         actor={mcpActor}
@@ -2412,6 +2455,13 @@ function App({ initialAuthError = '' }: AppProps) {
         resolveIdToken={resolveSessionIdToken}
       >
         <main className="page page-signed-in">
+          {routeHeaderMetadata && <DeviceTransitionLog
+            redcon={navigationRedcon}
+            shadowConnection={isSelectedDeviceValid ? shadowConnectionState : undefined}
+            mcpTransport={isSelectedDeviceValid ? mcpTransport : undefined}
+            robotState={isSelectedDeviceValid ? robotState : undefined}
+            telemetry={isSelectedDeviceValid ? deviceTelemetry : undefined}
+          />}
           {navigationPanel}
           {routeHeaderShadowNotice}
           {shadowAvailabilityNotice}
@@ -2421,11 +2471,13 @@ function App({ initialAuthError = '' }: AppProps) {
               key={chatThing}
               thingId={chatThing}
               agentStatus={navigationAgentStatus}
+              agentShadowStatus={currentAgentShadow?.status ?? 'loading'}
               sparkplugShadow={navigationCapabilityShadow}
               sparkplugReady={navigationCapabilityStatus === 'ready'}
               discoveredRun={conversationRun}
               tokens={resolveSessionTokens}
               debugTarget={agentDebugTarget}
+              log={appendSessionLogEntry}
             />
           )}
 
@@ -2436,11 +2488,9 @@ function App({ initialAuthError = '' }: AppProps) {
             }}
           />
 
-          {isSessionLogVisible && <NotificationLogPanel notificationLog={notificationLog} />}
-
-          {isDebugEnabled && isDeviceShadowTargetCurrent && (
+          {isDebugEnabled && (
             <DebugPanel
-              agentDiagnostics={chatThing ? (
+              agentDiagnostics={isDeviceShadowTargetCurrent && chatThing ? (
                 <section className="agent-debug-panel" aria-label="Agent debug">
                   <strong>Agent</strong>
                   <div ref={setAgentDebugTarget} />
@@ -2450,19 +2500,22 @@ function App({ initialAuthError = '' }: AppProps) {
                 ? currentAgentShadow ?? { status: 'loading', json: '', error: '' }
                 : undefined}
               canLoadShadow={canLoadShadow}
-              deviceDiagnostics={session?.debugDiagnostics ?? deviceDebugDiagnostics}
+              deviceDiagnostics={isDeviceShadowTargetCurrent ? session?.debugDiagnostics ?? deviceDebugDiagnostics : undefined}
+              hasShadowTarget={isDeviceShadowTargetCurrent}
               initialSparkplugShadow={routeSparkplugShadow}
               lastShadowUpdateLabel={lastShadowUpdateLabel}
               lastShadowUpdateTitle={lastShadowUpdateTitle}
               onLoadShadow={() => {
                 void loadShadow()
               }}
+              notificationLog={notificationLog}
               shadowDocument={currentShadowSnapshot?.document}
-              shadowNames={activeShadowTarget.capabilities}
+              shadowNames={isDeviceShadowTargetCurrent ? activeShadowTarget?.capabilities ?? [] : []}
             />
           )}
         </main>
       </MavlinkControlProvider>
+      </SessionEventProvider>
     )
   }
 

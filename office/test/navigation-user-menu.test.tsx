@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import NavigationUserMenu from '../src/NavigationUserMenu'
 
 describe('navigation user menu', () => {
-  test('renders only session log and sign off actions in the open menu', () => {
+  test('renders Debug and sign off without a separate Session Log action', () => {
     const markup = renderToStaticMarkup(
       <NavigationUserMenu
         authUser={{
@@ -13,16 +13,17 @@ describe('navigation user menu', () => {
         }}
         defaultOpen={true}
         txingVersion="9.9.9+g123456789abc"
-        isSessionLogVisible={false}
+        isDebugEnabled={false}
         onSignOff={() => {}}
-        onToggleSessionLog={() => {}}
+        onToggleDebug={() => {}}
       />,
     )
 
     expect(markup).toContain('role="menu"')
     expect(markup).toContain('About')
     expect(markup).toContain('9.9.9+g123456789abc')
-    expect(markup).toContain('Show Session Log')
+    expect(markup).toContain('>Debug</button>')
+    expect(markup).not.toContain('Session Log')
     expect(markup).toContain('Sign Off')
     expect(markup).not.toContain('Load Shadow')
     expect(markup).not.toContain('Enable Debug')

@@ -13,20 +13,37 @@ import {
 import { connectLocalAgent } from './local-agent-conversation'
 import { evidenceSummary } from './agent-evidence'
 import { AgentDebugControls } from './AgentDebugControls'
+import { agentAvailabilityTransition, agentUnavailableReason, type AgentAvailability, type AgentShadowReadStatus } from './agent-availability-log'
+import type { AppNotificationInput } from './app-notifications'
+import { conversationEvents } from './agent-conversation-events'
+import { useSessionEvents } from './session-events'
 
 type AgentDebugProps = { debugTarget?: HTMLElement | null; local: boolean; modeSwitch?: ReactNode }
 
-export function AgentChat({ thingId, agentStatus, sparkplugShadow, sparkplugReady, discoveredRun, tokens, debugTarget }: {
+export function AgentChat({ thingId, agentStatus, agentShadowStatus = 'ready', sparkplugShadow, sparkplugReady, discoveredRun, tokens, debugTarget, log }: {
   thingId: string
   agentStatus: AgentCapabilityStatus
+  agentShadowStatus?: AgentShadowReadStatus
   sparkplugShadow: unknown
   sparkplugReady: boolean
   discoveredRun: AgentConversationRun | null
   tokens: () => Promise<AuthTokens>
   debugTarget?: HTMLElement | null
+  log?: (entry: AppNotificationInput) => void
 }) {
   const [local, setLocal] = useState(false)
   const visible = useAgentCapabilityActive(agentStatus, sparkplugShadow, sparkplugReady)
+  const previousAvailability = useRef<AgentAvailability | null>(null)
+  useEffect(() => {
+    const now = Date.now()
+    const current = { thingId, active: visible, ...(!visible ? {
+      reason: agentUnavailableReason(agentStatus, agentShadowStatus, sparkplugShadow, sparkplugReady, now),
+    } : {}) }
+    const entry = agentAvailabilityTransition(previousAvailability.current, current, agentStatus,
+      agentShadowStatus, sparkplugShadow, sparkplugReady, now)
+    previousAvailability.current = current
+    if (entry) log?.(entry)
+  }, [thingId, visible, agentStatus, agentShadowStatus, sparkplugShadow, sparkplugReady, log])
   const localAvailable = import.meta.env?.DEV && typeof window !== 'undefined' &&
     (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
   const modeSwitch = import.meta.env?.DEV && localAvailable ? <button type="button" onClick={() => setLocal((value) => !value)}>
@@ -90,6 +107,7 @@ function ConversationPanel({ run, tokens, openPeer, onRetry, debugTarget, local,
   const [attempt, setAttempt] = useState(0)
   const connection = useRef<AgentConversationSession | null>(null)
   const transcript = useRef<HTMLOListElement>(null)
+  const sessionEvents = useSessionEvents()
   const { thingId, runId, deadlineMs } = run ?? {}
 
   useEffect(() => {
@@ -99,7 +117,16 @@ function ConversationPanel({ run, tokens, openPeer, onRetry, debugTarget, local,
     // Let Strict Mode retire the first effect before it can request credentials.
     queueMicrotask(() => {
       if (cancelled) return
-      const session = new AgentConversationSession({ thingId, runId, deadlineMs }, tokens, setView)
+      let previous: ConversationState | null = null
+      const session = new AgentConversationSession({ thingId, runId, deadlineMs }, tokens, (next) => {
+        for (const entry of conversationEvents(previous, next)) {
+          if (entry.once) sessionEvents.event(entry.topic, entry.message, entry.error ? 'error' : 'neutral')
+          else sessionEvents.transition(entry.topic, entry.state, entry.message, 'neutral', true)
+        }
+        previous = next
+        setView(next)
+      }, (timeout) => sessionEvents.event('agent-chat-timeout', timeout === 'activation' ?
+        'Agent activation deadline reached' : `Agent chat ${timeout} timed out`, timeout === 'activation' ? 'neutral' : 'error'))
       connection.current = session
       session.start(openPeer ?? openAgentConversationPeer(thingId, tokens))
     })
@@ -114,7 +141,7 @@ function ConversationPanel({ run, tokens, openPeer, onRetry, debugTarget, local,
       window.removeEventListener('pagehide', end)
       end()
     }
-  }, [thingId, runId, deadlineMs, tokens, openPeer, attempt])
+  }, [thingId, runId, deadlineMs, tokens, openPeer, attempt, sessionEvents])
 
   useEffect(() => {
     if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight

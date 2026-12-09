@@ -16,6 +16,8 @@ import {
   type MotionSource,
 } from './mavlink-controller-input'
 import { mavlinkDriveRefreshMs } from './mavlink-control'
+import { useSessionEvents } from './session-events'
+import { recordMavlinkTransitions } from './mavlink-transition-events'
 
 type StickSide = 'left' | 'right'
 type StickPointer = { id: number; x: number; y: number }
@@ -27,6 +29,7 @@ type ControllerProps = {
   held: boolean
   canMove: boolean
   owner?: string | null
+  flight?: { armed: boolean | null; mode: string | null }
   linkStatus: MavlinkVideoStatus
   linkDetail?: string | null
   showControllerToggle?: boolean
@@ -52,7 +55,7 @@ function isStandardGamepad(gamepad: Gamepad): boolean {
 }
 
 export default function MavlinkControllerPanel({
-  vehicleName, profile, held, canMove, owner, linkStatus, linkDetail,
+  vehicleName, profile, held, canMove, owner, flight, linkStatus, linkDetail,
   showControllerToggle = true, renderVideo, acquire, release, takeoff, land, sendMotion,
 }: ControllerProps) {
   const [controllerOpen, setControllerOpen] = useState(false)
@@ -60,6 +63,7 @@ export default function MavlinkControllerPanel({
   const [sticks, setSticks] = useState(centeredSticks)
   const [centered, setCentered] = useState(true)
   const [gamepadStatus, setGamepadStatus] = useState('Press a button on the controller to connect')
+  const { transition } = useSessionEvents()
   const keys = useRef(new Set<string>())
   const pointers = useRef<Partial<Record<StickSide, StickPointer>>>({})
   const selectedPad = useRef<{ index: number; id: string } | null>(null)
@@ -72,6 +76,11 @@ export default function MavlinkControllerPanel({
   const foreground = useRef(false)
   const acquisition = useRef<AbortController | null>(null)
   const lastCanMove = useRef(false)
+
+  useEffect(() => {
+    recordMavlinkTransitions(transition, { linkStatus, linkDetail, held, owner,
+      armed: flight?.armed, mode: flight?.mode, gamepadStatus })
+  }, [linkStatus, linkDetail, held, owner, flight?.armed, flight?.mode, gamepadStatus, transition])
 
   const resetInput = () => {
     keys.current.clear()

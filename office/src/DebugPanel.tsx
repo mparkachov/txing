@@ -1,15 +1,19 @@
 import type { ReactNode } from 'react'
 import type { ShadowName } from './shadow-protocol'
+import type { AppNotificationLogEntry } from './app-notifications'
+import NotificationLogPanel from './NotificationLogPanel'
 
 type DebugPanelProps = {
   agentShadow?: { status: 'loading' | 'ready' | 'missing' | 'error'; json: string; error: string }
   agentDiagnostics?: ReactNode
   canLoadShadow: boolean
   deviceDiagnostics?: ReactNode
+  hasShadowTarget?: boolean
   initialSparkplugShadow?: unknown
   lastShadowUpdateLabel: string
   lastShadowUpdateTitle: string
   onLoadShadow: () => void
+  notificationLog?: AppNotificationLogEntry[]
   shadowDocument: unknown
   shadowNames: readonly ShadowName[]
 }
@@ -27,10 +31,12 @@ function DebugPanel({
   agentDiagnostics,
   canLoadShadow,
   deviceDiagnostics,
+  hasShadowTarget = true,
   initialSparkplugShadow,
   lastShadowUpdateLabel,
   lastShadowUpdateTitle,
   onLoadShadow,
+  notificationLog = [],
   shadowDocument,
   shadowNames,
 }: DebugPanelProps) {
@@ -43,12 +49,12 @@ function DebugPanel({
 
   return (
     <section className="debug-panel" aria-label="Debug">
-      <div className="card">
+      {(hasShadowTarget || deviceDiagnostics || agentDiagnostics) && <div className="card">
         {deviceDiagnostics || agentDiagnostics ? (
           <div className="debug-panel-device-diagnostics">{deviceDiagnostics}{agentDiagnostics}</div>
         ) : null}
 
-        <div className="debug-panel-meta">
+        {hasShadowTarget && <div className="debug-panel-meta">
           <span className="debug-panel-meta-label">Last shadow update</span>
           <div className="debug-panel-meta-actions">
             <button
@@ -63,10 +69,12 @@ function DebugPanel({
               {lastShadowUpdateLabel}
             </time>
           </div>
-        </div>
-      </div>
+        </div>}
+      </div>}
 
-      {shadowNames.map((name) => {
+      <NotificationLogPanel notificationLog={notificationLog} />
+
+      {hasShadowTarget && shadowNames.map((name) => {
         const displayName = (Object.hasOwn(shadowDisplayNames, name) ? shadowDisplayNames[name] : undefined)
           ?? name.charAt(0).toUpperCase() + name.slice(1)
         const title = `${displayName} shadow`

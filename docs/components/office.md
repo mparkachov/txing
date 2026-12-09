@@ -90,8 +90,8 @@ without a current timeout leave that space empty.
 
 ## Agent chat
 
-**Agent chat** appears below the main device content and above Session Log
-and Debug when the device's Agent badge turns green. Office connects
+**Agent chat** appears below the main device content and above Debug when the
+device's Agent badge turns green. Office connects
 automatically, including at REDCON 2 with the camera off. The composer becomes
 available after Office verifies the current run and the agent authenticates
 your Office session. The conversation stays open across the device and video
@@ -106,7 +106,28 @@ conversation holds the slot. Use **Retry** after that conversation ends or
 after a connection failure. An unanswered message is marked **Interrupted**
 when the connection ends. The panel hides and disconnects when the Agent
 badge goes gray. The transcript scrolls within the panel and stays in memory
-for the current conversation.
+for the current conversation. Session Log records changes between available
+and unavailable Agent badge states for the selected device, with the reason
+Office can identify. Unavailable or not-reported states describe Office's
+current view, including during reconnect or development reload; they do not
+necessarily mean the agent or device stopped.
+
+Session Log also records observed REDCON and capability changes in the open
+route and its visible catalog, displayed inventory changes, board and MCU
+power/network status, battery telemetry availability, device and chat connection
+changes, MAVLink and MCP control status, gamepad, armed and flight-mode changes,
+video viewer state, and reported command or conversation failures and deadlines.
+A video viewer still connecting after 30 seconds is recorded without changing
+the connection.
+Repeated observations of the same state do not create repeated entries; a
+later loss and recovery are separate events. The log identifies the observed
+thing and uses fixed categories for chat failures without storing conversation
+text, model replies or telemetry values in those entries.
+
+The log is stored in this browser tab's session storage and survives a reload.
+It records only transitions Office observes while the tab is open; it is not a
+server-side audit log and cannot reconstruct events during closure, lost
+connectivity, or browser suspension.
 
 In **Debug**, the Agent panel beside the MAVLink diagnostics contains the
 conversation status and parameter-query controls. When the agent supports it,
@@ -158,9 +179,10 @@ rovers. [DJI stick layout](https://developer.dji.com/mobile-sdk/documentation/in
 
 ## Debug
 
-Open **Debug** from the video overlay or from the profile menu on a device
-page. Office shows one read-only JSON panel per named shadow declared by the
-device. **Load Shadow** refreshes the MQTT snapshots. The Agent panel
+Open **Debug** from the profile menu or from a device's video overlay. Debug
+includes Session Log on every route. On a device page, Office also shows one
+read-only JSON panel per declared named shadow. **Load Shadow** refreshes the
+MQTT snapshots. The Agent panel
 refreshes over HTTPS and shows its own read status. Virtual quad, TBot, and
 Cyberbrick use the same **ArduPilot / MAVLink** panel above the shadows for
 connection, control ownership, and telemetry details.

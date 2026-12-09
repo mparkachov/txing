@@ -27,9 +27,13 @@ describe('notification log panel', () => {
     )
 
     expect(markup).toContain('Session Log')
+    expect(markup).toContain('<ol class="notification-log-list"')
+    expect(markup).toContain('<li class="notification-log-entry')
+    expect(markup).not.toContain('<article')
     expect(markup).toContain('notification-log-entry notification-log-entry-neutral')
     expect(markup).toContain('notification-log-entry notification-log-entry-error')
     expect(markup).toContain('2026-04-13 14:49:36')
+    expect(markup).toContain('</time> <span class="notification-log-object-id">unit-a1</span>')
     expect(markup).toContain('notification-log-object-id')
     expect(markup).toContain('unit-a1')
     expect(markup).toContain('Sparkplug DCMD.redcon -&gt; 3')

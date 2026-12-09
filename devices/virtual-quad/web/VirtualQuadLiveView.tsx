@@ -204,6 +204,7 @@ export function VirtualQuadLiveView({
         held={mavlinkAvailable && (view?.held ?? false)}
         canMove={mavlinkAvailable && videoAvailable && (view?.canMove ?? false)}
         owner={view?.owner}
+        flight={{ armed: view?.armed ?? null, mode: view?.mode ?? null }}
         acquire={{ label: 'Acquire control', enabled: mavlinkAvailable && videoAvailable && (view?.canAcquire ?? false), run: async (signal) => {
           const controller = flight.current
           if (!controller || signal.aborted) return

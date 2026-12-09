@@ -28,15 +28,46 @@ describe('virtual quad agent shadow status', () => {
     expect(read({}, 'quad-2')).toBe('unavailable')
     expect(read({}, null)).toBe('unavailable')
     expect(read({ run: { id: '' } })).toBe('unavailable')
-    expect(read({ lifecycle: { ...reported.lifecycle, verifiedAt: now / 1000 - 75 } })).toBe('unavailable')
+    expect(read({ lifecycle: { ...reported.lifecycle, verifiedAt: now / 1000 - 83 } })).toBe('running')
+    expect(read({ lifecycle: { ...reported.lifecycle, verifiedAt: now / 1000 - 135 } })).toBe('unavailable')
     expect(read({ lifecycle: { ...reported.lifecycle, verifiedAt: now / 1000 + 1 } })).toBe('unavailable')
     expect(read({ activation: { ...reported.activation, deadline: now / 1000 } })).toBe('expired')
+  })
+
+  test('expires verification at exactly 135 seconds while retaining the activation deadline', () => {
+    const lifecycle = { ...reported.lifecycle, verifiedAt: now / 1000 - 134 }
+    const shadow = { state: { reported: { ...reported, lifecycle } } }
+    const before = readAgentStatus(shadow, now + 999, 'quad-1')
+    expect(before.active).toBe(true)
+    if (before.active) expect(before.expiresAtMs).toBe(now + 1_000)
+    expect(readAgentStatus(shadow, now + 1_000, 'quad-1')).toEqual({
+      active: false, label: 'unavailable', reason: 'agent verification expired',
+    })
+    const shortDeadline = { state: { reported: { ...reported, activation: { id: 'quad-1', deadline: now / 1000 + 1 } } } }
+    const capped = readAgentStatus(shortDeadline, now, 'quad-1')
+    expect(capped.active).toBe(true)
+    if (capped.active) expect(capped.expiresAtMs).toBe(now + 1_000)
+    expect(readAgentStatus(shortDeadline, now + 1_000, 'quad-1').label).toBe('expired')
   })
 
   test('distinguishes stopped, stopping and replacement startup', () => {
     expect(read({ lifecycle: { ...reported.lifecycle, state: 'stopped' } })).toBe('stopped')
     expect(read({ lifecycle: { ...reported.lifecycle, state: 'stopping' } })).toBe('stopping')
     expect(read({ lifecycle: { ...reported.lifecycle, state: 'starting' } })).toBe('starting')
+  })
+
+  test('explains unavailable verification without changing the badge state', () => {
+    const status = (patch: Partial<typeof reported> = {}, sessionId: string | null = 'quad-1') =>
+      readAgentStatus({ state: { reported: { ...reported, ...patch } } }, now, sessionId)
+    expect(status({}, 'quad-2')).toEqual({ active: false, label: 'unavailable',
+      reason: 'agent activation does not match the device session' })
+    expect(status({ run: { id: '' } })).toEqual({ active: false, label: 'unavailable', reason: 'agent run missing' })
+    expect(status({ lifecycle: { ...reported.lifecycle, verifiedAt: now / 1000 - 135 } })).toEqual({
+      active: false, label: 'unavailable', reason: 'agent verification expired',
+    })
+    expect(status({ lifecycle: { ...reported.lifecycle, verifiedAt: now / 1000 + 1 } })).toEqual({
+      active: false, label: 'unavailable', reason: 'agent verification time is in the future',
+    })
   })
 
   test('fences catalog readiness and observer status against the same session as the live view', () => {
@@ -57,7 +88,7 @@ describe('virtual quad agent shadow status', () => {
     expect(status(sparkplug('quad-1'))).toEqual({
       redcon: 1,
       agentStatus: {
-        active: true, label: 'running', activationDeadlineMs: now + 120_000, expiresAtMs: now + 15_000,
+        active: true, label: 'running', activationDeadlineMs: now + 120_000, expiresAtMs: now + 75_000,
       },
       simulationExpiresAtMs: now + 5_000,
     })
@@ -166,7 +197,7 @@ test('TBot badges, chat and timeout follow the verified running agent with video
   expect(timeout).toEqual({
     label: 'Agent time remaining',
     deadlineMs: sample.activation.deadline * 1_000,
-    validUntilMs: sample.lifecycle.verifiedAt * 1_000 + 75_000,
+    validUntilMs: Math.min(sample.activation.deadline * 1_000, sample.lifecycle.verifiedAt * 1_000 + 135_000),
   })
   expect(tbotDeviceAdapter.readNavigationTimeout?.({ sparkplug: projection(false), agentStatus: ready })).toBeNull()
   expect(tbotDeviceAdapter.readNavigationTimeout?.({

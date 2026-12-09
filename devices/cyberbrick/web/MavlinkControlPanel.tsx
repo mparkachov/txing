@@ -356,6 +356,7 @@ export function RoverControllerPanel({ vehicleName, renderVideo }: {
       held={control.activeHeldByCaller}
       canMove={control.canDrive}
       owner={control.owner}
+      flight={control.flightState}
       linkStatus={linkStatus}
       renderVideo={renderVideo}
       acquire={{ label: control.controlActionLabel, enabled: !control.isControlActionDisabled, run: control.acquireDriveControl }}

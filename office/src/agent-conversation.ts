@@ -6,6 +6,7 @@ export type AgentConversationRun = { thingId: string; runId: string; deadlineMs:
 export type ConversationEvidence = { id: string; tool: string; data: Record<string, unknown> }
 export type ConversationTurn = { id: number; text: string; status: 'pending' | 'answered' | 'interrupted' | 'failed'; reply?: string; failure?: string; evidence?: readonly ConversationEvidence[] }
 export type ParameterQueryStatus = 'disabled' | 'ready' | 'telemetry_unavailable' | 'ineligible_redcon' | 'manual_busy' | 'lease_busy' | 'unknown'
+export type ConversationTimeout = 'handshake' | 'reply' | 'parameter setting' | 'activation'
 export type ConversationState = {
   phase: 'connecting' | 'ready' | 'busy' | 'ended'
   detail: string
@@ -78,6 +79,7 @@ export class AgentConversationSession {
   readonly run: AgentConversationRun
   private readonly tokens: Tokens
   private readonly update: (state: ConversationState) => void
+  private readonly onTimeout: (timeout: ConversationTimeout) => void
   private readonly lifetime = new AbortController()
   private state: ConversationState = {
     phase: 'connecting', detail: '', turns: [], telemetry: false,
@@ -97,10 +99,12 @@ export class AgentConversationSession {
 
   constructor(
     run: AgentConversationRun, tokens: Tokens, update: (state: ConversationState) => void,
+    onTimeout: (timeout: ConversationTimeout) => void = () => {},
   ) {
     this.run = run
     this.tokens = tokens
     this.update = update
+    this.onTimeout = onTimeout
   }
 
   start(open: OpenPeer): void {
@@ -110,7 +114,7 @@ export class AgentConversationSession {
       return
     }
     this.runTimeout = setTimeout(() => this.end('Agent run ended.'), this.run.deadlineMs - Date.now())
-    this.connectTimeout = setTimeout(() => this.end(this.setupFailure('handshake timed out')), 28_000)
+    this.connectTimeout = setTimeout(() => { this.onTimeout('handshake'); this.end(this.setupFailure('handshake timed out')) }, 28_000)
     void open((channel) => this.bind(channel), this.lifetime.signal, () => this.end(
       this.state.phase === 'connecting' ? this.setupFailure('peer disconnected') : 'Connection ended.',
     )).then(() => { this.answerApplied = true })
@@ -227,7 +231,7 @@ export class AgentConversationSession {
     }
     this.pendingParameterRequest = request
     this.set({ ...this.state, parameterQueries: { ...this.state.parameterQueries, pending: true, detail: '' } })
-    this.parameterTimeout = setTimeout(() => this.end('The parameter query setting was not confirmed.'), 5_000)
+    this.parameterTimeout = setTimeout(() => { this.onTimeout('parameter setting'); this.end('The parameter query setting was not confirmed.') }, 5_000)
     return true
   }
 
@@ -245,7 +249,7 @@ export class AgentConversationSession {
       return false
     }
     this.set({ ...this.state, turns: [...this.state.turns.slice(-99), { id, text, status: 'pending' }] })
-    this.replyTimeout = setTimeout(() => this.end('The agent did not reply. Reconnect to chat.'), this.state.telemetry ? 35_000 : 10_000)
+    this.replyTimeout = setTimeout(() => { this.onTimeout('reply'); this.end('The agent did not reply. Reconnect to chat.') }, this.state.telemetry ? 35_000 : 10_000)
     return true
   }
 
@@ -259,6 +263,7 @@ export class AgentConversationSession {
 
   end(detail: string, phase: 'ended' | 'busy' = 'ended'): void {
     if (this.lifetime.signal.aborted) return
+    if (detail === 'Agent run ended.' && Date.now() >= this.run.deadlineMs) this.onTimeout('activation')
     this.send({ type: 'close' })
     this.lifetime.abort()
     this.channel?.close()

@@ -23,37 +23,35 @@ function NotificationLogPanel({ notificationLog }: NotificationLogPanelProps) {
       {notificationLog.length === 0 ? (
         <p className="notification-log-empty">No runtime messages in this session yet.</p>
       ) : (
-        <div className="notification-log-list" role="list">
+        <ol className="notification-log-list" aria-label="Session log entries">
           {notificationLog.map((entry) => (
-            <article
+            <li
               key={entry.id}
-              role="listitem"
               className={`notification-log-entry notification-log-entry-${entry.tone}`}
             >
-              <p className="notification-log-message">
-                <time
-                  className="notification-log-time"
-                  dateTime={new Date(entry.createdAtMs).toISOString()}
-                >
-                  {formatRuntimeTimestamp(entry.createdAtMs)}
-                </time>
-                {entry.objectId ? (
-                  <>
-                    <span className="notification-log-object-id">{entry.objectId}</span>
-                    <span className="notification-log-separator" aria-hidden="true">
-                      ,{' '}
-                    </span>
-                  </>
-                ) : (
+              <time
+                className="notification-log-time"
+                dateTime={new Date(entry.createdAtMs).toISOString()}
+              >
+                {formatRuntimeTimestamp(entry.createdAtMs)}
+              </time>
+              {entry.objectId ? (
+                <>
+                  {' '}
+                  <span className="notification-log-object-id">{entry.objectId}</span>
                   <span className="notification-log-separator" aria-hidden="true">
-                    :{' '}
+                    ,{' '}
                   </span>
-                )}
-                <span>{entry.message}</span>
-              </p>
-            </article>
+                </>
+              ) : (
+                <span className="notification-log-separator" aria-hidden="true">
+                  :{' '}
+                </span>
+              )}
+              <span className="notification-log-message">{entry.message}</span>
+            </li>
           ))}
-        </div>
+        </ol>
       )}
     </section>
   )

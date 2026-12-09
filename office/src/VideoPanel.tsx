@@ -1,4 +1,6 @@
 import { useEffect, useEffectEvent, useReducer, useRef, type ReactNode } from 'react'
+import { useSessionEvents } from './session-events'
+import { VideoConnectionEvents } from './video-connection-events'
 import { appConfig } from './config'
 import {
   reduceViewerUiState,
@@ -65,6 +67,7 @@ function VideoPanel({
   const remoteStreamRef = useRef<MediaStream | null>(null)
   const activeStreamTokenRef = useRef(0)
   const lastReportedRuntimeErrorRef = useRef<string | null>(null)
+  const sessionEvents = useSessionEvents()
   const [viewerState, dispatchViewerUiEvent] = useReducer(
     reduceViewerUiState,
     initialViewerUiState,
@@ -190,6 +193,8 @@ function VideoPanel({
   useEffect(() => {
     let cancelled = false
     const abort = new AbortController()
+    const videoEvents = new VideoConnectionEvents(sessionEvents.transition, sessionEvents.event,
+      (fn, delay) => window.setTimeout(fn, delay), (timer) => window.clearTimeout(timer))
     let viewerHandle: { close: () => void } | null = null
     let activeFrameCallbackHandle: number | null = null
     let activeTrackProcessorReader: ReadableStreamDefaultReader<VideoFrameLike> | null = null
@@ -294,6 +299,7 @@ function VideoPanel({
           if (activeStreamTokenRef.current !== streamToken) {
             return
           }
+          videoEvents.observe('streaming')
           dispatchViewerUiEvent({ type: 'streaming' })
         }
 
@@ -411,7 +417,11 @@ function VideoPanel({
 
         void playVideo()
       },
-      onUiEvent: (event) => { if (!cancelled) dispatchViewerUiEvent(event) },
+      onUiEvent: (event) => {
+        if (cancelled) return
+        videoEvents.observe(event.type === 'reset' ? 'idle' : event.type)
+        dispatchViewerUiEvent(event)
+      },
     })
       .then((handle) => {
         if (cancelled) {
@@ -422,6 +432,7 @@ function VideoPanel({
       })
       .catch((caughtError) => {
         if (cancelled) return
+        videoEvents.observe('error')
         dispatchViewerUiEvent({
           type: 'error',
           message:
@@ -431,6 +442,7 @@ function VideoPanel({
 
     return () => {
       cancelled = true
+      videoEvents.close()
       abort.abort()
       viewerHandle?.close()
       if (activeTrackProcessorReader !== null) {
@@ -458,7 +470,7 @@ function VideoPanel({
       }
       logVideoUiDebug('viewer panel effect cleanup', { channelName })
     }
-  }, [channelName, videoOnly])
+  }, [channelName, videoOnly, sessionEvents])
 
   return (
     <div className="status-video-panel">

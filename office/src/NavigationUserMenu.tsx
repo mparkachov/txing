@@ -6,10 +6,8 @@ type NavigationUserMenuProps = {
   txingVersion: string
   defaultOpen?: boolean
   isDebugEnabled?: boolean
-  isSessionLogVisible: boolean
   onSignOff: () => void
   onToggleDebug?: () => void
-  onToggleSessionLog: () => void
 }
 
 function NavigationUserMenu({
@@ -17,10 +15,8 @@ function NavigationUserMenu({
   txingVersion,
   defaultOpen = false,
   isDebugEnabled,
-  isSessionLogVisible,
   onSignOff,
   onToggleDebug,
-  onToggleSessionLog,
 }: NavigationUserMenuProps) {
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(defaultOpen)
   const userMenuRef = useRef<HTMLDivElement | null>(null)
@@ -97,17 +93,6 @@ function NavigationUserMenu({
               Debug
             </button>
           )}
-          <button
-            type="button"
-            className="user-menu-item"
-            role="menuitem"
-            onClick={() => {
-              onToggleSessionLog()
-              setIsUserMenuOpen(false)
-            }}
-          >
-            {isSessionLogVisible ? 'Hide Session Log' : 'Show Session Log'}
-          </button>
           <button
             type="button"
             className="user-menu-item user-menu-item-danger"

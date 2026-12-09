@@ -69,7 +69,9 @@ describe('app route catalog source wiring', () => {
     expect(appSource).toContain("routeHeaderKind = route.kind === 'device_video' ? 'device' : route.kind")
     expect(appSource).not.toContain('buildDeviceVideoPath')
     expect(appSource).toMatch(/{content}\s+{chatThing && \(\s+<AgentChat\s+key={chatThing}/)
-    expect(appSource).toMatch(/<AgentChat[\s\S]*?<NotificationLogPanel[\s\S]*?<DebugPanel/)
+    expect(appSource).toMatch(/<AgentChat[\s\S]*?<DebugPanel/)
+    expect(appSource).toContain('notificationLog={notificationLog}')
+    expect(appSource).not.toContain('isSessionLogVisible')
     expect(appSource).toContain('session?.conversationActivationId')
   })
 

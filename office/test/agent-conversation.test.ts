@@ -32,13 +32,14 @@ function fixture(runId = 'run-1') {
   const states: ConversationState[] = []
   const run = { thingId: 'tbot-1', runId, deadlineMs: Date.now() + 10_000 }
   let tokenReads = 0
+  const timeouts: string[] = []
   const session = new AgentConversationSession(run, async () => {
     tokenReads += 1
     return { accessToken: 'access-token', idToken: 'id-token', expiresAt: run.deadlineMs }
-  }, (state) => states.push(state))
+  }, (state) => states.push(state), (timeout) => timeouts.push(timeout))
   session.start(async (accept) => accept(channel as unknown as RTCDataChannel))
   const hello = { type: 'hello', thingId: run.thingId, runId: run.runId }
-  return { channel, run, session, hello, state: () => states.at(-1), tokenReads: () => tokenReads }
+  return { channel, run, session, hello, state: () => states.at(-1), tokenReads: () => tokenReads, timeouts }
 }
 
 test('withholds credentials from a stale run and closes the peer', () => {
@@ -62,6 +63,20 @@ test('reports chat unavailable when signaling cannot open', async () => {
     expect(states.at(-1)).toMatchObject({ phase: 'ended', detail: 'Chat unavailable for this run.' })
     expect(session.submit('message')).toBe(false)
   } finally { session.end('Test complete') }
+})
+
+test('reports the activation deadline even if the handshake never finishes', async () => {
+  const states: ConversationState[] = []
+  const timeouts: string[] = []
+  const run = { thingId: 'tbot-1', runId: 'run-1', deadlineMs: Date.now() + 40 }
+  const session = new AgentConversationSession(run, async () => { throw new Error('unexpected token request') },
+    (state) => states.push(state), (timeout) => timeouts.push(timeout))
+  session.start(async () => { await new Promise<void>(() => {}) })
+  await Bun.sleep(100)
+  expect(timeouts).toEqual(['activation'])
+  expect(states.at(-1)?.phase).toBe('ended')
+  session.end('Agent run ended.')
+  expect(timeouts).toEqual(['activation'])
 })
 
 test('sends access credentials only after hello and matches each Roger to its pending turn', async () => {
@@ -225,6 +240,7 @@ test('closes the conversation if a parameter grant is not acknowledged', async (
     await Bun.sleep(5_100)
     expect(f.state()?.phase).toBe('ended')
     expect(f.state()?.detail).toBe('The parameter query setting was not confirmed.')
+    expect(f.timeouts).toEqual(['parameter setting'])
     expect(f.state()?.parameterQueries.enabled).toBe(false)
     expect(f.channel.readyState).toBe('closed')
   } finally { f.session.end('Test complete') }
