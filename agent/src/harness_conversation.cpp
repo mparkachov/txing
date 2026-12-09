@@ -79,6 +79,7 @@ HarnessAnswer HarnessConversation::turn(const std::string& question, Time deadli
     std::set<std::string> ids;
     unsigned format_corrections = 0;
     unsigned citation_corrections = 0;
+    unsigned passive_replans = 0;
     for (unsigned iteration = 0; iteration < 8; ++iteration) {
         if (!valid() || std::chrono::steady_clock::now() >= deadline) throw std::runtime_error("harness turn cancelled");
         auto response = provider(next);
@@ -99,7 +100,12 @@ HarnessAnswer HarnessConversation::turn(const std::string& question, Time deadli
                 if (!ids.insert(call.id).second || (call.name != "describe_vehicle" && call.name != "inspect_telemetry" &&
                     call.name != "search_parameters" && call.name != "read_parameter")) throw std::runtime_error("invalid tool call");
                 const auto started = std::chrono::steady_clock::now();
-                const auto raw = tool(call.name, call.input);
+                const bool active_retry = passive_replans &&
+                    (call.name == "search_parameters" || call.name == "read_parameter");
+                const bool changing_telemetry = passive_replans > 1 && call.name == "inspect_telemetry";
+                const auto raw = active_retry ? std::string(R"({"availability":"retry_disallowed"})")
+                               : changing_telemetry ? std::string(R"({"availability":"telemetry_changing"})")
+                                                    : tool(call.name, call.input);
                 if (!valid() || std::chrono::steady_clock::now() >= deadline || raw.size() > 65536 || json_contains_nul(raw))
                     throw std::runtime_error("tool result unavailable");
                 JsonValue payload(Aws::String(raw.data(), raw.size()));
@@ -109,7 +115,8 @@ HarnessAnswer HarnessConversation::turn(const std::string& question, Time deadli
                 const char* status = "other";
                 for (const auto* allowed : {"available", "partial", "not_found", "parameter_queries_disabled",
                                             "telemetry_unavailable", "ineligible_redcon", "lease_busy", "timeout",
-                                            "query_unavailable", "cancelled", "invalid_request"})
+                                            "query_unavailable", "cancelled", "invalid_request", "retry_disallowed",
+                                            "telemetry_changing"})
                     if (availability == allowed) { status = allowed; break; }
                 std::cerr << "conversation tool=" << call.name << " availability=" << status;
                 if (call.name == "search_parameters" && payload.View().ValueExists("matches") &&
@@ -229,17 +236,28 @@ HarnessAnswer HarnessConversation::turn(const std::string& question, Time deadli
             std::cerr << "conversation evidence invalid reason=" << reference_problem << " toolResults=" << evidence.size() << '\n';
             if (++citation_corrections > 2) throw std::runtime_error("invalid evidence reference");
             JsonValue allowed_ids;
+            unsigned allowed_count = 0, current_count = 0;
             for (const auto& [id, captured] : evidence)
-                if (!captured.invalid)
-                    allowed_ids.WithBool(id.c_str(), captured.available && captured.evidence.tool != "search_parameters");
+                if (!captured.invalid) {
+                    const bool current_allowed = captured.available && captured.evidence.tool != "search_parameters";
+                    allowed_ids.WithBool(id.c_str(), current_allowed);
+                    ++allowed_count;
+                    if (current_allowed) ++current_count;
+                }
             const auto correction = evidence.empty()
                 ? std::string("No tools have returned evidence in this turn. If the answer needs current vehicle data, call a tool. ") +
                   "Otherwise call submit_answer with currentState false and both evidence and currentEvidence as empty arrays []."
+                : !allowed_count
+                ? std::string("No valid evidence remains from this turn. Do not cite any earlier evidence IDs. ") +
+                  "Call submit_answer with currentState false and both evidence and currentEvidence as empty arrays []. "
+                  "Explain that the requested data could not be verified without guessing a current value."
                 : std::string("Evidence references were invalid or unavailable. Use only evidenceId values ") +
                 "from tool results in this turn, and use currentEvidence only for available current observations. "
                 "If evidence is unavailable, explain that without inventing a current value. The following object maps "
                 "each allowed evidence ID to whether it can be used as current evidence; an empty object means both "
-                "arrays must be empty: " + compact(allowed_ids) + ". Finish with submit_answer.";
+                "arrays must be empty: " + compact(allowed_ids) +
+                (current_count ? ". Finish with submit_answer." :
+                 ". No ID is eligible as current evidence; set currentState false and currentEvidence to []. Finish with submit_answer.");
             next = submission_id.empty() ? messages({text_message("user", correction)})
                                          : tool_result_message(submission_id, "error", correction.c_str());
             continue;
@@ -254,6 +272,7 @@ HarnessAnswer HarnessConversation::turn(const std::string& question, Time deadli
         }
         HarnessAnswer result; result.text.assign(answer.begin(), answer.end());
         std::set<std::string> cited_ids;
+        bool changed_passive_evidence = false;
         for (std::size_t i = 0; i < cited.GetLength(); ++i) {
             if (!cited[i].IsString()) throw std::runtime_error("invalid evidence reference");
             const auto id = std::string(cited[i].AsString().c_str());
@@ -271,7 +290,7 @@ HarnessAnswer HarnessConversation::turn(const std::string& question, Time deadli
                  (captured.position && std::chrono::steady_clock::now() + 350ms >= captured.at + 2500ms - captured.heartbeat_age))) {
                 const auto started = std::chrono::steady_clock::now();
                 const auto refreshed = tool(captured.evidence.tool, captured.input);
-                if (!valid() || std::chrono::steady_clock::now() >= deadline || refreshed.size() > 65536)
+                if (!valid() || std::chrono::steady_clock::now() >= deadline || refreshed.size() > 65536 || json_contains_nul(refreshed))
                     throw std::runtime_error("tool result unavailable");
                 JsonValue previous(captured.evidence.json.c_str()), current(refreshed.c_str());
                 const auto fresh = current.View();
@@ -286,7 +305,7 @@ HarnessAnswer HarnessConversation::turn(const std::string& question, Time deadli
                 const auto heartbeat_age = captured.position ? std::chrono::milliseconds(fresh.GetInt64("heartbeatAgeMs")) : 0ms;
                 previous.WithInt64("ageMs", 0); current.WithInt64("ageMs", 0);
                 if (captured.position) { previous.WithInt64("heartbeatAgeMs", 0); current.WithInt64("heartbeatAgeMs", 0); }
-                if (previous != current) throw std::runtime_error("telemetry changed during turn");
+                if (previous != current) { changed_passive_evidence = true; break; }
                 captured.age = age; captured.heartbeat_age = heartbeat_age; captured.at = started;
                 captured.evidence.json = refreshed; captured.evidence.captured_at = started;
             }
@@ -301,6 +320,31 @@ HarnessAnswer HarnessConversation::turn(const std::string& question, Time deadli
                 }
             }
             result.evidence.push_back(found->second.evidence);
+        }
+        if (changed_passive_evidence) {
+            if (passive_replans >= 2 || iteration + 1 >= 8) throw std::runtime_error("telemetry changed during turn");
+            ++passive_replans;
+            for (auto& [id, captured] : evidence) {
+                (void)id;
+                if (captured.evidence.tool == "inspect_telemetry" ||
+                    (passive_replans > 1 && captured.available && captured.limit > 0ms)) {
+                    captured.available = false;
+                    captured.invalid = true;
+                }
+            }
+            std::cerr << "conversation evidence retry reason=changed attempt=" << passive_replans << '\n';
+            auto instruction = std::string(passive_replans == 1
+                ? "Telemetry changed while the answer was being prepared. Previous inspect_telemetry results are no longer valid. "
+                  "Re-check the necessary fields with inspect_telemetry and compose a new answer using only valid evidence IDs. "
+                  "Do not call search_parameters or read_parameter again. If fresh evidence is unavailable, explain that."
+                : "Telemetry changed again before it could be verified. Previous inspect_telemetry results are no longer valid. "
+                  "Further telemetry and parameter lookups are unavailable for this turn. Explain that the requested current "
+                  "data could not be verified because it changed, and do not guess a current value. Use only valid evidence IDs.");
+            if (passive_replans > 1 && std::none_of(evidence.begin(), evidence.end(),
+                [](const auto& entry) { return !entry.second.invalid; }))
+                instruction += " No valid evidence remains; set currentState false and both evidence arrays to [].";
+            next = messages({text_message("user", instruction)});
+            continue;
         }
         std::set<std::string> current_ids;
         for (std::size_t i = 0; i < current.GetLength(); ++i) {

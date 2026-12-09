@@ -92,11 +92,12 @@ conversation-live-test thing_id *args: build
     exec "{{project_root}}/tmp/agent-build/agent-conversation-live-tests" "$thing_id" eu-central-1 "$ca_path" "$@"
 
 # Real harness and C++ conversation path with fabricated tool results only.
-conversation-synthetic-test: build
+[positional-arguments]
+conversation-synthetic-test *args: build
     #!/bin/sh
     set -eu
     ca_path=$(just --justfile "{{project_root}}/justfile" agent::trust)
-    exec "{{project_root}}/tmp/agent-build/agent-conversation-live-tests" --synthetic eu-central-1 "$ca_path"
+    exec "{{project_root}}/tmp/agent-build/agent-conversation-live-tests" --synthetic eu-central-1 "$ca_path" "$@"
 
 # Prepare a source-only disposable probe image context.
 probe-package:

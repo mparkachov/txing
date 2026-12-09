@@ -201,6 +201,104 @@ int main() {
     };
     require(refresh_position(false).evidence.size() == 1, "unchanged passive value can be revalidated with a fresh observation");
     require(fails([&] { refresh_position(true); }), "changed passive value cannot replace what the model saw");
+    const auto replan_position = [&](bool structured, bool changes_again) {
+        unsigned phase = 0, passive_calls = 0, active_calls = 0;
+        const auto revised = conversation.turn("Where now?", deadline, valid,
+            [&](const std::string& input) -> HarnessResponse {
+                ++phase;
+                if (phase == 1) return {{}, "tool_use", {{0, "old-position", "inspect_telemetry", "{}"}}};
+                if (phase == 2) {
+                    const std::string old_answer = R"({"answer":"Old position.","currentState":true,"evidence":["old-position"],"currentEvidence":["old-position"]})";
+                    return structured ? HarnessResponse{{}, "tool_use", {{0, "old-final", "submit_answer", old_answer}}}
+                                      : HarnessResponse{old_answer, "end_turn", {}};
+                }
+                if (structured && phase == 3) {
+                    require(input.find("old-final") != std::string::npos && input.find("success") != std::string::npos,
+                            "first submission is correlated before replan");
+                    return {"ignored", "end_turn", {}};
+                }
+                const auto replan_phase = structured ? 4u : 3u;
+                if (phase == replan_phase) {
+                    require(input.find("Telemetry changed") != std::string::npos &&
+                            input.find("Previous inspect_telemetry results are no longer valid") != std::string::npos,
+                            "changed evidence asks the model for fresh observations");
+                    return {{}, "tool_use", {{0, "active-again", "read_parameter", R"({"name":"TEST"})"},
+                                             {1, "new-position", "inspect_telemetry", "{}"}}};
+                }
+                if (phase == replan_phase + 1) {
+                    require(input.find("retry_disallowed") != std::string::npos,
+                            "an active lookup cannot be repeated by the passive retry");
+                    const std::string new_answer = R"({"answer":"New position.","currentState":true,"evidence":["new-position"],"currentEvidence":["new-position"]})";
+                    return structured ? HarnessResponse{{}, "tool_use", {{0, "new-final", "submit_answer", new_answer}}}
+                                      : HarnessResponse{new_answer, "end_turn", {}};
+                }
+                if (structured && phase == replan_phase + 2) {
+                    require(input.find("new-final") != std::string::npos, "corrected submission is acknowledged");
+                    return {"ignored", "end_turn", {}};
+                }
+                const auto explanation_phase = structured ? replan_phase + 3 : replan_phase + 2;
+                if (changes_again && phase == explanation_phase) {
+                    require(input.find("Telemetry changed again") != std::string::npos,
+                            "a second change asks the model to explain the unavailable data");
+                    return {{}, "tool_use", {{0, "no-new-position", "inspect_telemetry", "{}"},
+                                             {1, "no-active-again", "read_parameter", R"({"name":"TEST"})"}}};
+                }
+                require(changes_again && phase == explanation_phase + 1 &&
+                        input.find("telemetry_changing") != std::string::npos &&
+                        input.find("retry_disallowed") != std::string::npos,
+                        "exhausted retry must not perform more vehicle lookups");
+                return {R"({"answer":"The position changed before it could be verified.","currentState":false,"evidence":["no-new-position"],"currentEvidence":[]})", "end_turn", {}};
+            },
+            [&](const std::string& name, const std::string&) {
+                if (name == "read_parameter") { ++active_calls; return std::string(R"({"availability":"available"})"); }
+                ++passive_calls;
+                const auto value = passive_calls == 1 ? 123 : (changes_again && passive_calls > 3 ? 125 : 124);
+                const auto sample_age = passive_calls == 1 || (changes_again && passive_calls == 3) ? 2000 : 0;
+                return std::string(R"({"availability":"available","message":"GLOBAL_POSITION_INT","field":"lat","system":1,"component":1,"ageMs":)") +
+                    std::to_string(sample_age) + R"(,"heartbeatAgeMs":0,"values":[{"integer":)" + std::to_string(value) + "}]}";
+            });
+        if (changes_again) {
+            require(active_calls == 0 && passive_calls == 4 &&
+                    revised.text == "The position changed before it could be verified." &&
+                    revised.evidence.size() == 1 && revised.evidence[0].id == "no-new-position",
+                    "a second change must produce an unavailable result without another lookup");
+        } else {
+            require(active_calls == 0 && passive_calls == 3 && revised.text == "New position." &&
+                    revised.evidence.size() == 1 && revised.evidence[0].id == "new-position",
+                    "replan must use new evidence without repeating active reads");
+        }
+    };
+    replan_position(false, false);
+    replan_position(true, false);
+    replan_position(false, true);
+    replan_position(true, true);
+    unsigned empty_replan_phase = 0, changing_samples = 0;
+    const auto empty_replan = conversation.turn("Where now?", deadline, valid,
+        [&](const std::string& input) -> HarnessResponse {
+            switch (++empty_replan_phase) {
+            case 1: return {{}, "tool_use", {{0, "old-identity", "describe_vehicle", "{}"},
+                                             {1, "expired-first", "inspect_telemetry", "{}"}}};
+            case 2: return {R"({"answer":"Old.","currentState":true,"evidence":["old-identity","expired-first"],"currentEvidence":["expired-first"]})", "end_turn", {}};
+            case 3: return {{}, "tool_use", {{0, "expired-second", "inspect_telemetry", "{}"}}};
+            case 4: return {R"({"answer":"New.","currentState":true,"evidence":["old-identity","expired-second"],"currentEvidence":["expired-second"]})", "end_turn", {}};
+            case 5:
+                require(input.find("No valid evidence remains") != std::string::npos, "fallback identifies empty valid evidence");
+                return {R"({"answer":"Uncertain.","currentState":false,"evidence":["expired-first"],"currentEvidence":[]})", "end_turn", {}};
+            default:
+                require(empty_replan_phase == 6 && input.find("No valid evidence remains") != std::string::npos &&
+                        input.find("both evidence and currentEvidence as empty arrays") != std::string::npos,
+                        "invalidated-only evidence receives an explicit empty-array correction");
+                return {R"({"answer":"The telemetry changed before it could be verified.","currentState":false,"evidence":[],"currentEvidence":[]})", "end_turn", {}};
+            }
+        },
+        [&](const std::string& name, const auto&) {
+            if (name == "describe_vehicle")
+                return std::string(R"({"availability":"available","heartbeatAgeMs":0})");
+            return std::string(R"({"availability":"available","message":"GLOBAL_POSITION_INT","field":"lat","ageMs":2000,"heartbeatAgeMs":0,"values":[{"integer":)") +
+                std::to_string(++changing_samples) + "}]}";
+        });
+    require(empty_replan.evidence.empty() && changing_samples == 4 && empty_replan_phase == 6,
+            "changing data cannot be silently retained as evidence");
     unsigned mislabeled_stale_calls = 0;
     auto mislabeled_stale = [&](const std::string&) -> HarnessResponse {
         if (++mislabeled_stale_calls == 1) return {{}, "tool_use", {{0, "old", "inspect_telemetry", "{}"}}};

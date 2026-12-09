@@ -178,7 +178,13 @@ vehicle state with evidence from the current turn. The PoC checks cited
 evidence for provenance, availability and freshness, but it cannot reliably
 verify that model-written prose agrees with that evidence or identify every
 uncited claim. Treat the answer as model output, not a verified control signal;
-record unsupported or contradictory claims during qualification. A follow-up
+when cited passive telemetry changes, one bounded replan invalidates the old
+passive evidence and asks the model to select new observations. It never
+repeats active parameter lookups as part of that retry. If data changes again,
+the agent invalidates earlier time-limited evidence, asks the model for an
+unavailable explanation, and does not perform further telemetry or parameter
+lookups in that turn; the reply can still fail.
+Record unsupported or contradictory claims during qualification. A follow-up
 can use earlier messages to interpret the
 question. The harness must fetch fresh evidence to answer “what about now?”
 Qualify the real Office → agent → harness path on both virtual quad and TBot,

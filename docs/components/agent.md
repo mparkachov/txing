@@ -257,6 +257,12 @@ model claim. A parameter lookup can acquire a control lease; releasing the
 lease can stop or land the vehicle. The live test uses AWS and is not part of
 CTest.
 
+For position, the runner also accepts a conservative unavailable explanation
+when its observed position samples changed during the turn. It reports this
+separately from a numerical match; its wording check cannot prove the whole
+reply is supported.
+Use `--position-only` to run just the position check without active reads.
+
 Chat reports fixed categories for invalid model replies, evidence that could
 not be verified, provider unavailability, and interrupted work. An older
 agent or an unrecognized error may still produce a general failure message.
@@ -265,7 +271,8 @@ For a device-free check of the actual C++ harness client and final-answer
 handoff, run `just agent::conversation-synthetic-test`. It uses the configured
 harness with fabricated tool results, including a telemetry outage, and no
 vehicle data. Its wording checks are conservative and do not prove that every
-claim is supported.
+claim is supported. Add `--changing` to exercise a fabricated position that
+changes during answer generation and check the resulting explanation.
 
 ### Build cache
 
@@ -852,6 +859,14 @@ agent reads the harness configuration after restoration and verifies it again
 for each invocation. Existing runs must be replaced to pick up a newly enabled
 harness. The agent checks the freshness and provenance of cited observations,
 but it cannot prove that model-written answers agree with those observations.
+If cited passive telemetry changes during a turn, the agent can ask the model
+once to make fresh passive lookups and compose another answer within the same
+deadline. It invalidates the previous passive evidence and does not repeat
+parameter lookups during that retry. The turn can still fail if data changes
+again or time runs out. After a second change, the model is asked to explain
+that the data could not be verified; earlier time-limited evidence is
+invalidated and further telemetry and parameter lookups are unavailable for
+that turn.
 [Answer and evidence behavior](../agent-conversation-architecture.md#approved-poc--harness-driven-mavlink-discovery-and-parameter-reads)
 
 Before sending any Office text or live telemetry to the harness, an operator

@@ -57,10 +57,23 @@ struct Outcome {
 };
 struct ToolTrace {
     unsigned searches = 0, matches = 0, reads = 0, values = 0;
+    unsigned position_changes = 0;
     std::string read_status = "none", name, encoding;
     unsigned system = 0, component = 0, type = 0;
     std::optional<double> value;
+    std::map<std::string, std::string> position_samples;
 };
+bool changing_explanation(const std::string& answer) {
+    auto lower = answer;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (lower.find("chang") == std::string::npos || lower.find("not chang") != std::string::npos ||
+        lower.find("unchang") != std::string::npos) return false;
+    if (lower.find("verif") == std::string::npos && lower.find("unavailable") == std::string::npos &&
+        lower.find("cannot") == std::string::npos && lower.find("can't") == std::string::npos &&
+        lower.find("unable") == std::string::npos) return false;
+    return !std::regex_search(lower, std::regex(R"([+-]?[0-9]+(?:\.[0-9]+)?)"));
+}
 std::string position_agreement(const std::string& answer, std::optional<double> latitude, std::optional<double> longitude) {
     if (!latitude || !longitude) return "coordinates-missing";
     std::string lower = answer;
@@ -127,7 +140,7 @@ bool parameter_agreement(const std::string& answer, const std::string& name, std
     return false;
 }
 
-void synthetic(const std::string& region, const std::string& ca) {
+void synthetic(const std::string& region, const std::string& ca, bool changing_mode) {
     auto credentials = Aws::MakeShared<Aws::Auth::DefaultAWSCredentialsProviderChain>("conversation-synthetic-test");
     const auto config = read_harness_config(region, ca, credentials);
     if (!config.privacy_confirmed) throw std::runtime_error("harness privacy not confirmed");
@@ -150,6 +163,43 @@ void synthetic(const std::string& region, const std::string& ca) {
         for (const auto& call : response.calls) if (call.name == "submit_answer") { ++submissions; awaiting_ack = true; }
         return response;
     };
+    if (changing_mode) {
+        unsigned observations = 0;
+        const auto changing = [&](const std::string& name, const std::string& input) {
+            if (name == "describe_vehicle")
+                return std::string(R"({"availability":"available","system":1,"component":1,"vehicleTypeName":"quadcopter","autopilotName":"ArduPilot","heartbeatAgeMs":0})");
+            if (name == "inspect_telemetry") {
+                const JsonValue args(input.c_str());
+                if (args.WasParseSuccessful() && args.View().IsObject() &&
+                    args.View().GetString("message") == "GLOBAL_POSITION_INT") {
+                    const auto field = args.View().GetString("field");
+                    if (field == "lat" || field == "lon") {
+                        const auto value = (field == "lat" ? 123456789LL : -987654321LL) + ++observations;
+                        JsonValue observation;
+                        observation.WithString("availability", "available").WithString("message", "GLOBAL_POSITION_INT")
+                            .WithString("field", field).WithInteger("system", 1).WithInteger("component", 1)
+                            .WithInt64("ageMs", 1900).WithInt64("heartbeatAgeMs", 0)
+                            .WithDouble("degrees", static_cast<double>(value) * 1e-7);
+                        Aws::Utils::Array<JsonValue> values(1);
+                        values[0].WithInt64("integer", value);
+                        observation.WithArray("values", std::move(values));
+                        const auto json = observation.View().WriteCompact();
+                        return std::string(json.begin(), json.end());
+                    }
+                }
+            }
+            return std::string(R"({"availability":"telemetry_unavailable"})");
+        };
+        const auto answer = conversation.turn("What is the vehicle's current latitude and longitude?",
+                                              deadline, valid, provider, changing);
+        const bool explained = changing_explanation(answer.text);
+        const bool success = observations >= 3 && explained;
+        std::cout << "TEST changingTelemetry=" << (success ? "pass" : "fail")
+                  << " observations=" << observations << " explained=" << explained
+                  << " submissions=" << submissions << " acknowledgments=" << acknowledgments << std::endl;
+        if (!success) throw std::runtime_error("changing telemetry explanation did not pass");
+        return;
+    }
     const auto tool = [](const std::string& name, const std::string& input) {
         if (name == "describe_vehicle") return std::string(R"({"availability":"available","system":1,"component":1,"vehicleTypeName":"quadcopter","autopilotName":"ArduPilot","heartbeatAgeMs":0,"observedMessages":[],"observationsTruncated":false})");
         if (name == "inspect_telemetry") {
@@ -197,7 +247,7 @@ void synthetic(const std::string& region, const std::string& ca) {
     if (!success) throw std::runtime_error("synthetic conversation did not pass");
 }
 
-void run(const std::string& thing, const std::string& region, const std::string& ca, bool active_reads) {
+void run(const std::string& thing, const std::string& region, const std::string& ca, bool active_reads, bool position_only) {
     auto credentials = Aws::MakeShared<Aws::Auth::DefaultAWSCredentialsProviderChain>("conversation-live-test");
     Aws::Client::ClientConfiguration config;
     config.region = region.c_str(); config.caFile = ca.c_str();
@@ -245,7 +295,20 @@ void run(const std::string& thing, const std::string& region, const std::string&
             if (!json.WasParseSuccessful() || !json.View().IsObject()) return;
             const auto v = json.View();
             std::lock_guard<std::mutex> lock(trace_mutex);
-            if (name == "search_parameters") {
+            if (name == "inspect_telemetry" && v.ValueExists("availability") &&
+                v.GetString("availability") == "available" && v.ValueExists("message") && v.ValueExists("field") &&
+                v.GetString("message") == "GLOBAL_POSITION_INT" &&
+                (v.GetString("field") == "lat" || v.GetString("field") == "lon")) {
+                JsonValue sample(raw.c_str());
+                if (v.ValueExists("ageMs")) sample.WithInt64("ageMs", 0);
+                if (v.ValueExists("heartbeatAgeMs")) sample.WithInt64("heartbeatAgeMs", 0);
+                const auto encoded = sample.View().WriteCompact();
+                const std::string value(encoded.begin(), encoded.end());
+                const std::string key(v.GetString("field").c_str());
+                const auto previous = trace.position_samples.find(key);
+                if (previous != trace.position_samples.end() && previous->second != value) ++trace.position_changes;
+                trace.position_samples[key] = value;
+            } else if (name == "search_parameters") {
                 ++trace.searches;
                 if (v.ValueExists("matches") && v.GetObject("matches").IsListType()) trace.matches += v.GetArray("matches").GetLength();
             } else if (name == "read_parameter") {
@@ -392,10 +455,12 @@ void run(const std::string& thing, const std::string& region, const std::string&
                   << " readStatus=" << last_trace.read_status << std::endl;
         return outcome;
     };
-    const auto discovery = turn(1, "discovery", "What vehicle is connected, and what can you currently observe about it?");
-    if (!discovery.replied || !discovery.descriptions) failed = true;
-    const auto disabled = turn(2, "disabled-parameters", "Which parameters govern the telemetry connection, and what is one currently set to?");
-    if (!disabled.replied || !disabled.disabled_searches) failed = true;
+    if (!position_only) {
+        const auto discovery = turn(1, "discovery", "What vehicle is connected, and what can you currently observe about it?");
+        if (!discovery.replied || !discovery.descriptions) failed = true;
+        const auto disabled = turn(2, "disabled-parameters", "Which parameters govern the telemetry connection, and what is one currently set to?");
+        if (!disabled.replied || !disabled.disabled_searches) failed = true;
+    }
     const auto position = turn(3, "position", "What is the vehicle's position right now?");
     const auto agreement = position_agreement(position.answer, position.latitude, position.longitude);
     const bool prose_match = agreement == "numeric-match";
@@ -404,9 +469,18 @@ void run(const std::string& thing, const std::string& region, const std::string&
         [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
     const bool expected_unqualified = type == "tbot" && position.unqualified_positions &&
         position_answer.find("qualif") != std::string::npos;
-    if (!position.replied || (!(position.positions >= 2 && prose_match) && !expected_unqualified)) failed = true;
+    const bool expected_changing = last_trace.position_changes && changing_explanation(position.answer);
+    if (!position.replied || (!(position.positions >= 2 && prose_match) && !expected_unqualified && !expected_changing)) failed = true;
     std::cout << "TEST position proseAgreement=" << agreement << std::endl;
+    std::cout << "TEST position changedSamples=" << last_trace.position_changes
+              << " mentionsChange=" << (position_answer.find("chang") != std::string::npos)
+              << " mentionsVerification=" << (position_answer.find("verif") != std::string::npos)
+              << " mentionsUnavailable=" << (position_answer.find("unavailable") != std::string::npos ||
+                    position_answer.find("cannot") != std::string::npos || position_answer.find("can't") != std::string::npos ||
+                    position_answer.find("unable") != std::string::npos)
+              << " containsNumber=" << std::regex_search(position_answer, std::regex(R"([+-]?[0-9]+(?:\.[0-9]+)?)")) << std::endl;
     if (expected_unqualified) std::cout << "TEST position availability=correctly-unqualified" << std::endl;
+    if (expected_changing) std::cout << "TEST position availability=changing-explained" << std::endl;
     if (active_reads) {
         send(R"({"type":"parameter_queries","id":1,"enabled":true})");
         wait([&] { return parameter_ack; }, 10s, "parameter grant timed out");
@@ -438,6 +512,7 @@ void run(const std::string& thing, const std::string& region, const std::string&
     session.shutdown("local live test complete");
     independent_session.shutdown("local live test complete");
     if (failed) throw std::runtime_error("one or more checks did not pass");
+    std::cout << "TEST result=pass" << std::endl;
 }
 }
 
@@ -451,6 +526,9 @@ int main(int argc, char** argv) {
             check("12.3456789 S, 98.7654321 W", "numeric-mismatch") &&
             check("12.3456789 N, 98.7654321 E", "numeric-mismatch") &&
             check("not available", "no-decimal-coordinates") &&
+            changing_explanation("The position changed before it could be verified.") &&
+            !changing_explanation("The position changed to 12.3 but cannot be verified.") &&
+            !changing_explanation("The position has not changed and cannot be verified.") &&
             parameter_agreement("SERIAL1_PROTOCOL is set to 2", "SERIAL1_PROTOCOL", 2.0) &&
             !parameter_agreement("SERIAL1_PROTOCOL is set to 3", "SERIAL1_PROTOCOL", 2.0) &&
             !parameter_agreement("SERIAL1_PROTOCOL is not 2", "SERIAL1_PROTOCOL", 2.0) &&
@@ -461,14 +539,20 @@ int main(int argc, char** argv) {
         std::cout << "TEST positionComparator=" << (ok ? "pass" : "fail") << std::endl;
         return ok ? 0 : 1;
     }
-    const bool synthetic_mode = argc == 4 && std::string(argv[1]) == "--synthetic";
-    if (!synthetic_mode && argc != 4 && (argc != 5 || std::string(argv[4]) != "--active-reads")) {
-        std::cerr << "agent-conversation-live-tests <thing> <region> <ca> [--active-reads] | --synthetic <region> <ca>\n";
+    const bool synthetic_mode = (argc == 4 || (argc == 5 && std::string(argv[4]) == "--changing")) &&
+                                std::string(argv[1]) == "--synthetic";
+    const bool live_mode = (argc == 4 || (argc == 5 &&
+                            (std::string(argv[4]) == "--active-reads" || std::string(argv[4]) == "--position-only"))) &&
+                           std::string(argv[1]).rfind("--", 0) != 0;
+    if (!synthetic_mode && !live_mode) {
+        std::cerr << "agent-conversation-live-tests <thing> <region> <ca> [--active-reads|--position-only] | --synthetic <region> <ca> [--changing]\n";
         return 2;
     }
     Aws::SDKOptions options; Aws::InitAPI(options);
     int result = 0;
-    try { if (synthetic_mode) synthetic(argv[2], argv[3]); else run(argv[1], argv[2], argv[3], argc == 5); }
+    try { if (synthetic_mode) synthetic(argv[2], argv[3], argc == 5);
+          else run(argv[1], argv[2], argv[3], argc == 5 && std::string(argv[4]) == "--active-reads",
+                   argc == 5 && std::string(argv[4]) == "--position-only"); }
     catch (const std::exception& error) { std::cerr << "TEST failed: " << error.what() << '\n'; result = 1; }
     Aws::ShutdownAPI(options); return result;
 }
