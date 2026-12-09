@@ -2,6 +2,7 @@
 
 #include "agent/core.hpp"
 #include <functional>
+#include <set>
 
 namespace txing::agent {
 // The dispatcher exposes only the admitted session's read operations. Its
@@ -16,5 +17,6 @@ private:
     std::uint64_t grant_;
     Time deadline_;
     std::function<bool()> valid_;
+    std::set<std::string> searched_names_;
 };
 }

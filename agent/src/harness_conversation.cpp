@@ -115,7 +115,7 @@ HarnessAnswer HarnessConversation::turn(const std::string& question, Time deadli
                 const char* status = "other";
                 for (const auto* allowed : {"available", "partial", "not_found", "parameter_queries_disabled",
                                             "telemetry_unavailable", "ineligible_redcon", "lease_busy", "timeout",
-                                            "query_unavailable", "cancelled", "invalid_request", "retry_disallowed",
+                                            "query_unavailable", "cancelled", "invalid_request", "search_required", "retry_disallowed",
                                             "telemetry_changing"})
                     if (availability == allowed) { status = allowed; break; }
                 std::cerr << "conversation tool=" << call.name << " availability=" << status;

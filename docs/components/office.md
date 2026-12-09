@@ -108,16 +108,19 @@ when the connection ends. The panel hides and disconnects when the Agent
 badge goes gray. The transcript scrolls within the panel and stays in memory
 for the current conversation.
 
-When the agent supports it, **Enable parameter queries** starts off for each
-conversation. Enabling it allows the agent to request a free device-control
-lease for a parameter lookup; it does not itself send a query. Disabling it or
+In **Debug**, the Agent panel beside the MAVLink diagnostics contains the
+conversation status and parameter-query controls. When the agent supports it,
+**Enable parameter queries** starts off for each conversation. Enabling it
+allows the agent to request a free device-control lease for a parameter lookup;
+it does not itself send a query. Disabling it or
 ending the authenticated conversation revokes that permission. A lookup never
 takes over another controller's lease. Releasing a lookup lease can stop or
 land the vehicle: the board requests neutral, Hold and disarm, and virtual
 quad starts landing on authority loss. An agent without the negotiated feature
 does not show the control. The panel distinguishes a disabled grant, missing
 MAVLink traffic, REDCON ineligibility and a busy control lease. Passive
-observation remains available independently.
+observation remains available independently. Opening or closing Debug does not
+end the conversation or change the parameter-query permission.
 [Cloud agent chat and qualification](agent.md#office-chat)
 
 ## MAVLink controller

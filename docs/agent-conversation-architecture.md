@@ -145,6 +145,17 @@ values. Each result carries source, availability and observation age. Mark
 partial inventories explicitly. Invalidate inventory and outstanding queries
 on peer or run replacement.
 
+Parameter-name search uses a case-insensitive substring. An empty query
+browses the reported inventory in pages of up to 64 names; `nextOffset` can
+continue the same query. Pagination does not imply the inventory is complete,
+and pages from a partial inventory may change if a later query refreshes it.
+The conversation's existing call and time limits still apply. A complete
+cached inventory can serve another page without acquiring a new lease.
+Within each turn, a parameter read must use an exact name returned by that
+turn's search results. An unsearched name returns `search_required` without
+sending a device request; even a name supplied by the operator must first be
+searched. The model still selects the query and returned name.
+
 A separate `submit_answer` inline handoff carries the model-written reply and
 its evidence IDs; it performs no vehicle operation. The agent validates the
 submitted envelope and acknowledges its tool-use ID so later turns can remain

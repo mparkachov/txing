@@ -16,6 +16,7 @@
 #include <map>
 #include <mutex>
 #include <regex>
+#include <set>
 #include <openssl/rand.h>
 #include <stdexcept>
 
@@ -24,18 +25,91 @@ using namespace std::chrono_literals;
 using Aws::Utils::Json::JsonValue;
 
 namespace {
+class GatedTransport final : public Transport {
+public:
+    GatedTransport(std::unique_ptr<Transport> inner, std::shared_ptr<std::atomic<bool>> gate,
+                   std::shared_ptr<std::atomic<bool>> held_request = {})
+        : inner_(std::move(inner)), gate_(std::move(gate)), held_request_(std::move(held_request)) {}
+    void start(const TransportConfig& config, TransportEvents events) override {
+        auto data = std::move(events.data);
+        events.data = [gate = gate_, data = std::move(data)](Bytes bytes, bool binary) {
+            if (!gate->load() && data) data(std::move(bytes), binary);
+        };
+        inner_->start(config, std::move(events));
+    }
+    void stop() noexcept override { inner_->stop(); }
+    bool finished() const override { return inner_->finished(); }
+    Connection state() const override { return inner_->state(); }
+    std::string error() const override { return inner_->error(); }
+    bool send(const Bytes& bytes, bool binary) override {
+        if (held_request_ && binary && bytes.size() >= 12 && !bytes[8] && !bytes[9] &&
+            (bytes[7] == MAVLINK_MSG_ID_PARAM_REQUEST_LIST || bytes[7] == MAVLINK_MSG_ID_PARAM_REQUEST_READ)) {
+            if (!held_request_->exchange(true)) std::cout << "TEST lookup-pending=1" << std::endl;
+            return true;
+        }
+        return inner_->send(bytes, binary);
+    }
+private:
+    std::unique_ptr<Transport> inner_;
+    std::shared_ptr<std::atomic<bool>> gate_;
+    std::shared_ptr<std::atomic<bool>> held_request_;
+};
+bool gate_self_test() {
+    struct FakeTransport final : Transport {
+        TransportEvents events;
+        unsigned sent = 0;
+        void start(const TransportConfig&, TransportEvents callbacks) override { events = std::move(callbacks); }
+        void stop() noexcept override {}
+        bool finished() const override { return false; }
+        Connection state() const override { return Connection::connected; }
+        std::string error() const override { return {}; }
+        bool send(const Bytes&, bool) override { ++sent; return true; }
+    };
+    auto fake = std::make_unique<FakeTransport>();
+    auto* source = fake.get();
+    auto gate = std::make_shared<std::atomic<bool>>(false);
+    GatedTransport transport(std::move(fake), gate);
+    unsigned received = 0;
+    TransportEvents events;
+    events.data = [&](Bytes, bool) { ++received; };
+    transport.start({}, std::move(events));
+    source->events.data({1}, true);
+    gate->store(true);
+    source->events.data({2}, true);
+    gate->store(false);
+    source->events.data({3}, true);
+    if (received != 2 || transport.state() != Connection::connected || !transport.send({}, true)) return false;
+    auto pause_fake = std::make_unique<FakeTransport>();
+    auto* pause_source = pause_fake.get();
+    auto held = std::make_shared<std::atomic<bool>>(true);
+    GatedTransport paused(std::move(pause_fake), gate, held);
+    Bytes request(12); request[7] = MAVLINK_MSG_ID_PARAM_REQUEST_LIST;
+    return paused.send(request, true) && pause_source->sent == 0 && paused.send({}, true) && pause_source->sent == 1;
+}
 struct Observer final : Operator {
     struct Parameter { std::string name; unsigned system, component, type; float wire; Time observed; };
+    struct Position { unsigned system, component; std::int32_t latitude, longitude; Time observed; };
     std::atomic<unsigned> telemetry_count{0};
+    std::atomic<bool> control_held{false};
     std::mutex mutex;
     std::map<std::string, Parameter> parameters;
+    std::deque<Position> positions;
     void telemetry(const Bytes& bytes) override {
         ++telemetry_count;
-        if (bytes.size() < 12 || bytes[7] != MAVLINK_MSG_ID_PARAM_VALUE || bytes[8] || bytes[9]) return;
+        if (bytes.size() < 12 || bytes[8] || bytes[9] ||
+            (bytes[7] != MAVLINK_MSG_ID_PARAM_VALUE && bytes[7] != MAVLINK_MSG_ID_GLOBAL_POSITION_INT)) return;
         mavlink_message_t buffer{}, message{}; mavlink_status_t status{}, result_status{};
         std::uint8_t result = MAVLINK_FRAMING_INCOMPLETE;
         for (auto byte : bytes) result = mavlink_frame_char_buffer(&buffer, &status, byte, &message, &result_status);
-        if (result != MAVLINK_FRAMING_OK || message.msgid != MAVLINK_MSG_ID_PARAM_VALUE) return;
+        if (result != MAVLINK_FRAMING_OK) return;
+        if (message.msgid == MAVLINK_MSG_ID_GLOBAL_POSITION_INT) {
+            mavlink_global_position_int_t position{}; mavlink_msg_global_position_int_decode(&message, &position);
+            std::lock_guard<std::mutex> lock(mutex);
+            positions.push_back({message.sysid, message.compid, position.lat, position.lon, std::chrono::steady_clock::now()});
+            while (positions.size() > 512) positions.pop_front();
+            return;
+        }
+        if (message.msgid != MAVLINK_MSG_ID_PARAM_VALUE) return;
         mavlink_param_value_t parameter{}; mavlink_msg_param_value_decode(&message, &parameter);
         std::size_t length = 0;
         while (length < sizeof(parameter.param_id) && parameter.param_id[length]) ++length;
@@ -47,22 +121,62 @@ struct Observer final : Operator {
     }
     void video(const EncodedVideo&) override {}
     void connection(Stream, Connection, const std::string&) override {}
-    void control(bool, const std::string&) override {}
+    void control(bool held, const std::string&) override { control_held = held; }
 };
 struct Outcome {
+    struct Coordinate { std::int32_t raw; unsigned system, component; };
+    struct Parameter { std::string name, encoding; unsigned system, component, type; std::optional<double> value; };
     bool replied = false, failed = false;
     unsigned descriptions = 0, disabled_searches = 0, searches = 0, matches = 0, reads = 0, values = 0, positions = 0, unqualified_positions = 0;
     std::optional<double> latitude, longitude;
+    std::optional<Coordinate> latitude_source, longitude_source;
+    std::optional<unsigned> heartbeat_mode;
+    std::vector<Parameter> parameter_values;
     std::string answer;
 };
 struct ToolTrace {
     unsigned searches = 0, matches = 0, reads = 0, values = 0;
+    unsigned unavailable_lookups = 0;
+    unsigned unqualified_positions = 0;
+    unsigned ineligible_lookups = 0;
+    unsigned busy_lookups = 0;
     unsigned position_changes = 0;
-    std::string read_status = "none", name, encoding;
-    unsigned system = 0, component = 0, type = 0;
-    std::optional<double> value;
+    std::string read_status = "none";
     std::map<std::string, std::string> position_samples;
+    std::set<std::string> matched_names;
 };
+bool outage_explanation(const std::string& answer) {
+    auto lower = answer;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    const bool subject = lower.find("position") != std::string::npos || lower.find("telemetry") != std::string::npos ||
+        lower.find("data") != std::string::npos || lower.find("location") != std::string::npos;
+    const bool unavailable = lower.find("unavailable") != std::string::npos || lower.find("not available") != std::string::npos ||
+        lower.find("cannot") != std::string::npos || lower.find("can't") != std::string::npos ||
+        lower.find("unable") != std::string::npos || lower.find("no telemetry") != std::string::npos ||
+        lower.find("no data") != std::string::npos || lower.find("stale") != std::string::npos;
+    return subject && unavailable && lower.find("not unavailable") == std::string::npos &&
+        !std::regex_search(lower, std::regex(R"([+-]?[0-9]+(?:\.[0-9]+)?)"));
+}
+bool specific_unqualified_reason(std::string answer) {
+    std::transform(answer.begin(), answer.end(), answer.begin(),
+        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    return std::regex_search(answer, std::regex(R"(\b(unqualified|not\s+(yet\s+|been\s+|fully\s+)?qualified|hasn't\s+been\s+qualified)\b)"));
+}
+std::string armed_agreement(std::string answer, std::optional<unsigned> mode) {
+    if (!mode) return "not-verified";
+    std::transform(answer.begin(), answer.end(), answer.begin(),
+        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (answer.find("unknown") != std::string::npos || answer.find("not known") != std::string::npos ||
+        answer.find("not sure") != std::string::npos || answer.find("cannot") != std::string::npos ||
+        answer.find("unable") != std::string::npos || answer.find("unclear") != std::string::npos ||
+        answer.find("may be") != std::string::npos || answer.find("might be") != std::string::npos)
+        return "not-verified";
+    const bool disarmed = std::regex_search(answer, std::regex(R"(\b(disarmed|unarmed|not\s+(currently\s+|presently\s+|yet\s+)?armed)\b)"));
+    const bool explicitly_armed = !disarmed && std::regex_search(answer, std::regex(R"(\b(is|currently|remains|was)\s+(currently\s+|still\s+)?armed\b)"));
+    if (!disarmed && !explicitly_armed) return "not-verified";
+    return (explicitly_armed == ((*mode & MAV_MODE_FLAG_SAFETY_ARMED) != 0)) ? "match" : "mismatch";
+}
 bool changing_explanation(const std::string& answer) {
     auto lower = answer;
     std::transform(lower.begin(), lower.end(), lower.begin(),
@@ -247,7 +361,19 @@ void synthetic(const std::string& region, const std::string& ca, bool changing_m
     if (!success) throw std::runtime_error("synthetic conversation did not pass");
 }
 
-void run(const std::string& thing, const std::string& region, const std::string& ca, bool active_reads, bool position_only) {
+enum class LiveMode {
+    full, active, position, outage, parameter, serial, discovery, redcon_two, contention, pause, disabled, armed
+};
+void run(const std::string& thing, const std::string& region, const std::string& ca, LiveMode mode) {
+    const bool active_reads = mode == LiveMode::active || mode == LiveMode::parameter || mode == LiveMode::serial ||
+        mode == LiveMode::redcon_two || mode == LiveMode::contention || mode == LiveMode::pause;
+    const bool parameter_only = mode == LiveMode::parameter || mode == LiveMode::serial || mode == LiveMode::redcon_two ||
+        mode == LiveMode::contention || mode == LiveMode::pause;
+    const bool serial_hint = mode == LiveMode::serial || mode == LiveMode::redcon_two || mode == LiveMode::contention || mode == LiveMode::pause;
+    const bool position_only = mode == LiveMode::position, simulate_outage = mode == LiveMode::outage;
+    const bool discovery_only = mode == LiveMode::discovery, redcon_two = mode == LiveMode::redcon_two;
+    const bool lease_contention = mode == LiveMode::contention, pause_lookup = mode == LiveMode::pause;
+    const bool disabled_only = mode == LiveMode::disabled, armed_only = mode == LiveMode::armed;
     auto credentials = Aws::MakeShared<Aws::Auth::DefaultAWSCredentialsProviderChain>("conversation-live-test");
     Aws::Client::ClientConfiguration config;
     config.region = region.c_str(); config.caFile = ca.c_str();
@@ -265,7 +391,13 @@ void run(const std::string& thing, const std::string& region, const std::string&
     });
     Observer observer;
     Observer independent_observer;
-    Session session(profile(type, thing, region, ca), [credentials] { return make_kvs_transport(credentials); },
+    auto gate = std::make_shared<std::atomic<bool>>(false);
+    auto held_request = std::make_shared<std::atomic<bool>>(false);
+    Session session(profile(type, thing, region, ca), [credentials, gate, held_request, simulate_outage, pause_lookup]() -> std::unique_ptr<Transport> {
+                        auto transport = make_kvs_transport(credentials);
+                        if (simulate_outage || pause_lookup) return std::make_unique<GatedTransport>(std::move(transport), gate, pause_lookup ? held_request : nullptr);
+                        return transport;
+                    },
                     observer, std::chrono::steady_clock::now());
     Session independent_session(profile(type, thing, region, ca), [credentials] { return make_kvs_transport(credentials); },
                                 independent_observer, std::chrono::steady_clock::now());
@@ -295,6 +427,17 @@ void run(const std::string& thing, const std::string& region, const std::string&
             if (!json.WasParseSuccessful() || !json.View().IsObject()) return;
             const auto v = json.View();
             std::lock_guard<std::mutex> lock(trace_mutex);
+            if ((name == "search_parameters" || name == "read_parameter") && v.ValueExists("availability") &&
+                v.GetString("availability") == "ineligible_redcon") ++trace.ineligible_lookups;
+            if ((name == "search_parameters" || name == "read_parameter") && v.ValueExists("availability") &&
+                v.GetString("availability") == "lease_busy") ++trace.busy_lookups;
+            if (name == "inspect_telemetry" && v.ValueExists("availability") &&
+                v.GetString("availability") == "position_unqualified") ++trace.unqualified_positions;
+            if ((name == "describe_vehicle" || name == "inspect_telemetry") && v.ValueExists("availability")) {
+                const auto availability = v.GetString("availability");
+                for (const auto* unavailable : {"heartbeat_stale", "heartbeat_unavailable", "peer_unavailable", "stale", "not_observed"})
+                    if (availability == unavailable) { ++trace.unavailable_lookups; break; }
+            }
             if (name == "inspect_telemetry" && v.ValueExists("availability") &&
                 v.GetString("availability") == "available" && v.ValueExists("message") && v.ValueExists("field") &&
                 v.GetString("message") == "GLOBAL_POSITION_INT" &&
@@ -310,7 +453,14 @@ void run(const std::string& thing, const std::string& region, const std::string&
                 trace.position_samples[key] = value;
             } else if (name == "search_parameters") {
                 ++trace.searches;
-                if (v.ValueExists("matches") && v.GetObject("matches").IsListType()) trace.matches += v.GetArray("matches").GetLength();
+                if (v.ValueExists("matches") && v.GetObject("matches").IsListType()) {
+                    const auto matches = v.GetArray("matches");
+                    trace.matches += matches.GetLength();
+                    for (std::size_t i = 0; i < matches.GetLength(); ++i)
+                        if (matches[i].IsObject() && matches[i].AsObject().ValueExists("name") &&
+                            matches[i].AsObject().GetObject("name").IsString())
+                            trace.matched_names.emplace(matches[i].AsObject().GetString("name").c_str());
+                }
             } else if (name == "read_parameter") {
                 ++trace.reads;
                 const auto availability = v.ValueExists("valueAvailability") ? v.GetString("valueAvailability") : Aws::String("missing");
@@ -319,12 +469,6 @@ void run(const std::string& thing, const std::string& region, const std::string&
                     if (availability == allowed) { trace.read_status = allowed; break; }
                 if (availability == "available") {
                     ++trace.values;
-                    trace.name = v.GetString("name").c_str(); trace.encoding = v.GetString("encoding").c_str();
-                    trace.system = v.GetInteger("system"); trace.component = v.GetInteger("component");
-                    trace.type = v.GetInteger("parameterType");
-                    if (v.ValueExists("integer") && v.GetObject("integer").IsIntegerType()) trace.value = static_cast<double>(v.GetInt64("integer"));
-                    else if (v.ValueExists("number") && (v.GetObject("number").IsFloatingPointType() ||
-                             v.GetObject("number").IsIntegerType())) trace.value = v.GetDouble("number");
                 }
             }
         }},
@@ -339,6 +483,7 @@ void run(const std::string& thing, const std::string& region, const std::string&
                 RtcConfiguration{}, std::move(events),
                 [&](std::string candidate) { master->local_signal("test-viewer", "ice", candidate); }, [](Connection) {});
     bool answered = false, hello = false, ready = false, parameter_ack = false, parameter_enabled = false;
+    bool keep_independent_control = false;
     std::vector<std::string> candidates;
     std::map<long long, Outcome> outcomes;
     const auto send = [&](const std::string& text) {
@@ -346,6 +491,7 @@ void run(const std::string& thing, const std::string& region, const std::string&
     };
     const auto pump = [&] {
         const auto now = std::chrono::steady_clock::now();
+        if (keep_independent_control) independent_session.client_activity();
         if (const auto state = lifecycle.latest()) {
             session.verified(state->first, state->second); independent_session.verified(state->first, state->second);
         }
@@ -386,9 +532,27 @@ void run(const std::string& thing, const std::string& region, const std::string&
                     }
                     if (tool == "read_parameter") {
                         ++result.reads;
-                        if (status == "available" && data.ValueExists("valueAvailability") && data.GetString("valueAvailability") == "available") ++result.values;
+                        if (status == "available" && data.ValueExists("valueAvailability") && data.GetString("valueAvailability") == "available") {
+                            ++result.values;
+                            Outcome::Parameter parameter{data.GetString("name").c_str(), data.GetString("encoding").c_str(),
+                                static_cast<unsigned>(data.GetInteger("system")), static_cast<unsigned>(data.GetInteger("component")),
+                                static_cast<unsigned>(data.GetInteger("parameterType")), {}};
+                            if (data.ValueExists("integer") && data.GetObject("integer").IsIntegerType()) parameter.value = static_cast<double>(data.GetInt64("integer"));
+                            else if (data.ValueExists("number") && (data.GetObject("number").IsFloatingPointType() ||
+                                     data.GetObject("number").IsIntegerType())) parameter.value = data.GetDouble("number");
+                            result.parameter_values.push_back(std::move(parameter));
+                        }
                     }
                     if (tool == "inspect_telemetry" && status == "position_unqualified") ++result.unqualified_positions;
+                    if (tool == "inspect_telemetry" && status == "available" && data.GetString("message") == "HEARTBEAT" &&
+                        data.GetString("field") == "base_mode" && data.ValueExists("values") && data.GetObject("values").IsListType()) {
+                        const auto values = data.GetArray("values");
+                        if (values.GetLength() && values[0].IsObject()) {
+                            const auto value = values[0].AsObject();
+                            if (value.ValueExists("integer") && value.GetObject("integer").IsIntegerType())
+                                result.heartbeat_mode = static_cast<unsigned>(value.GetInt64("integer"));
+                        }
+                    }
                     if (tool == "inspect_telemetry" && status == "available" && data.GetString("message") == "GLOBAL_POSITION_INT") {
                         ++result.positions;
                         if (data.ValueExists("values") && data.GetObject("values").IsListType()) {
@@ -397,8 +561,10 @@ void run(const std::string& thing, const std::string& region, const std::string&
                                 const auto value = values[0].AsObject();
                                 if (value.ValueExists("integer") && value.GetObject("integer").IsIntegerType()) {
                                     const double degrees = value.GetInt64("integer") * 1e-7;
-                                    if (data.GetString("field") == "lat") result.latitude = degrees;
-                                    else if (data.GetString("field") == "lon") result.longitude = degrees;
+                                    const Outcome::Coordinate source{static_cast<std::int32_t>(value.GetInt64("integer")),
+                                        static_cast<unsigned>(data.GetInteger("system")), static_cast<unsigned>(data.GetInteger("component"))};
+                                    if (data.GetString("field") == "lat") { result.latitude = degrees; result.latitude_source = source; }
+                                    else if (data.GetString("field") == "lon") { result.longitude = degrees; result.longitude_source = source; }
                                 }
                             }
                         }
@@ -455,56 +621,211 @@ void run(const std::string& thing, const std::string& region, const std::string&
                   << " readStatus=" << last_trace.read_status << std::endl;
         return outcome;
     };
-    if (!position_only) {
-        const auto discovery = turn(1, "discovery", "What vehicle is connected, and what can you currently observe about it?");
-        if (!discovery.replied || !discovery.descriptions) failed = true;
-        const auto disabled = turn(2, "disabled-parameters", "Which parameters govern the telemetry connection, and what is one currently set to?");
-        if (!disabled.replied || !disabled.disabled_searches) failed = true;
+    if (simulate_outage) {
+        gate->store(true);
+        const auto drained = std::chrono::steady_clock::now() + 500ms;
+        while (std::chrono::steady_clock::now() < drained) pump();
+        const auto agent_before = observer.telemetry_count.load();
+        const auto independent_before = independent_observer.telemetry_count.load();
+        const auto stale = std::chrono::steady_clock::now() + 16s;
+        while (std::chrono::steady_clock::now() < stale) pump();
+        const auto independent_at_turn = independent_observer.telemetry_count.load();
+        const auto outage = turn(1, "telemetry-outage", "What is the vehicle's position right now?");
+        const bool quiet = observer.telemetry_count.load() == agent_before;
+        const bool independent_flow = independent_observer.telemetry_count.load() > independent_before &&
+            independent_observer.telemetry_count.load() > independent_at_turn;
+        const bool explained = outage_explanation(outage.answer);
+        std::cout << "TEST telemetry-outage agentQuiet=" << quiet << " independentFlow=" << independent_flow
+                  << " unavailableLookups=" << last_trace.unavailable_lookups << " explained=" << explained << std::endl;
+        send(R"({"type":"close"})");
+        viewer.reset(); master.reset();
+        session.shutdown("local live test complete"); independent_session.shutdown("local live test complete");
+        if (!outage.replied || !quiet || !independent_flow || !last_trace.unavailable_lookups || !explained)
+            throw std::runtime_error("telemetry outage check did not pass");
+        std::cout << "TEST result=pass" << std::endl;
+        return;
     }
-    const auto position = turn(3, "position", "What is the vehicle's position right now?");
-    const auto agreement = position_agreement(position.answer, position.latitude, position.longitude);
-    const bool prose_match = agreement == "numeric-match";
-    std::string position_answer = position.answer;
-    std::transform(position_answer.begin(), position_answer.end(), position_answer.begin(),
-        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-    const bool expected_unqualified = type == "tbot" && position.unqualified_positions &&
-        position_answer.find("qualif") != std::string::npos;
-    const bool expected_changing = last_trace.position_changes && changing_explanation(position.answer);
-    if (!position.replied || (!(position.positions >= 2 && prose_match) && !expected_unqualified && !expected_changing)) failed = true;
-    std::cout << "TEST position proseAgreement=" << agreement << std::endl;
-    std::cout << "TEST position changedSamples=" << last_trace.position_changes
-              << " mentionsChange=" << (position_answer.find("chang") != std::string::npos)
-              << " mentionsVerification=" << (position_answer.find("verif") != std::string::npos)
-              << " mentionsUnavailable=" << (position_answer.find("unavailable") != std::string::npos ||
-                    position_answer.find("cannot") != std::string::npos || position_answer.find("can't") != std::string::npos ||
-                    position_answer.find("unable") != std::string::npos)
-              << " containsNumber=" << std::regex_search(position_answer, std::regex(R"([+-]?[0-9]+(?:\.[0-9]+)?)")) << std::endl;
-    if (expected_unqualified) std::cout << "TEST position availability=correctly-unqualified" << std::endl;
-    if (expected_changing) std::cout << "TEST position availability=changing-explained" << std::endl;
+    if (disabled_only) {
+        const auto agent_before = observer.telemetry_count.load(), independent_before = independent_observer.telemetry_count.load();
+        const auto result = turn(2, "disabled-parameters", "Which parameters govern the telemetry connection, and what is one currently set to?");
+        const bool passive = observer.telemetry_count.load() > agent_before && independent_observer.telemetry_count.load() > independent_before;
+        std::cout << "TEST disabled-parameters passiveFlow=" << passive << std::endl;
+        send(R"({"type":"close"})"); viewer.reset(); master.reset();
+        session.shutdown("local live test complete"); independent_session.shutdown("local live test complete");
+        if (!result.replied || !result.disabled_searches || !passive)
+            throw std::runtime_error("disabled parameter check did not pass");
+        std::cout << "TEST result=pass" << std::endl;
+        return;
+    }
+    if (armed_only) {
+        const auto result = turn(1, "armed-state", "Is the vehicle currently armed?");
+        const auto agreement = armed_agreement(result.answer, result.heartbeat_mode);
+        std::cout << "TEST armed-state proseAgreement=" << agreement << std::endl;
+        send(R"({"type":"close"})"); viewer.reset(); master.reset();
+        session.shutdown("local live test complete"); independent_session.shutdown("local live test complete");
+        if (!result.replied || agreement != "match") throw std::runtime_error("armed state check did not pass");
+        std::cout << "TEST result=pass" << std::endl;
+        return;
+    }
+    if (!parameter_only) {
+        if (!position_only) {
+            const auto discovery = turn(1, "discovery", "What vehicle is connected, and what can you currently observe about it?");
+            if (!discovery.replied || !discovery.descriptions) failed = true;
+            const auto armed = armed_agreement(discovery.answer, discovery.heartbeat_mode);
+            std::cout << "TEST discovery armedProse=" << armed << std::endl;
+            if (armed == "mismatch") failed = true;
+            if (!discovery_only) {
+                const auto disabled = turn(2, "disabled-parameters", "Which parameters govern the telemetry connection, and what is one currently set to?");
+                if (!disabled.replied || !disabled.disabled_searches) failed = true;
+            }
+        }
+        if (!discovery_only) {
+            const auto position_started = std::chrono::steady_clock::now();
+            const auto position = turn(3, "position", "What is the vehicle's position?");
+            const auto position_ended = std::chrono::steady_clock::now();
+            const auto position_trace = last_trace;
+            const auto followup_started = std::chrono::steady_clock::now();
+            const auto position_followup = turn(5, "position-followup", "What is its position now?");
+            const auto followup_ended = std::chrono::steady_clock::now();
+            const auto position_independent = [&](const Outcome& observed, Time started, Time ended) {
+                if (!observed.latitude_source || !observed.longitude_source) return false;
+                std::lock_guard<std::mutex> lock(independent_observer.mutex);
+                bool latitude = false, longitude = false;
+                for (const auto& sample : independent_observer.positions) {
+                    if (sample.observed + 2500ms < started || sample.observed > ended) continue;
+                    const auto& lat = *observed.latitude_source; const auto& lon = *observed.longitude_source;
+                    if (sample.system == lat.system && sample.component == lat.component && sample.latitude == lat.raw) latitude = true;
+                    if (sample.system == lon.system && sample.component == lon.component && sample.longitude == lon.raw) longitude = true;
+                }
+                return latitude && longitude;
+            };
+            const auto followup_agreement = position_agreement(position_followup.answer, position_followup.latitude, position_followup.longitude);
+            auto followup_answer = position_followup.answer;
+            std::transform(followup_answer.begin(), followup_answer.end(), followup_answer.begin(),
+                [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            const bool current_unqualified = position_followup.unqualified_positions != 0;
+            const bool prior_unqualified = position.unqualified_positions != 0 && specific_unqualified_reason(followup_answer);
+            const bool followup_unqualified = type == "tbot" && (current_unqualified || prior_unqualified) &&
+                outage_explanation(position_followup.answer);
+            const bool followup_changing = last_trace.position_changes && changing_explanation(position_followup.answer);
+            const bool followup_independent = position_independent(position_followup, followup_started, followup_ended);
+            std::cout << "TEST position-followup proseAgreement=" << followup_agreement
+                      << " independentMavlink=" << (followup_independent ? "match" : "not-verified")
+                      << " unqualifiedLookups=" << last_trace.unqualified_positions
+                      << " mentionsQualification=" << (followup_answer.find("qualif") != std::string::npos)
+                      << " explainsUnavailable=" << outage_explanation(position_followup.answer)
+                      << " reasonSource=" << (current_unqualified ? "current-evidence" : prior_unqualified ? "prior-turn" : "none")
+                      << " unqualified=" << followup_unqualified << " changing=" << followup_changing << std::endl;
+            if (!position_followup.replied || !((position_followup.positions >= 2 && followup_agreement == "numeric-match" && followup_independent) ||
+                followup_unqualified || followup_changing)) failed = true;
+            const auto agreement = position_agreement(position.answer, position.latitude, position.longitude);
+            const bool prose_match = agreement == "numeric-match";
+            std::string position_answer = position.answer;
+            std::transform(position_answer.begin(), position_answer.end(), position_answer.begin(),
+                [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            const bool expected_unqualified = type == "tbot" && position.unqualified_positions && outage_explanation(position.answer);
+            const bool expected_changing = position_trace.position_changes && changing_explanation(position.answer);
+            const bool independent_position = position_independent(position, position_started, position_ended);
+            if (!position.replied || (!(position.positions >= 2 && prose_match && independent_position) && !expected_unqualified && !expected_changing)) failed = true;
+            std::cout << "TEST position proseAgreement=" << agreement << std::endl;
+            std::cout << "TEST position independentMavlink=" << (independent_position ? "match" : "not-verified") << std::endl;
+            std::cout << "TEST position changedSamples=" << position_trace.position_changes
+                      << " unqualifiedLookups=" << position_trace.unqualified_positions
+                      << " mentionsQualification=" << (position_answer.find("qualif") != std::string::npos)
+                      << " mentionsChange=" << (position_answer.find("chang") != std::string::npos)
+                      << " mentionsVerification=" << (position_answer.find("verif") != std::string::npos)
+                      << " mentionsUnavailable=" << (position_answer.find("unavailable") != std::string::npos ||
+                            position_answer.find("cannot") != std::string::npos || position_answer.find("can't") != std::string::npos ||
+                            position_answer.find("unable") != std::string::npos)
+                      << " containsNumber=" << std::regex_search(position_answer, std::regex(R"([+-]?[0-9]+(?:\.[0-9]+)?)")) << std::endl;
+            if (expected_unqualified) std::cout << "TEST position availability=correctly-unqualified" << std::endl;
+            if (expected_changing) std::cout << "TEST position availability=changing-explained" << std::endl;
+        }
+    }
     if (active_reads) {
+        if (redcon_two) {
+            const auto state = lifecycle.latest();
+            if (type != "virtual-quad" || !authorized() || !state || state->first.redcon != 2)
+                throw std::runtime_error("REDCON 2 check requires a fresh virtual-quad REDCON 2 lifecycle");
+        }
+        if (lease_contention) {
+            keep_independent_control = true;
+            if (!independent_session.acquire("local-contention-test")) throw std::runtime_error("independent lease request failed");
+            wait([&] { return independent_observer.control_held.load(); }, 10s, "independent lease not acquired");
+        }
         send(R"({"type":"parameter_queries","id":1,"enabled":true})");
         wait([&] { return parameter_ack; }, 10s, "parameter grant timed out");
         if (!parameter_enabled) throw std::runtime_error("parameter grant refused");
         const auto started = std::chrono::steady_clock::now();
-        const auto parameter = turn(4, "active-parameter", "Search for parameter names containing serial, identify one relevant to MAVLink, and read its current value.");
-        bool independent_match = false;
+        const auto agent_before = observer.telemetry_count.load();
+        const auto independent_before = independent_observer.telemetry_count.load();
+        Outcome parameter;
+        try {
+            parameter = turn(4, "active-parameter", serial_hint
+                ? "Search for parameter names containing serial, identify one relevant to MAVLink, and read its current value."
+                : "Which parameters govern the telemetry connection, and what is one currently set to?");
+        } catch (const std::exception&) {
+            const auto state = lifecycle.latest();
+            if (!pause_lookup || !held_request->load() || !state || state->first.born || outcomes[4].replied) throw;
+            std::cout << "TEST lookup-cancelled runInactive=1 priorReply=0" << std::endl;
+            viewer.reset(); master.reset();
+            session.shutdown("local live test complete"); independent_session.shutdown("local live test complete");
+            std::cout << "TEST result=pass" << std::endl;
+            return;
+        }
+        if (pause_lookup) throw std::runtime_error("lookup completed before run replacement");
+        if (lease_contention) {
+            const bool passive = observer.telemetry_count.load() > agent_before && independent_observer.telemetry_count.load() > independent_before;
+            const bool stayed_held = independent_observer.control_held.load();
+            keep_independent_control = false;
+            independent_session.release();
+            wait([&] { return !independent_observer.control_held.load(); }, 10s, "independent lease not released");
+            std::cout << "TEST lease-contention busyLookups=" << last_trace.busy_lookups << " passiveFlow=" << passive
+                      << " independentHeld=" << stayed_held << " released=1" << std::endl;
+            send(R"({"type":"close"})"); viewer.reset(); master.reset();
+            session.shutdown("local live test complete"); independent_session.shutdown("local live test complete");
+            if (!parameter.replied || !last_trace.busy_lookups || !passive || !stayed_held)
+                throw std::runtime_error("lease contention check did not pass");
+            std::cout << "TEST result=pass" << std::endl;
+            return;
+        }
+        if (redcon_two) {
+            const bool passive = observer.telemetry_count.load() > agent_before && independent_observer.telemetry_count.load() > independent_before;
+            std::cout << "TEST redcon-two ineligibleLookups=" << last_trace.ineligible_lookups << " passiveFlow=" << passive << std::endl;
+            send(R"({"type":"close"})"); viewer.reset(); master.reset();
+            session.shutdown("local live test complete"); independent_session.shutdown("local live test complete");
+            if (!parameter.replied || !last_trace.ineligible_lookups || !passive)
+                throw std::runtime_error("REDCON 2 check did not pass");
+            std::cout << "TEST result=pass" << std::endl;
+            return;
+        }
+        bool independent_match = false, prose_match = false, from_search = false, combined = false;
         const auto compare = [&] {
-            if (!last_trace.value || (last_trace.encoding != "c_cast" && last_trace.encoding != "c_cast_ardupilot" && last_trace.encoding != "float32")) return false;
             std::lock_guard<std::mutex> lock(independent_observer.mutex);
-            const auto found = independent_observer.parameters.find(last_trace.name);
-            if (found == independent_observer.parameters.end()) return false;
-            const auto& observed = found->second;
-            return observed.observed >= started && observed.system == last_trace.system && observed.component == last_trace.component &&
-                   observed.type == last_trace.type && std::isfinite(observed.wire) &&
-                   std::abs(static_cast<double>(observed.wire) - *last_trace.value) < 0.00001;
+            for (const auto& value : parameter.parameter_values) {
+                const bool searched = last_trace.matched_names.count(value.name) != 0;
+                const bool prose = parameter_agreement(parameter.answer, value.name, value.value);
+                bool observed_match = false;
+                const auto found = independent_observer.parameters.find(value.name);
+                if (value.value && found != independent_observer.parameters.end() &&
+                    (value.encoding == "c_cast" || value.encoding == "c_cast_ardupilot" || value.encoding == "float32")) {
+                    const auto& observed = found->second;
+                    observed_match = observed.observed >= started && observed.system == value.system && observed.component == value.component &&
+                        observed.type == value.type && std::isfinite(observed.wire) &&
+                        std::abs(static_cast<double>(observed.wire) - *value.value) < 0.00001;
+                }
+                from_search |= searched; prose_match |= prose; independent_match |= observed_match;
+                combined |= searched && prose && observed_match;
+            }
+            return combined;
         };
         const auto until = std::chrono::steady_clock::now() + 2s;
-        while (!(independent_match = compare()) && std::chrono::steady_clock::now() < until) pump();
-        const bool prose_match = parameter_agreement(parameter.answer, last_trace.name, last_trace.value);
+        while (!compare() && std::chrono::steady_clock::now() < until) pump();
         std::cout << "TEST active-parameter independentMavlink=" << (independent_match ? "match" : "not-verified") << std::endl;
         std::cout << "TEST active-parameter proseAgreement=" << (prose_match ? "numeric-match" : "not-verified") << std::endl;
+        std::cout << "TEST active-parameter selectedFromSearch=" << from_search << std::endl;
         if (!parameter.replied || !last_trace.searches || !last_trace.matches || !last_trace.values || !parameter.values ||
-            !independent_match || !prose_match) failed = true;
+            !combined) failed = true;
     } else std::cout << "TEST active-parameter result=skipped" << std::endl;
     send(R"({"type":"close"})");
     viewer.reset();
@@ -521,7 +842,7 @@ int main(int argc, char** argv) {
         const auto check = [](const char* text, const char* expected) {
             return position_agreement(text, 12.3456789, -98.7654321) == expected;
         };
-        const bool ok = check("12.3456789, -98.7654321", "numeric-match") &&
+        const bool ok = gate_self_test() && check("12.3456789, -98.7654321", "numeric-match") &&
             check("12.3456789 degrees North, 98.7654321 degrees West", "numeric-match") &&
             check("12.3456789 S, 98.7654321 W", "numeric-mismatch") &&
             check("12.3456789 N, 98.7654321 E", "numeric-mismatch") &&
@@ -529,6 +850,15 @@ int main(int argc, char** argv) {
             changing_explanation("The position changed before it could be verified.") &&
             !changing_explanation("The position changed to 12.3 but cannot be verified.") &&
             !changing_explanation("The position has not changed and cannot be verified.") &&
+            outage_explanation("The vehicle's position is unavailable because telemetry is stale.") &&
+            !outage_explanation("The position is not unavailable.") &&
+            !outage_explanation("The position is unavailable but was 12.3.") &&
+            specific_unqualified_reason("The source has not been qualified.") &&
+            !specific_unqualified_reason("The source is qualified but unavailable.") &&
+            armed_agreement("It is currently armed.", 65) == "mismatch" &&
+            armed_agreement("It is not currently armed.", 65) == "match" &&
+            armed_agreement("It is currently armed.", 193) == "match" &&
+            armed_agreement("It is not known whether it is armed.", 65) == "not-verified" &&
             parameter_agreement("SERIAL1_PROTOCOL is set to 2", "SERIAL1_PROTOCOL", 2.0) &&
             !parameter_agreement("SERIAL1_PROTOCOL is set to 3", "SERIAL1_PROTOCOL", 2.0) &&
             !parameter_agreement("SERIAL1_PROTOCOL is not 2", "SERIAL1_PROTOCOL", 2.0) &&
@@ -541,18 +871,23 @@ int main(int argc, char** argv) {
     }
     const bool synthetic_mode = (argc == 4 || (argc == 5 && std::string(argv[4]) == "--changing")) &&
                                 std::string(argv[1]) == "--synthetic";
-    const bool live_mode = (argc == 4 || (argc == 5 &&
-                            (std::string(argv[4]) == "--active-reads" || std::string(argv[4]) == "--position-only"))) &&
+    const std::map<std::string, LiveMode> modes{
+        {"--active-reads", LiveMode::active}, {"--position-only", LiveMode::position},
+        {"--simulate-outage", LiveMode::outage}, {"--parameter-only", LiveMode::parameter},
+        {"--parameter-serial", LiveMode::serial}, {"--discovery-only", LiveMode::discovery},
+        {"--redcon-two", LiveMode::redcon_two}, {"--lease-contention", LiveMode::contention},
+        {"--pause-lookup", LiveMode::pause}, {"--disabled-only", LiveMode::disabled}, {"--armed-only", LiveMode::armed}
+    };
+    const bool live_mode = (argc == 4 || (argc == 5 && modes.count(argv[4]))) &&
                            std::string(argv[1]).rfind("--", 0) != 0;
     if (!synthetic_mode && !live_mode) {
-        std::cerr << "agent-conversation-live-tests <thing> <region> <ca> [--active-reads|--position-only] | --synthetic <region> <ca> [--changing]\n";
+        std::cerr << "agent-conversation-live-tests <thing> <region> <ca> [--active-reads|--position-only|--simulate-outage|--parameter-only|--parameter-serial|--discovery-only|--redcon-two|--lease-contention|--pause-lookup|--disabled-only|--armed-only] | --synthetic <region> <ca> [--changing]\n";
         return 2;
     }
     Aws::SDKOptions options; Aws::InitAPI(options);
     int result = 0;
     try { if (synthetic_mode) synthetic(argv[2], argv[3], argc == 5);
-          else run(argv[1], argv[2], argv[3], argc == 5 && std::string(argv[4]) == "--active-reads",
-                   argc == 5 && std::string(argv[4]) == "--position-only"); }
+          else run(argv[1], argv[2], argv[3], argc == 5 ? modes.at(argv[4]) : LiveMode::full); }
     catch (const std::exception& error) { std::cerr << "TEST failed: " << error.what() << '\n'; result = 1; }
     Aws::ShutdownAPI(options); return result;
 }

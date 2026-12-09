@@ -222,7 +222,8 @@ just agent::run <registered-device-id> --region eu-central-1 --local-chat
 ```
 
 Start Office with `just office::dev`, open the same device at
-`http://localhost:5173/`, and select **Use local agent** near Agent chat.
+`http://localhost:5173/`, open **Debug**, and select **Use local agent** in the
+Agent panel beside the MAVLink diagnostics.
 The selection is available only in the local development server. The local
 agent listens for signaling on `127.0.0.1:8765`, accepts only the Office
 development origins on port 5173, and uses a fresh local run identity. The
@@ -248,8 +249,10 @@ session, and configured harness; it does not use or replace Office's Cognito
 session. It reports elapsed time, telemetry-message counts, tool counts, and
 pass/fail without printing questions, answers, coordinates, parameter names,
 or values. Telemetry counts indicate progress during each turn; they do not
-prove uninterrupted traffic or exercise the QGroundControl UI. Position prose
-is checked for numeric agreement with telemetry. To include a real parameter lookup,
+prove uninterrupted traffic or exercise the QGroundControl UI. A position question
+and follow-up are checked for numeric agreement with cited telemetry and an
+independent MAVLink sample received near the turn. Matching values and source IDs
+do not prove that the two sessions received the same packet. To include a real parameter lookup,
 explicitly add `--active-reads`; the runner compares its source, type and value
 with an independent MAVLink observation and checks the value in the reply.
 These conservative checks may reject valid wording and cannot verify every
@@ -257,11 +260,47 @@ model claim. A parameter lookup can acquire a control lease; releasing the
 lease can stop or land the vehicle. The live test uses AWS and is not part of
 CTest.
 
+For `HEARTBEAT.base_mode`, the telemetry tool includes an `armed` boolean
+derived from the MAVLink safety-armed bit alongside the raw value. This gives
+the model an explicit interpretation; it does not guarantee that its prose
+agrees with the evidence.
+An unqualified position lookup includes the reason the source is unavailable
+for a current-position answer; it does not expose a coordinate from that source.
+When that result is cited, Office displays the qualification reason alongside
+the model's reply, including when the model uses more general wording.
+
 For position, the runner also accepts a conservative unavailable explanation
 when its observed position samples changed during the turn. It reports this
 separately from a numerical match; its wording check cannot prove the whole
 reply is supported.
 Use `--position-only` to run just the position check without active reads.
+Use `--discovery-only` to run the passive discovery question alone.
+Use `--armed-only` to compare a current armed-state reply with its heartbeat
+evidence; its conservative wording check may reject valid wording.
+Use `--parameter-only` to run just the enabled parameter check; like
+`--active-reads`, it can acquire and release a control lease.
+For diagnosis, `--parameter-serial` runs the enabled check with a serial-link
+hint; it can also acquire and release a lease and is a different question.
+For virtual quad at REDCON 2, `--redcon-two` checks that an enabled parameter
+request is denied as ineligible while both observers continue to receive data.
+It enables parameter queries, so use it only at the stated REDCON: a free lease
+can otherwise be acquired and released.
+`--lease-contention` acquires an independent control lease, requests a
+parameter lookup through the test conversation, checks for a busy refusal and
+continuing telemetry, then releases the independent lease. Releasing it can
+stop or land the vehicle; run it only on a secured device.
+`--pause-lookup` is an interactive run-replacement diagnostic: it holds the
+test agent's outgoing parameter requests, prints `lookup-pending=1`, and
+expects the operator to stop the run while the query is pending. It can acquire
+and release a control lease. A passed cancellation only checks the old run;
+separately start a fresh run and check that old grants and results do not carry
+over. `--disabled-only` checks the default-disabled query behavior on a fresh
+conversation without acquiring a lease.
+Use `--simulate-outage` to drop inbound telemetry only inside the local test
+agent after the chat connects. The independent observer continues receiving
+device telemetry while the test waits for cached data to expire and checks the
+agent's explanation. This mode does not request parameter queries or control;
+its conservative wording check cannot prove every model claim.
 
 Chat reports fixed categories for invalid model replies, evidence that could
 not be verified, provider unavailability, and interrupted work. An older

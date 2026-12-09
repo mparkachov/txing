@@ -93,7 +93,11 @@ std::string HarnessTools::invoke(const std::string& name, const std::string& inp
         const auto now = std::chrono::steady_clock::now();
         const auto sample = session_.discovery().telemetry(message.c_str(), field.c_str(), now, 2500ms);
         auto result = state(sample.availability.c_str());
-        if (sample.availability != "available") return json(result);
+        if (sample.availability != "available") {
+            if (sample.availability == "position_unqualified")
+                result.WithString("reason", "This position source has not been qualified for current-position answers.");
+            return json(result);
+        }
         result.WithString("message", message).WithString("field", field).WithInteger("system", sample.system)
             .WithInteger("component", sample.component).WithInt64("ageMs", age(now, sample.received));
         if (message == "GLOBAL_POSITION_INT") result.WithInt64("heartbeatAgeMs", age(now, sample.heartbeat_received));
@@ -107,16 +111,31 @@ std::string HarnessTools::invoke(const std::string& name, const std::string& inp
                     result.WithDouble("degrees", static_cast<double>(*raw) * 1e-7);
             }
         }
-        if (message == "HEARTBEAT" && field == "base_mode") result.WithString("interpretation", "bit 128 indicates armed");
+        if (message == "HEARTBEAT" && field == "base_mode") {
+            result.WithString("interpretation", "bit 128 indicates armed");
+            if (sample.values.size() == 1) {
+                if (const auto* raw = std::get_if<std::uint64_t>(&sample.values[0]))
+                    result.WithBool("armed", (*raw & MAV_MODE_FLAG_SAFETY_ARMED) != 0);
+            }
+        }
         return json(result);
     }
     if (name != "search_parameters" && name != "read_parameter") return json(state("unknown_tool"));
     const bool search = name == "search_parameters";
     const char* key = search ? "query" : "name";
-    if (!keys(request, {key}) || !request.ValueExists(key) || !request.GetObject(key).IsString()) return json(state("invalid_request"));
+    if (!(search ? keys(request, {key, "offset"}) : keys(request, {key})) ||
+        !request.ValueExists(key) || !request.GetObject(key).IsString() ||
+        (request.ValueExists("offset") && (!request.GetObject("offset").IsIntegerType() ||
+         request.GetInt64("offset") < 0 || request.GetInt64("offset") > 4096))) return json(state("invalid_request"));
     const auto argument = request.GetString(key);
+    const auto offset = request.ValueExists("offset") ? static_cast<std::size_t>(request.GetInt64("offset")) : 0;
     if ((!search && argument.empty()) || argument.size() > (search ? 64u : 16u)) return json(state("invalid_request"));
-    if (!grant_ || session_.parameter_query_status(grant_) == "disabled") return json(state("parameter_queries_disabled"));
+    const auto status = grant_ ? session_.parameter_query_status(grant_) : "disabled";
+    if (status == "disabled") return json(state("parameter_queries_disabled"));
+    if (!search && !searched_names_.count(argument.c_str())) {
+        if (status != "ready") return json(state(status.c_str()));
+        return json(state("search_required").WithString("reason", "Search for this name and select an exact returned match before reading it."));
+    }
     const bool queued = search ? session_.search_parameters(grant_, argument.c_str()) : session_.query_parameters(grant_, argument.c_str());
     if (!queued) return json(state("query_unavailable"));
     while (valid_() && std::chrono::steady_clock::now() < deadline_) {
@@ -127,14 +146,20 @@ std::string HarnessTools::invoke(const std::string& name, const std::string& inp
             if (search) {
                 result.WithBool("complete", value->inventory.complete).WithBool("inconsistent", value->inventory.inconsistent)
                       .WithBool("limitExceeded", value->inventory.limit_exceeded);
-                const auto count = std::min<std::size_t>(value->inventory.entries.size(), 128);
+                const auto start = std::min(offset, value->inventory.entries.size());
+                const auto count = std::min<std::size_t>(value->inventory.entries.size() - start, 64);
                 Aws::Utils::Array<JsonValue> entries(count);
                 const auto now = std::chrono::steady_clock::now();
                 for (std::size_t i = 0; i < count; ++i) {
-                    const auto& entry = value->inventory.entries[i]; JsonValue item;
+                    const auto& entry = value->inventory.entries[start + i]; JsonValue item;
                     item.WithString("name", entry.name.c_str()).WithInt64("ageMs", age(now, entry.received)); entries[i] = std::move(item);
+                    if (value->availability == "available" || value->availability == "partial") searched_names_.insert(entry.name);
                 }
-                result.WithArray("matches", std::move(entries)).WithBool("matchesTruncated", count < value->inventory.entries.size());
+                const bool more = start + count < value->inventory.entries.size();
+                result.WithArray("matches", std::move(entries)).WithBool("matchesTruncated", more);
+                if (more) result.WithInt64("nextOffset", static_cast<long long>(start + count));
+                if (!argument.empty() && offset == 0 && count == 0 && (value->availability == "available" || value->availability == "partial"))
+                    result.WithString("searchAdvice", "No names matched. Try a different short substring, or an empty query to browse reported names.");
             } else if (value->value) {
                 result.WithString("name", value->value->name.c_str()).WithInteger("parameterType", value->value->type)
                     .WithInt64("ageMs", age(std::chrono::steady_clock::now(), value->value->received))

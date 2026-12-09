@@ -153,6 +153,8 @@ test('TBot badges, chat and timeout follow the verified running agent with video
   expect(markup).toContain('Connecting…')
   expect(markup).not.toContain('<h2')
   expect(markup).not.toContain('>Connect</button>')
+  expect(markup).not.toContain('Enable parameter queries')
+  expect(markup).not.toContain('Use local agent')
   expect(markup).toContain('<input type="text" aria-label="Message to the agent"')
   expect(markup).toContain('type="submit" class="agent-chat-send" aria-label="Send message"')
   expect(chat({ active: false, label: 'starting' })).toBe('')

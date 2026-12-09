@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <map>
 using namespace txing::agent;
 using namespace std::chrono_literals;
@@ -141,7 +142,8 @@ void parameter_tools_authority() {
     };
     tick(); REQUIRE(links.size() == 1);
     mavlink_message_t heartbeat{};
-    mavlink_msg_heartbeat_pack(1, 1, &heartbeat, MAV_TYPE_QUADROTOR, MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 0, MAV_STATE_ACTIVE);
+    mavlink_msg_heartbeat_pack(1, 1, &heartbeat, MAV_TYPE_QUADROTOR, MAV_AUTOPILOT_ARDUPILOTMEGA,
+                               MAV_MODE_FLAG_MANUAL_INPUT_ENABLED | MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, MAV_STATE_ACTIVE);
     Bytes bytes(MAVLINK_MAX_PACKET_LEN); bytes.resize(mavlink_msg_to_send_buffer(bytes.data(), &heartbeat));
     links[0]->events.data(bytes, true); tick();
     HarnessTools passive(session, 0, std::chrono::steady_clock::now() + 2s, [] { return true; });
@@ -150,7 +152,14 @@ void parameter_tools_authority() {
     JsonValue page(passive.invoke("describe_vehicle", R"({"message":"HEARTBEAT"})").c_str());
     REQUIRE(page.WasParseSuccessful() && page.View().GetArray("observedMessages").GetLength() == 1);
     JsonValue armed(passive.invoke("inspect_telemetry", R"({"message":"HEARTBEAT","field":"base_mode"})").c_str());
-    REQUIRE(armed.WasParseSuccessful() && armed.View().GetString("availability") == "available");
+    REQUIRE(armed.WasParseSuccessful() && armed.View().GetString("availability") == "available" &&
+            armed.View().ValueExists("armed") && !armed.View().GetBool("armed"));
+    mavlink_msg_heartbeat_pack(1, 1, &heartbeat, MAV_TYPE_QUADROTOR, MAV_AUTOPILOT_ARDUPILOTMEGA,
+                               MAV_MODE_FLAG_SAFETY_ARMED | MAV_MODE_FLAG_MANUAL_INPUT_ENABLED | MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, MAV_STATE_ACTIVE);
+    bytes.resize(MAVLINK_MAX_PACKET_LEN); bytes.resize(mavlink_msg_to_send_buffer(bytes.data(), &heartbeat));
+    links[0]->events.data(bytes, true); tick();
+    JsonValue armed_set(passive.invoke("inspect_telemetry", R"({"message":"HEARTBEAT","field":"base_mode"})").c_str());
+    REQUIRE(armed_set.WasParseSuccessful() && armed_set.View().ValueExists("armed") && armed_set.View().GetBool("armed"));
     mavlink_message_t position{};
     mavlink_msg_global_position_int_pack(1, 1, &position, 42, 10000000, 20000000, 0, 0, 0, 0, 0, 0);
     Bytes position_bytes(MAVLINK_MAX_PACKET_LEN);
@@ -321,11 +330,94 @@ void parameter_tools_failure_paths() {
     other_tick(other_now);
     Bytes hb(MAVLINK_MAX_PACKET_LEN); hb.resize(mavlink_msg_to_send_buffer(hb.data(), &heartbeat));
     other_link->events.data(hb, true); other_now = std::chrono::steady_clock::now(); other_tick(other_now);
+    mavlink_message_t unqualified_position{};
+    mavlink_msg_global_position_int_pack(1, 1, &unqualified_position, 1, 10000000, 20000000, 0, 0, 0, 0, 0, 0);
+    Bytes unqualified_frame(MAVLINK_MAX_PACKET_LEN);
+    unqualified_frame.resize(mavlink_msg_to_send_buffer(unqualified_frame.data(), &unqualified_position));
+    other_link->events.data(unqualified_frame, true); other_now = std::chrono::steady_clock::now(); other_tick(other_now);
+    HarnessTools unqualified_tools(other, 0, std::chrono::steady_clock::now() + 2s, [] { return true; });
+    JsonValue unqualified(unqualified_tools.invoke("inspect_telemetry", R"({"message":"GLOBAL_POSITION_INT","field":"lat"})").c_str());
+    REQUIRE(unqualified.WasParseSuccessful() && unqualified.View().GetString("availability") == "position_unqualified" &&
+            unqualified.View().ValueExists("reason") && !unqualified.View().ValueExists("values") && !unqualified.View().ValueExists("degrees"));
     const auto other_grant = other.enable_parameter_queries();
     REQUIRE(other.query_parameters(other_grant, "MISSING")); other_tick(other_now); other_tick(other_now);
     for (int i = 1; i <= 10; ++i) other_tick(other_now + std::chrono::seconds(i));
     REQUIRE(other.parameter_result(other_grant)->availability == "timeout");
     REQUIRE(other_link->text.back().find("control.release_active") != std::string::npos);
+}
+void parameter_search_pages() {
+    RecordingOperator op;
+    std::shared_ptr<FakeState> link;
+    Session session(profile("tbot", "id", "region", "ca"), [&] {
+        link = std::make_shared<FakeState>(); return std::make_unique<FakeTransport>(link);
+    }, op, std::chrono::steady_clock::now());
+    const auto tick = [&] { const auto now = std::chrono::steady_clock::now(); session.verified({true, 2}, now); REQUIRE(session.tick(now)); };
+    tick();
+    mavlink_message_t heartbeat{};
+    mavlink_msg_heartbeat_pack(1, 1, &heartbeat, MAV_TYPE_GROUND_ROVER, MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 0, MAV_STATE_ACTIVE);
+    Bytes bytes(MAVLINK_MAX_PACKET_LEN); bytes.resize(mavlink_msg_to_send_buffer(bytes.data(), &heartbeat));
+    link->events.data(bytes, true); tick();
+    const auto grant = session.enable_parameter_queries();
+    REQUIRE(session.search_parameters(grant, "")); tick(); tick();
+    REQUIRE(link->binary.size() == 1 && link->binary[0][7] == MAVLINK_MSG_ID_PARAM_REQUEST_LIST);
+    for (unsigned i = 0; i < 70; ++i) {
+        const auto name = "PARAM_" + std::to_string(i);
+        char id[16]{}; std::copy(name.begin(), name.end(), id);
+        mavlink_message_t value{};
+        mavlink_msg_param_value_pack(1, 1, &value, id, static_cast<float>(i), MAV_PARAM_TYPE_REAL32, 70, i);
+        bytes.resize(MAVLINK_MAX_PACKET_LEN); bytes.resize(mavlink_msg_to_send_buffer(bytes.data(), &value));
+        link->events.data(bytes, true);
+    }
+    tick(); REQUIRE(session.parameter_result(grant)->inventory.complete);
+    const auto frames_before = link->binary.size(), controls_before = link->text.size();
+    HarnessTools tools(session, grant, std::chrono::steady_clock::now() + 5s, [] { return true; });
+    HarnessTools disabled(session, 0, std::chrono::steady_clock::now() + 5s, [] { return true; });
+    JsonValue disabled_read(disabled.invoke("read_parameter", R"({"name":"PARAM_0"})").c_str());
+    REQUIRE(disabled_read.View().GetString("availability") == "parameter_queries_disabled");
+    JsonValue guessed(tools.invoke("read_parameter", R"({"name":"PARAM_0"})").c_str());
+    REQUIRE(guessed.View().GetString("availability") == "search_required" && link->binary.size() == frames_before &&
+            link->text.size() == controls_before);
+    const auto invoke = [&](const std::string& input) {
+        auto future = std::async(std::launch::async, [&] { return tools.invoke("search_parameters", input); });
+        while (future.wait_for(1ms) != std::future_status::ready) tick();
+        return future.get();
+    };
+    JsonValue first(invoke(R"({"query":""})").c_str());
+    REQUIRE(first.WasParseSuccessful() && first.View().GetArray("matches").GetLength() == 64 &&
+            first.View().GetBool("matchesTruncated") && first.View().GetInt64("nextOffset") == 64);
+    JsonValue later_page(tools.invoke("read_parameter", R"({"name":"PARAM_64"})").c_str());
+    REQUIRE(later_page.View().GetString("availability") == "search_required" && link->binary.size() == frames_before);
+    JsonValue second(invoke(R"({"query":"","offset":64})").c_str());
+    REQUIRE(second.WasParseSuccessful() && second.View().GetArray("matches").GetLength() == 6 &&
+            !second.View().GetBool("matchesTruncated") && !second.View().ValueExists("nextOffset"));
+    REQUIRE(first.View().GetArray("matches")[0].AsObject().GetString("name") == "PARAM_0" &&
+            second.View().GetArray("matches")[0].AsObject().GetString("name") == "PARAM_64");
+    JsonValue empty(invoke(R"({"query":"NO_MATCH"})").c_str());
+    REQUIRE(empty.WasParseSuccessful() && empty.View().GetArray("matches").GetLength() == 0 && empty.View().ValueExists("searchAdvice"));
+    REQUIRE(link->binary.size() == frames_before && link->text.size() == controls_before);
+    HarnessTools next_turn(session, grant, std::chrono::steady_clock::now() + 5s, [] { return true; });
+    JsonValue old_name(next_turn.invoke("read_parameter", R"({"name":"PARAM_0"})").c_str());
+    REQUIRE(old_name.View().GetString("availability") == "search_required" && link->binary.size() == frames_before);
+    auto read = std::async(std::launch::async, [&] { return tools.invoke("read_parameter", R"({"name":"PARAM_0"})"); });
+    bool replied = false;
+    while (read.wait_for(1ms) != std::future_status::ready) {
+        tick();
+        if (!replied && link->binary.size() > frames_before) {
+            char id[16] = "PARAM_0"; mavlink_message_t value{};
+            mavlink_msg_param_value_pack(1, 1, &value, id, 42.0f, MAV_PARAM_TYPE_REAL32, 70, 0);
+            bytes.resize(MAVLINK_MAX_PACKET_LEN); bytes.resize(mavlink_msg_to_send_buffer(bytes.data(), &value));
+            link->events.data(bytes, true); replied = true;
+        }
+    }
+    JsonValue verified(read.get().c_str());
+    REQUIRE(replied && verified.View().GetString("availability") == "available" &&
+            verified.View().GetString("name") == "PARAM_0" && verified.View().GetString("valueAvailability") == "available");
+    for (const auto* invalid : {R"({"query":"","offset":-1})", R"({"query":"","offset":4097})", R"({"query":"","offset":"1"})"}) {
+        JsonValue rejected(tools.invoke("search_parameters", invalid).c_str());
+        REQUIRE(rejected.View().GetString("availability") == "invalid_request");
+    }
+    JsonValue rejected_read(tools.invoke("read_parameter", R"({"name":"PARAM_0","offset":0})").c_str());
+    REQUIRE(rejected_read.View().GetString("availability") == "invalid_request");
 }
 void harness_configuration_guard() {
     const std::string arn = "arn:aws:bedrock-agentcore:eu-central-1:123456789012:harness/txing_poc-0123456789";
@@ -892,6 +984,7 @@ int main() {
             {"parameter tools authority", parameter_tools_authority},
             {"parameter encoding fallback", test_parameter_encoding_fallback},
             {"parameter tools failure paths", parameter_tools_failure_paths},
+            {"parameter search pages", parameter_search_pages},
             {"harness configuration guard", harness_configuration_guard},
             {"lifecycle and recovery", lifecycle_and_recovery},
             {"silent telemetry recovery", silent_telemetry_recovery},

@@ -235,7 +235,7 @@ body {
 
 .agent-chat-panel {
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto;
   width: min(100%, var(--page-panel-width));
   min-width: 0;
   min-height: 12rem;
@@ -265,21 +265,8 @@ body {
   cursor: pointer;
 }
 
-.agent-chat-parameter-queries {
-  grid-row: 2;
-  display: grid;
-  gap: 0.2rem;
-  font-size: 0.8rem;
-}
-
-.agent-chat-parameter-queries label {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-}
-
 .agent-chat-transcript {
-  grid-row: 3;
+  grid-row: 2;
   display: grid;
   align-content: start;
   gap: 0.65rem;
@@ -332,7 +319,7 @@ body {
 }
 
 .agent-chat-composer {
-  grid-row: 4;
+  grid-row: 3;
   margin-block-start: 0.5rem;
 }
 
@@ -1280,7 +1267,15 @@ h1 {
 }
 
 .debug-panel-device-diagnostics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  align-items: start;
+  gap: 1rem;
   margin-bottom: 1rem;
+}
+
+.debug-panel-device-diagnostics > * {
+  min-width: 0;
 }
 
 .txing-panel-battery {
@@ -1667,13 +1662,39 @@ button.video-overlay-icon:enabled:hover,
   height: 1.4rem;
 }
 
-.mavlink-debug-panel {
+.mavlink-debug-panel,
+.agent-debug-panel {
   width: min(100%, 42rem);
   margin: 0;
   padding: 0.9rem 1rem;
   border: 1px solid rgba(108, 238, 246, 0.32);
   border-radius: 14px;
   background: rgba(4, 9, 14, 0.52);
+}
+
+.agent-debug-controls,
+.agent-debug-parameter-queries {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+}
+
+.agent-debug-controls p {
+  margin: 0.48rem 0 0;
+}
+
+.agent-debug-controls small {
+  color: var(--muted);
+}
+
+.agent-debug-controls button {
+  justify-self: start;
+}
+
+.agent-debug-parameter-queries label {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
 }
 
 .mavlink-debug-heading {

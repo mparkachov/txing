@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import type { AuthTokens } from './auth'
 import { useAgentCapabilityActive, type AgentCapabilityStatus } from './agent-shadow-status'
 import {
@@ -7,66 +8,44 @@ import {
   openAgentConversationPeer,
   type AgentConversationRun,
   type ConversationState,
-  type ConversationEvidence,
   type OpenPeer,
 } from './agent-conversation'
 import { connectLocalAgent } from './local-agent-conversation'
+import { evidenceSummary } from './agent-evidence'
+import { AgentDebugControls } from './AgentDebugControls'
 
-function evidenceSummary(evidence: ConversationEvidence): string {
-  const data = evidence.data
-  const status = typeof data.availability === 'string' ? data.availability.replaceAll('_', ' ') : 'unavailable'
-  if (status !== 'available') return `${evidence.tool.replaceAll('_', ' ')}: ${status}`
-  const age = typeof data.ageMs === 'number' ? ` · ${Math.max(0, Math.round(data.ageMs))} ms old` : ''
-  if (evidence.tool === 'describe_vehicle')
-    return `Vehicle: ${String(data.vehicleTypeName ?? data.vehicleType ?? 'unknown')} · autopilot: ${String(data.autopilotName ?? data.autopilot ?? 'unknown')}`
-  if (evidence.tool === 'inspect_telemetry') {
-    const values = Array.isArray(data.values) ? data.values.map((value: unknown) => {
-      if (!value || typeof value !== 'object') return '?'
-      const item = value as Record<string, unknown>
-      return String(item.number ?? item.integer ?? item.text ?? '?')
-    }).join(', ') : '?'
-    const degrees = typeof data.degrees === 'number' && Number.isFinite(data.degrees) ? ` (${data.degrees} degrees)` : ''
-    return `${String(data.message ?? 'Telemetry')}.${String(data.field ?? 'field')}: ${values}${data.unit ? ` ${String(data.unit)}` : ''}${degrees}${age}`
-  }
-  if (evidence.tool === 'read_parameter')
-    return `${String(data.name ?? 'Parameter')}: ${String(data.number ?? data.integer ?? data.valueAvailability ?? 'unavailable')}${age}`
-  if (evidence.tool === 'search_parameters') {
-    const matches = Array.isArray(data.matches) ? data.matches : []
-    const names = matches.flatMap((entry: unknown) => {
-      if (!entry || typeof entry !== 'object') return []
-      const name = (entry as Record<string, unknown>).name
-      return typeof name === 'string' && name.length <= 16 ? [name] : []
-    })
-    const displayed = names.slice(0, 12)
-    return `Parameter search: ${matches.length} matches${displayed.length ? ` · ${displayed.join(', ')}` : ''}${names.length > displayed.length || data.matchesTruncated ? ' · more matches' : ''}${data.complete ? '' : ' · incomplete inventory'}`
-  }
-  return evidence.tool.replaceAll('_', ' ')
-}
+type AgentDebugProps = { debugTarget?: HTMLElement | null; local: boolean; modeSwitch?: ReactNode }
 
-export function AgentChat({ thingId, agentStatus, sparkplugShadow, sparkplugReady, discoveredRun, tokens }: {
+export function AgentChat({ thingId, agentStatus, sparkplugShadow, sparkplugReady, discoveredRun, tokens, debugTarget }: {
   thingId: string
   agentStatus: AgentCapabilityStatus
   sparkplugShadow: unknown
   sparkplugReady: boolean
   discoveredRun: AgentConversationRun | null
   tokens: () => Promise<AuthTokens>
+  debugTarget?: HTMLElement | null
 }) {
   const [local, setLocal] = useState(false)
   const visible = useAgentCapabilityActive(agentStatus, sparkplugShadow, sparkplugReady)
   const localAvailable = import.meta.env?.DEV && typeof window !== 'undefined' &&
     (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-  if (!visible && !localAvailable) return null
+  const modeSwitch = import.meta.env?.DEV && localAvailable ? <button type="button" onClick={() => setLocal((value) => !value)}>
+    {local ? 'Use cloud agent' : 'Use local agent'}
+  </button> : undefined
+  const debug = { debugTarget, local, modeSwitch }
+  if (!visible && !localAvailable) return debugTarget ? createPortal(
+    <AgentDebugControls local={false} view={null} connectionStatus="Agent chat unavailable." onParameterQueries={() => {}} />, debugTarget,
+  ) : null
 
-  return <>
-    {localAvailable && <button type="button" onClick={() => setLocal(!local)}>
-      {local ? 'Use cloud agent' : 'Use local agent'}
-    </button>}
-    {local && localAvailable ? <LocalConversationPanel thingId={thingId} tokens={tokens} />
-      : visible ? <ConversationPanel key={discoveredRun?.runId} run={discoveredRun} tokens={tokens} /> : null}
-  </>
+  return import.meta.env?.DEV && local && localAvailable ? <LocalConversationPanel thingId={thingId} tokens={tokens} {...debug} />
+    : visible ? <ConversationPanel key={discoveredRun?.runId} run={discoveredRun} tokens={tokens} {...debug} />
+      : debugTarget ? createPortal(<AgentDebugControls local={false} modeSwitch={modeSwitch} view={null}
+          connectionStatus="Cloud agent unavailable." onParameterQueries={() => {}} />, debugTarget) : null
 }
 
-function LocalConversationPanel({ thingId, tokens }: { thingId: string; tokens: () => Promise<AuthTokens> }) {
+function LocalConversationPanel({ thingId, tokens, debugTarget, local: localMode, modeSwitch }: {
+  thingId: string; tokens: () => Promise<AuthTokens>
+} & AgentDebugProps) {
   const [attempt, setAttempt] = useState(0)
   const [result, setResult] = useState<{ attempt: number; local?: Awaited<ReturnType<typeof connectLocalAgent>> } | null>(null)
   useEffect(() => {
@@ -85,20 +64,27 @@ function LocalConversationPanel({ thingId, tokens }: { thingId: string; tokens: 
   }, [thingId, attempt])
   const local = result?.attempt === attempt ? result.local : undefined
   const failed = result?.attempt === attempt && !local
-  if (!local) return <section className="card agent-chat-panel" aria-label="Agent chat">
-    <span role="status">{failed ? 'Local agent unavailable or connected to a different device.' : 'Connecting to local agent…'}</span>
-    {failed && <button type="button" onClick={() => setAttempt((value) => value + 1)}>Retry</button>}
-  </section>
+  if (!local) {
+    const status = failed ? 'Local agent unavailable or connected to a different device.' : 'Connecting to local agent…'
+    return <>
+      {debugTarget && createPortal(<AgentDebugControls local={localMode} modeSwitch={modeSwitch} view={null}
+        connectionStatus={status} onParameterQueries={() => {}} />, debugTarget)}
+      <section className="card agent-chat-panel" aria-label="Agent chat">
+        <span role="status">{status}</span>
+        {failed && <button type="button" onClick={() => setAttempt((value) => value + 1)}>Retry</button>}
+      </section>
+    </>
+  }
   return <ConversationPanel key={`${local.run.runId}-${attempt}`} run={local.run} tokens={tokens} openPeer={local.open}
-    onRetry={() => setAttempt((value) => value + 1)} />
+    onRetry={() => setAttempt((value) => value + 1)} debugTarget={debugTarget} local={localMode} modeSwitch={modeSwitch} />
 }
 
-function ConversationPanel({ run, tokens, openPeer, onRetry }: {
+function ConversationPanel({ run, tokens, openPeer, onRetry, debugTarget, local, modeSwitch }: {
   run: AgentConversationRun | null
   tokens: () => Promise<AuthTokens>
   openPeer?: OpenPeer
   onRetry?: () => void
-}) {
+} & AgentDebugProps) {
   const [view, setView] = useState<ConversationState | null>(null)
   const [draft, setDraft] = useState('')
   const [attempt, setAttempt] = useState(0)
@@ -146,14 +132,9 @@ function ConversationPanel({ run, tokens, openPeer, onRetry }: {
       : view?.detail || (ready ? '' : 'Connecting…')
   const tooLong = new TextEncoder().encode(draft.trim()).length > maxConversationTextBytes
   const waiting = view?.turns.some((turn) => turn.status === 'pending')
-  const parameterStatus = !view?.parameterQueries.enabled ? 'Parameter queries are disabled.'
-    : view.parameterQueries.status === 'telemetry_unavailable' ? 'No current MAVLink traffic.'
-      : view.parameterQueries.status === 'ineligible_redcon' ? 'Parameter queries are unavailable at this REDCON. Telemetry remains available.'
-        : view.parameterQueries.status === 'manual_busy' ? 'The control lease is in use. Telemetry remains available.'
-          : view.parameterQueries.status === 'lease_busy' ? 'The last query found the control lease busy. Telemetry remains available.'
-            : 'A free lease is requested only when a query needs it.'
-
-  return (
+  return <>
+    {debugTarget && createPortal(<AgentDebugControls local={local} modeSwitch={modeSwitch} view={view}
+      connectionStatus={status} onParameterQueries={(enabled) => { connection.current?.setParameterQueries(enabled) }} />, debugTarget)}
     <section className="card agent-chat-panel" aria-label="Agent chat"
       onKeyDown={(event) => event.stopPropagation()}>
       <div className="agent-chat-status">
@@ -164,20 +145,6 @@ function ConversationPanel({ run, tokens, openPeer, onRetry }: {
           </button>
         )}
       </div>
-      {view?.parameterQueries.supported && (
-        <div className="agent-chat-parameter-queries">
-          <label>
-            <input type="checkbox" checked={view.parameterQueries.enabled}
-              disabled={!ready || view.parameterQueries.pending}
-              onChange={(event) => connection.current?.setParameterQueries(event.target.checked)} />
-            Enable parameter queries
-          </label>
-          <small>Uses an available control lease. Releasing it can stop or land the vehicle.</small>
-          <small role="status">{parameterStatus}</small>
-          {view.parameterQueries.pending && <small role="status">Updating setting…</small>}
-          {view.parameterQueries.detail && <small role="status">{view.parameterQueries.detail}</small>}
-        </div>
-      )}
       <ol ref={transcript} className="agent-chat-transcript" aria-label="Conversation" role="log"
         tabIndex={view?.turns.length ? 0 : undefined}>
         {view?.turns.map((turn) => (
@@ -210,5 +177,5 @@ function ConversationPanel({ run, tokens, openPeer, onRetry }: {
         {tooLong && <small role="status">Message exceeds 4 KiB.</small>}
       </form>
     </section>
-  )
+  </>
 }

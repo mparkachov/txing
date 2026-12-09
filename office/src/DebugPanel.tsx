@@ -3,6 +3,7 @@ import type { ShadowName } from './shadow-protocol'
 
 type DebugPanelProps = {
   agentShadow?: { status: 'loading' | 'ready' | 'missing' | 'error'; json: string; error: string }
+  agentDiagnostics?: ReactNode
   canLoadShadow: boolean
   deviceDiagnostics?: ReactNode
   initialSparkplugShadow?: unknown
@@ -23,6 +24,7 @@ const shadowDisplayNames: Readonly<Partial<Record<ShadowName, string>>> = {
 
 function DebugPanel({
   agentShadow,
+  agentDiagnostics,
   canLoadShadow,
   deviceDiagnostics,
   initialSparkplugShadow,
@@ -42,8 +44,8 @@ function DebugPanel({
   return (
     <section className="debug-panel" aria-label="Debug">
       <div className="card">
-        {deviceDiagnostics ? (
-          <div className="debug-panel-device-diagnostics">{deviceDiagnostics}</div>
+        {deviceDiagnostics || agentDiagnostics ? (
+          <div className="debug-panel-device-diagnostics">{deviceDiagnostics}{agentDiagnostics}</div>
         ) : null}
 
         <div className="debug-panel-meta">

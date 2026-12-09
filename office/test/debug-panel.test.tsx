@@ -33,6 +33,15 @@ describe('debug panel', () => {
     expect(markup.indexOf('ArduPilot / MAVLink')).toBeLessThan(markup.indexOf('Last shadow update'))
   })
 
+  test('places agent diagnostics beside MAVLink diagnostics', () => {
+    const markup = renderToStaticMarkup(
+      <DebugPanel {...common} deviceDiagnostics={<section aria-label="MAVLink debug">MAVLink</section>}
+        agentDiagnostics={<section aria-label="Agent debug">Agent controls</section>} />,
+    )
+    expect(markup).toContain('<div class="debug-panel-device-diagnostics"><section aria-label="MAVLink debug">MAVLink</section><section aria-label="Agent debug">Agent controls</section></div>')
+    expect(markup.indexOf('Agent controls')).toBeLessThan(markup.indexOf('Last shadow update'))
+  })
+
   test('renders each declared shadow with only its own document', () => {
     const markup = renderToStaticMarkup(
       <DebugPanel
