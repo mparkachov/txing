@@ -158,13 +158,24 @@ void parameter_tools_authority() {
     links[0]->events.data(position_bytes, true); tick();
     JsonValue latitude(passive.invoke("inspect_telemetry", R"({"message":"GLOBAL_POSITION_INT","field":"lat"})").c_str());
     REQUIRE(latitude.WasParseSuccessful() && latitude.View().GetString("availability") == "available" &&
-            latitude.View().ValueExists("heartbeatAgeMs") && latitude.View().GetInt64("heartbeatAgeMs") < 2500);
+            latitude.View().ValueExists("heartbeatAgeMs") && latitude.View().GetInt64("heartbeatAgeMs") < 2500 &&
+            latitude.View().ValueExists("degrees") && latitude.View().GetDouble("degrees") == 1.0);
     JsonValue denied(passive.invoke("search_parameters", R"({"query":"RATE"})").c_str());
     REQUIRE(denied.View().GetString("availability") == "parameter_queries_disabled");
     JsonValue unknown(passive.invoke("write_parameter", "{}").c_str());
     REQUIRE(unknown.View().GetString("availability") == "unknown_tool");
     JsonValue invalid(passive.invoke("describe_vehicle", R"({"extra":true})").c_str());
     REQUIRE(invalid.View().GetString("availability") == "invalid_request");
+    JsonValue nul_message(passive.invoke("inspect_telemetry",
+        R"({"message":"HEARTBEAT\u0000OTHER","field":"base_mode"})").c_str());
+    REQUIRE(nul_message.View().GetString("availability") == "invalid_request");
+    JsonValue nul_field(passive.invoke("inspect_telemetry",
+        R"({"message":"HEARTBEAT","field":"base_mode\u0000other"})").c_str());
+    REQUIRE(nul_field.View().GetString("availability") == "invalid_request");
+    JsonValue nul_parameter(passive.invoke("read_parameter", R"({"name":"PARAM\u0000OTHER"})").c_str());
+    REQUIRE(nul_parameter.View().GetString("availability") == "invalid_request");
+    JsonValue literal_escape(passive.invoke("describe_vehicle", R"({"message":"\\u0000"})").c_str());
+    REQUIRE(literal_escape.View().GetString("availability") == "available");
     const auto grant = session.enable_parameter_queries(); REQUIRE(grant);
     REQUIRE(session.parameter_query_status(grant) == "ineligible_redcon");
     REQUIRE(links[0]->text.empty() && links[0]->binary.empty());
@@ -225,8 +236,12 @@ void parameter_tools_authority() {
         Bytes encoded(MAVLINK_MAX_PACKET_LEN); encoded.resize(mavlink_msg_to_send_buffer(encoded.data(), &response));
         links[0]->events.data(encoded, true); active_tick(); return session.parameter_result(grant);
     };
-    auto unknown_encoding = integer_read(0, false, 42.0f);
-    REQUIRE(unknown_encoding->value_availability == "encoding_unknown" && !unknown_encoding->decoded_value);
+    auto ardupilot_encoding = integer_read(0, false, 42.0f);
+    REQUIRE(ardupilot_encoding->encoding == "c_cast_ardupilot" && ardupilot_encoding->decoded_value &&
+            std::get<std::uint64_t>(*ardupilot_encoding->decoded_value) == 42);
+    auto conflicting_encoding = integer_read(MAV_PROTOCOL_CAPABILITY_PARAM_ENCODE_BYTEWISE |
+        MAV_PROTOCOL_CAPABILITY_PARAM_ENCODE_C_CAST, true, 42.0f);
+    REQUIRE(conflicting_encoding->value_availability == "encoding_unknown" && !conflicting_encoding->decoded_value);
     auto cast_encoding = integer_read(MAV_PROTOCOL_CAPABILITY_PARAM_ENCODE_C_CAST, true, 42.0f);
     REQUIRE(cast_encoding->encoding == "c_cast" && std::get<std::uint64_t>(*cast_encoding->decoded_value) == 42);
     mavlink_param_union_t raw{}; raw.param_uint32 = 0xdeadbeef;
@@ -240,7 +255,7 @@ void parameter_tools_authority() {
     links[0]->events.data(original_frame, true);
     REQUIRE(session.parameter_result(grant)->availability == "telemetry_unavailable");
     REQUIRE(session.query_parameters(grant, "RATE_TEST")); active_tick(); active_tick();
-    REQUIRE(links[0]->binary.size() == 6 && links[0]->binary.back()[7] == MAVLINK_MSG_ID_PARAM_REQUEST_READ);
+    REQUIRE(links[0]->binary.size() == 7 && links[0]->binary.back()[7] == MAVLINK_MSG_ID_PARAM_REQUEST_READ);
     session.disable_parameter_queries(grant); active_tick();
     REQUIRE(!session.parameter_result(grant));
     REQUIRE(links[0]->text.back().find("control.release_active") != std::string::npos);
@@ -855,7 +870,9 @@ void sdk_peers();
 void sdk_manual();
 void sdk_concurrent_data_channel();
 void sdk_conversation_cognito();
+void local_signaling();
 namespace txing::agent { void test_conversation_master(); }
+namespace txing::agent { void test_parameter_encoding_fallback(); }
 int main() {
     // Every SDK configuration read in tests stays inside repository scratch.
     const auto scratch = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "tmp/agent-test";
@@ -873,6 +890,7 @@ int main() {
             {"profile and framing", profile_and_framing}, {"virtual quad observation", virtual_quad_observation},
             {"discovery peer lifecycle", discovery_peer_lifecycle},
             {"parameter tools authority", parameter_tools_authority},
+            {"parameter encoding fallback", test_parameter_encoding_fallback},
             {"parameter tools failure paths", parameter_tools_failure_paths},
             {"harness configuration guard", harness_configuration_guard},
             {"lifecycle and recovery", lifecycle_and_recovery},
@@ -884,6 +902,7 @@ int main() {
             {"SDK credential chain", sdk_credential_chain}, {"projected lifecycle", projected_lifecycle}, {"assigned cloud streams", assigned_cloud_streams}, {"controller shadow", controller_shadow}, {"cloud launch request", cloud_launch_request}, {"known assignment drain", known_assignment_drain}, {"runtime sampling", runtime_sampling},
             {"real SDK peers", sdk_peers}, {"real SDK manual UDP", sdk_manual},
             {"real SDK concurrent data channel", sdk_concurrent_data_channel},
+            {"local conversation signaling", local_signaling},
             {"Office conversation master", test_conversation_master}, {"Office Cognito access tokens", sdk_conversation_cognito}}) {
             test.second(); std::cout << "PASS " << test.first << std::endl;
         }

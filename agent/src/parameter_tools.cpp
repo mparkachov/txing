@@ -4,12 +4,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <stdexcept>
 
 namespace txing::agent {
 using namespace std::chrono_literals;
 static char ascii_lower(unsigned char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c); }
 static void decode_parameter(ParameterQueryResult& result, const ParameterObservation& observation,
-                             std::optional<std::uint64_t> capabilities) {
+                             std::optional<std::uint64_t> capabilities, std::uint8_t autopilot) {
     float wire; std::memcpy(&wire, &observation.value_bits, sizeof(wire));
     if (observation.type == MAV_PARAM_TYPE_REAL32) {
         result.encoding = "float32";
@@ -17,9 +18,14 @@ static void decode_parameter(ParameterQueryResult& result, const ParameterObserv
         result.decoded_value = static_cast<double>(wire); result.value_availability = "available"; return;
     }
     const bool bytewise = capabilities && (*capabilities & MAV_PROTOCOL_CAPABILITY_PARAM_ENCODE_BYTEWISE);
-    const bool c_cast = capabilities && (*capabilities & MAV_PROTOCOL_CAPABILITY_PARAM_ENCODE_C_CAST);
+    const bool advertised_cast = capabilities && (*capabilities & MAV_PROTOCOL_CAPABILITY_PARAM_ENCODE_C_CAST);
+    // ArduPilot uses C casts but commonly omits the corresponding capability
+    // bit. Use the live, generation-bound HEARTBEAT identity as the documented
+    // compatibility fallback; conflicting advertisements remain ambiguous.
+    const bool ardupilot_fallback = !bytewise && !advertised_cast && autopilot == MAV_AUTOPILOT_ARDUPILOTMEGA;
+    const bool c_cast = advertised_cast || ardupilot_fallback;
     if (bytewise == c_cast) { result.encoding = "unknown"; result.value_availability = "encoding_unknown"; return; }
-    result.encoding = bytewise ? "bytewise" : "c_cast";
+    result.encoding = bytewise ? "bytewise" : ardupilot_fallback ? "c_cast_ardupilot" : "c_cast";
     unsigned width = 0; bool is_signed = false;
     switch (observation.type) {
         case MAV_PARAM_TYPE_UINT8: width = 8; break;
@@ -193,7 +199,7 @@ void ParameterTools::drive(Session& session, Time now) {
         const auto value = inventory_.read_result();
         if (!name_.empty() && value) {
             finish("available");
-            if (result_) { result_->value = value; decode_parameter(*result_, *value, vehicle.advertised_capabilities); }
+            if (result_) { result_->value = value; decode_parameter(*result_, *value, vehicle.advertised_capabilities, vehicle.autopilot); }
         } else if (name_.empty() && inventory_.complete()) finish("available");
         else if (now >= deadline_) {
             const auto snapshot = inventory_.snapshot();
@@ -201,4 +207,26 @@ void ParameterTools::drive(Session& session, Time now) {
         }
     }
 }
+#ifdef TXING_AGENT_TESTING
+void test_parameter_encoding_fallback() {
+    ParameterObservation observation{};
+    const float value = 42.0f;
+    std::memcpy(&observation.value_bits, &value, sizeof(value));
+    observation.type = MAV_PARAM_TYPE_UINT32;
+    ParameterQueryResult unknown;
+    decode_parameter(unknown, observation, std::nullopt, MAV_AUTOPILOT_GENERIC);
+    if (unknown.value_availability != "encoding_unknown" || unknown.decoded_value)
+        throw std::runtime_error("unknown autopilot must not imply parameter encoding");
+    ParameterQueryResult ardupilot;
+    decode_parameter(ardupilot, observation, std::nullopt, MAV_AUTOPILOT_ARDUPILOTMEGA);
+    if (ardupilot.encoding != "c_cast_ardupilot" || !ardupilot.decoded_value ||
+        std::get<std::uint64_t>(*ardupilot.decoded_value) != 42)
+        throw std::runtime_error("ArduPilot parameter fallback failed");
+    ParameterQueryResult conflict;
+    decode_parameter(conflict, observation, MAV_PROTOCOL_CAPABILITY_PARAM_ENCODE_BYTEWISE |
+        MAV_PROTOCOL_CAPABILITY_PARAM_ENCODE_C_CAST, MAV_AUTOPILOT_ARDUPILOTMEGA);
+    if (conflict.value_availability != "encoding_unknown" || conflict.decoded_value)
+        throw std::runtime_error("conflicting encoding flags must be rejected");
+}
+#endif
 }

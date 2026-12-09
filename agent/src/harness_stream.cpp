@@ -8,6 +8,7 @@ void HarnessStream::message_start() {
 }
 void HarnessStream::tool_start(int index, std::string id, std::string name) {
     if (!message_open_ || stopped_ || index < 0 || index > 63 || id.empty() || id.size() > 128 || name.empty() || name.size() > 64 ||
+        id.find('\0') != std::string::npos || name.find('\0') != std::string::npos ||
         calls_.size() >= 8 || calls_.count(index) || !ids_.insert(id).second) { invalid_ = true; return; }
     calls_.emplace(index, HarnessToolCall{index, std::move(id), std::move(name), {}});
 }

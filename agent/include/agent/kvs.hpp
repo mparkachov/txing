@@ -48,12 +48,17 @@ public:
     struct Harness {
         Session* session;
         std::string arn;
+        // Optional in-process test observer. No payload is logged or sent to a client.
+        std::function<void(const std::string&, const std::string&)> observe_tool;
     };
+    using LocalSignal = std::function<void(const std::string&, const std::string&, const std::string&)>;
     ConversationMaster(TransportConfig, std::string thing, std::string run,
                        std::shared_ptr<Aws::Auth::AWSCredentialsProvider>, Verify authorized, Verify verify_assignment,
-                       PrepareAuthentication, ParameterGrant = {}, Harness = {});
+                       PrepareAuthentication, ParameterGrant = {}, Harness = {}, LocalSignal = {});
     ~ConversationMaster();
     void stop() noexcept;
+    // Available only when constructed with an explicit local signaling callback.
+    void local_signal(const std::string& viewer, const std::string& type, const std::string& payload);
 private:
     friend void test_conversation_master();
     struct Impl;

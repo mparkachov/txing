@@ -4,6 +4,7 @@
 #include <aws/bedrock-agentcore/model/HarnessStopReason.h>
 #include <aws/bedrock-agentcore/model/HarnessTool.h>
 #include <aws/bedrock-agentcore/model/InvokeHarnessRequest.h>
+#include <iterator>
 #include <aws/core/client/DefaultRetryStrategy.h>
 #include <aws/core/utils/json/JsonSerializer.h>
 #include <aws/ssm/SSMClient.h>
@@ -18,12 +19,13 @@ using Aws::Utils::Json::JsonValue;
 constexpr const char* config_parameter = "/txing/stack/AgentHarnessPoc";
 constexpr const char* tool_definitions[] = {
     R"({"type":"inline_function","name":"describe_vehicle","config":{"inlineFunction":{"description":"Describe current identity, advertised capabilities and a page of observed messages. Pass nextOffset for later pages, or message to see all fields of one observed message; unknown evidence remains unknown.","inputSchema":{"type":"object","properties":{"offset":{"type":"integer","minimum":0},"message":{"type":"string"}},"additionalProperties":false}}}})",
-    R"({"type":"inline_function","name":"inspect_telemetry","config":{"inlineFunction":{"description":"Read one recently observed MAVLink message field with source and age. HEARTBEAT base_mode bit 128 indicates armed; GLOBAL_POSITION_INT lat and lon use 1e-7 degrees.","inputSchema":{"type":"object","properties":{"message":{"type":"string"},"field":{"type":"string"}},"required":["message","field"],"additionalProperties":false}}}})",
+    R"({"type":"inline_function","name":"inspect_telemetry","config":{"inlineFunction":{"description":"Read one recently observed MAVLink message field with source and age. HEARTBEAT base_mode bit 128 indicates armed; GLOBAL_POSITION_INT lat and lon include the raw 1e-7-degree integer and converted signed degrees. Use the supplied degrees exactly and preserve their signs.","inputSchema":{"type":"object","properties":{"message":{"type":"string"},"field":{"type":"string"}},"required":["message","field"],"additionalProperties":false}}}})",
     R"({"type":"inline_function","name":"search_parameters","config":{"inlineFunction":{"description":"Search observed parameter names, if the operator enabled active queries. An incomplete list is not proof of absence.","inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}}}})",
-    R"({"type":"inline_function","name":"read_parameter","config":{"inlineFunction":{"description":"Read a named parameter from the vehicle, if authorized. Report unknown encoding or unavailable data without guessing.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}}}})"
+    R"({"type":"inline_function","name":"read_parameter","config":{"inlineFunction":{"description":"Read one exact parameter name from a search result, if authorized. The name is 1 to 16 ASCII characters. Report unknown encoding or unavailable data without guessing.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":16}},"required":["name"],"additionalProperties":false}}}})",
+    R"({"type":"inline_function","name":"submit_answer","config":{"inlineFunction":{"description":"Submit the final answer and evidence IDs after all needed lookups. Call this as the last action. Use currentEvidence only for available evidence supporting current claims; never invent evidence IDs.","inputSchema":{"type":"object","properties":{"answer":{"type":"string"},"currentState":{"type":"boolean"},"evidence":{"type":"array","items":{"type":"string"}},"currentEvidence":{"type":"array","items":{"type":"string"}}},"required":["answer","currentState","evidence","currentEvidence"],"additionalProperties":false}}}})"
 };
 // Configured inline functions require @ selectors; plain names select built-ins.
-constexpr const char* allowed[] = {"@describe_vehicle", "@inspect_telemetry", "@search_parameters", "@read_parameter"};
+constexpr const char* allowed[] = {"@describe_vehicle", "@inspect_telemetry", "@search_parameters", "@read_parameter", "@submit_answer"};
 Aws::Client::ClientConfiguration client_config(const std::string& region, const std::string& ca, long timeout) {
     Aws::Client::ClientConfiguration config;
     config.region = region.c_str(); config.caFile = ca.c_str(); config.connectTimeoutMs = 2000; config.requestTimeoutMs = timeout;
@@ -85,8 +87,14 @@ static HarnessResponse invoke_impl(const HarnessConfig& config, const std::strin
     request.SetHarnessArn(config.arn.c_str()); request.SetRuntimeSessionId(session_id.c_str());
     request.SetTimeoutSeconds(30); request.SetMaxIterations(8); request.SetMaxTokens(1024);
     for (std::size_t i = 0; i < messages.GetLength(); ++i) request.AddMessages(HarnessMessage(messages[i].AsObject()));
-    for (const auto* definition : tool_definitions) { const JsonValue tool(definition); request.AddTools(HarnessTool(tool.View())); }
-    for (const auto* name : allowed) request.AddAllowedTools(name);
+    static_assert(std::size(tool_definitions) == std::size(allowed));
+    for (std::size_t i = 0; i < std::size(tool_definitions); ++i) {
+        // The fixed pre-privacy probe has its own continuation contract and
+        // deliberately exposes only the original four domain tools.
+        if (synthetic && i + 1 == std::size(tool_definitions)) continue;
+        const JsonValue tool(tool_definitions[i]); request.AddTools(HarnessTool(tool.View()));
+        request.AddAllowedTools(allowed[i]);
+    }
     request.SetContinueRequestHandler([deadline, valid](const Aws::Http::HttpRequest*) {
         return valid() && std::chrono::steady_clock::now() < deadline;
     });
@@ -98,13 +106,22 @@ static HarnessResponse invoke_impl(const HarnessConfig& config, const std::strin
     handler.SetHarnessContentBlockStartEventCallback([&](const HarnessContentBlockStartEvent& event) {
         if (event.StartHasBeenSet() && event.GetStart().ToolUseHasBeenSet()) {
             const auto& tool = event.GetStart().GetToolUse();
-            stream.tool_start(event.GetContentBlockIndex(), tool.GetToolUseId().c_str(), tool.GetName().c_str());
+            const auto& id = tool.GetToolUseId();
+            const auto& name = tool.GetName();
+            stream.tool_start(event.GetContentBlockIndex(), std::string(id.data(), id.size()),
+                              std::string(name.data(), name.size()));
         }
     });
     handler.SetHarnessContentBlockDeltaEventCallback([&](const HarnessContentBlockDeltaEvent& event) {
         const auto& delta = event.GetDelta();
-        if (delta.TextHasBeenSet()) stream.text_delta(delta.GetText().c_str());
-        if (delta.ToolUseHasBeenSet()) stream.tool_delta(event.GetContentBlockIndex(), delta.GetToolUse().GetInput().c_str());
+        if (delta.TextHasBeenSet()) {
+            const auto& text = delta.GetText();
+            stream.text_delta(std::string(text.data(), text.size()));
+        }
+        if (delta.ToolUseHasBeenSet()) {
+            const auto& input = delta.GetToolUse().GetInput();
+            stream.tool_delta(event.GetContentBlockIndex(), std::string(input.data(), input.size()));
+        }
     });
     handler.SetHarnessMessageStopEventCallback([&](const HarnessMessageStopEvent& event) {
         stream.stop(HarnessStopReasonMapper::GetNameForHarnessStopReason(event.GetStopReason()).c_str());

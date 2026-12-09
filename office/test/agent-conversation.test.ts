@@ -70,7 +70,7 @@ test('sends access credentials only after hello and matches each Roger to its pe
     expect(f.session.submit('too soon')).toBe(false)
     f.channel.receive(f.hello)
     await Promise.resolve()
-    expect(f.channel.sent).toEqual([{ type: 'auth', token: 'access-token' }])
+    expect(f.channel.sent).toEqual([{ type: 'auth', token: 'access-token', features: ['parameter_queries_v1', 'telemetry_v1'] }])
     f.channel.receive({ type: 'ready', features: ['text'] })
     expect(f.state()?.phase).toBe('ready')
     expect(f.session.submit(' hello ')).toBe(true)
@@ -111,7 +111,7 @@ test('ends the conversation when Office authentication is rejected', async () =>
     expect(f.state()?.detail).toBe('Office authentication failed. Sign in again to chat.')
     expect(f.channel.readyState).toBe('closed')
     expect(f.session.submit('unauthorized turn')).toBe(false)
-    expect(f.channel.sent).toEqual([{ type: 'auth', token: 'access-token' }, { type: 'close' }])
+    expect(f.channel.sent).toEqual([{ type: 'auth', token: 'access-token', features: ['parameter_queries_v1', 'telemetry_v1'] }, { type: 'close' }])
   } finally { f.session.end('Test complete') }
 })
 
@@ -132,7 +132,7 @@ test('interrupts a pending turn and does not send it to a replacement run', asyn
 
     expect(original.state()?.turns).toEqual([{ id: 1, text: 'old turn', status: 'interrupted' }])
     expect(replacement.state()?.turns).toEqual([])
-    expect(replacement.channel.sent).toEqual([{ type: 'auth', token: 'access-token' }])
+    expect(replacement.channel.sent).toEqual([{ type: 'auth', token: 'access-token', features: ['parameter_queries_v1', 'telemetry_v1'] }])
     expect(replacement.session.submit('new turn')).toBe(true)
     expect(replacement.channel.sent.at(-1)).toEqual({ type: 'message', id: 1, text: 'new turn' })
   } finally {
@@ -140,3 +140,92 @@ test('interrupts a pending turn and does not send it to a replacement run', asyn
     replacement.session.end('Test complete')
   }
 })
+
+test('parameter query authorization is negotiated, acknowledged and reset on replacement', async () => {
+  const f = fixture()
+  const replacement = fixture('run-2')
+  try {
+    f.channel.receive(f.hello)
+    await Promise.resolve()
+    f.channel.receive({ type: 'ready', features: ['text', 'parameter_queries_v1'] })
+    expect(f.state()?.parameterQueries).toMatchObject({ supported: true, enabled: false, pending: false })
+    expect(f.channel.sent).toHaveLength(1)
+    expect(f.session.setParameterQueries(true)).toBe(true)
+    expect(f.channel.sent.at(-1)).toEqual({ type: 'parameter_queries', id: 1, enabled: true })
+    expect(f.state()?.parameterQueries).toMatchObject({ enabled: false, pending: true })
+    f.channel.receive({ type: 'parameter_queries', id: 2, enabled: true })
+    expect(f.state()?.parameterQueries).toMatchObject({ enabled: false, pending: true })
+    f.channel.receive({ type: 'parameter_queries', id: 1, enabled: true, status: 'ineligible_redcon' })
+    expect(f.state()?.parameterQueries).toMatchObject({ enabled: true, pending: false, status: 'ineligible_redcon' })
+    f.channel.receive({ type: 'parameter_queries_status', status: 'lease_busy' })
+    expect(f.state()?.parameterQueries.status).toBe('lease_busy')
+    f.channel.receive({ type: 'parameter_queries_status', status: 'telemetry_unavailable' })
+    expect(f.state()?.parameterQueries.status).toBe('telemetry_unavailable')
+    expect(f.session.setParameterQueries(false)).toBe(true)
+    expect(f.channel.sent.at(-1)).toEqual({ type: 'parameter_queries', id: 2, enabled: false })
+    f.channel.receive({ type: 'parameter_queries', id: 2, enabled: false })
+    expect(f.state()?.parameterQueries).toMatchObject({ enabled: false, pending: false })
+    f.channel.receive({ type: 'parameter_queries_status', status: 'ready' })
+    expect(f.state()?.parameterQueries.enabled).toBe(false)
+    f.session.end('Agent run ended.')
+    f.channel.receive({ type: 'parameter_queries', id: 2, enabled: true })
+    expect(f.state()?.parameterQueries).toMatchObject({ supported: false, enabled: false })
+    replacement.channel.receive(replacement.hello)
+    await Promise.resolve()
+    replacement.channel.receive({ type: 'ready', features: ['text', 'parameter_queries_v1'] })
+    expect(replacement.state()?.parameterQueries).toMatchObject({ supported: true, enabled: false })
+  } finally { f.session.end('Test complete'); replacement.session.end('Test complete') }
+})
+
+test('an older agent does not expose parameter authorization', async () => {
+  const f = fixture()
+  try {
+    f.channel.receive(f.hello)
+    await Promise.resolve()
+    f.channel.receive({ type: 'ready', features: ['text'] })
+    expect(f.state()?.parameterQueries.supported).toBe(false)
+    expect(f.session.setParameterQueries(true)).toBe(false)
+    expect(f.channel.sent).toHaveLength(1)
+  } finally { f.session.end('Test complete') }
+})
+
+test('model replies carry correlated evidence and provider failure leaves chat usable', async () => {
+  const f = fixture()
+  try {
+    f.channel.receive(f.hello)
+    await Promise.resolve()
+    f.channel.receive({ type: 'ready', features: ['text', 'telemetry_v1'] })
+    expect(f.state()?.telemetry).toBe(true)
+    expect(f.session.submit('Where are we?')).toBe(true)
+    f.channel.receive({ type: 'reply', id: 1, text: 'Position observed.', evidence: [
+      { id: 'tool-1', tool: 'inspect_telemetry', data: { availability: 'available', ageMs: 200 } },
+    ] })
+    expect(f.state()?.turns[0].evidence?.[0].id).toBe('tool-1')
+    expect(f.session.submit('And now?')).toBe(true)
+    f.channel.receive({ type: 'turn_error', id: 2, code: 'provider_unavailable' })
+    expect(f.state()?.turns[1].status).toBe('failed')
+    expect(f.state()?.turns[1].failure).toBe('The model service is unavailable. Try again.')
+    expect(f.state()?.phase).toBe('ready')
+    expect(f.session.submit('Try again')).toBe(true)
+    f.channel.receive({ type: 'turn_error', id: 3, code: 'evidence_unavailable' })
+    expect(f.state()?.turns[2].failure).toContain('could not verify the evidence')
+    expect(f.session.submit('Try once more')).toBe(true)
+    f.channel.receive({ type: 'turn_error', id: 4, code: 'private untrusted detail' })
+    expect(f.state()?.turns[3].failure).toBe('The agent could not complete this reply. Try again.')
+  } finally { f.session.end('Test complete') }
+})
+
+test('closes the conversation if a parameter grant is not acknowledged', async () => {
+  const f = fixture()
+  try {
+    f.channel.receive(f.hello)
+    await Promise.resolve()
+    f.channel.receive({ type: 'ready', features: ['text', 'parameter_queries_v1'] })
+    expect(f.session.setParameterQueries(true)).toBe(true)
+    await Bun.sleep(5_100)
+    expect(f.state()?.phase).toBe('ended')
+    expect(f.state()?.detail).toBe('The parameter query setting was not confirmed.')
+    expect(f.state()?.parameterQueries.enabled).toBe(false)
+    expect(f.channel.readyState).toBe('closed')
+  } finally { f.session.end('Test complete') }
+}, 7_000)

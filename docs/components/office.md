@@ -97,13 +97,27 @@ available after Office verifies the current run and the agent authenticates
 your Office session. The conversation stays open across the device and video
 views of the same run.
 
-Type a message and press Enter or select the send arrow. The first release
-replies `Roger` to each accepted message. **Busy** means another Office
+Type a message and press Enter or select the send arrow. When model-backed
+telemetry is enabled, the agent can look up current observations and include
+them with its reply. Model-written statements may be inaccurate even when an
+observation is cited. An agent without the feature replies `Roger` to each
+accepted message. **Busy** means another Office
 conversation holds the slot. Use **Retry** after that conversation ends or
 after a connection failure. An unanswered message is marked **Interrupted**
 when the connection ends. The panel hides and disconnects when the Agent
 badge goes gray. The transcript scrolls within the panel and stays in memory
 for the current conversation.
+
+When the agent supports it, **Enable parameter queries** starts off for each
+conversation. Enabling it allows the agent to request a free device-control
+lease for a parameter lookup; it does not itself send a query. Disabling it or
+ending the authenticated conversation revokes that permission. A lookup never
+takes over another controller's lease. Releasing a lookup lease can stop or
+land the vehicle: the board requests neutral, Hold and disarm, and virtual
+quad starts landing on authority loss. An agent without the negotiated feature
+does not show the control. The panel distinguishes a disabled grant, missing
+MAVLink traffic, REDCON ineligibility and a busy control lease. Passive
+observation remains available independently.
 [Cloud agent chat and qualification](agent.md#office-chat)
 
 ## MAVLink controller
@@ -179,6 +193,12 @@ Local Cognito sign-in remains allowed for:
 
 - `http://localhost:5173/`
 - `http://127.0.0.1:5173/`
+
+To use the checked-out agent instead of the assigned cloud agent, select
+**Use local agent** on the device page after starting the agent with
+`--local-chat`. This control appears only in local development. See
+[Local Office chat](agent.md#local-office-chat) for lifecycle, credentials,
+and parameter-query behavior.
 
 ## Cloudflare Pages
 

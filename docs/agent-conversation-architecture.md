@@ -145,6 +145,13 @@ values. Each result carries source, availability and observation age. Mark
 partial inventories explicitly. Invalidate inventory and outstanding queries
 on peer or run replacement.
 
+A separate `submit_answer` inline handoff carries the model-written reply and
+its evidence IDs; it performs no vehicle operation. The agent validates the
+submitted envelope and acknowledges its tool-use ID so later turns can remain
+in the same harness session. Plain JSON completion remains a compatible
+fallback. Malformed output and citations are rejected within the turn's bounded
+retry and deadline limits.
+
 **Enable parameter queries** starts off in each Office conversation. When
 enabled, the agent can acquire a free device lease for a lookup, send
 `PARAM_REQUEST_LIST` or `PARAM_REQUEST_READ`, correlate `PARAM_VALUE` replies,
@@ -268,8 +275,10 @@ execution belong to later work.
    `txing.conversation.v1`. Both sides must opt in. Older clients and
    agents retain Stage 1 text behavior. Keep the existing single pending turn
    and correlated `reply`. Add correlated `turn_error` for provider failure
-   or timeout while a peer is healthy. Mark that turn failed and allow a
-   fresh operator message. An unavailable measurement is an answered turn.
+   or timeout while a peer is healthy. Fixed error codes distinguish invalid
+   model replies, unavailable evidence, provider failure, and interrupted work
+   without sending provider or telemetry details. Mark that turn failed and
+   allow a fresh operator message. An unavailable measurement is an answered turn.
    Loss of the run or peer still interrupts pending work.
    [Office protocol](../office/src/agent-conversation.ts) · [Office panel](../office/src/AgentChat.tsx)
 

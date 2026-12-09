@@ -235,7 +235,7 @@ body {
 
 .agent-chat-panel {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
   width: min(100%, var(--page-panel-width));
   min-width: 0;
   min-height: 12rem;
@@ -249,6 +249,7 @@ body {
 }
 
 .agent-chat-status {
+  grid-row: 1;
   font-size: 0.875rem;
   overflow-wrap: anywhere;
 }
@@ -264,7 +265,21 @@ body {
   cursor: pointer;
 }
 
+.agent-chat-parameter-queries {
+  grid-row: 2;
+  display: grid;
+  gap: 0.2rem;
+  font-size: 0.8rem;
+}
+
+.agent-chat-parameter-queries label {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
 .agent-chat-transcript {
+  grid-row: 3;
   display: grid;
   align-content: start;
   gap: 0.65rem;
@@ -317,6 +332,7 @@ body {
 }
 
 .agent-chat-composer {
+  grid-row: 4;
   margin-block-start: 0.5rem;
 }
 

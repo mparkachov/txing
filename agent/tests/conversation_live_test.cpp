@@ -1,0 +1,474 @@
+#include "agent/aws.hpp"
+#include "agent/harness_provider.hpp"
+#include "agent/harness_conversation.hpp"
+#include "agent/kvs.hpp"
+#include <aws/core/Aws.h>
+#include <aws/core/auth/AWSCredentialsProviderChain.h>
+#include <aws/core/client/DefaultRetryStrategy.h>
+#include <aws/core/utils/json/JsonSerializer.h>
+#include <mavlink/v2.0/common/mavlink.h>
+#include <algorithm>
+#include <deque>
+#include <ctime>
+#include <cmath>
+#include <cctype>
+#include <iostream>
+#include <map>
+#include <mutex>
+#include <regex>
+#include <openssl/rand.h>
+#include <stdexcept>
+
+using namespace txing::agent;
+using namespace std::chrono_literals;
+using Aws::Utils::Json::JsonValue;
+
+namespace {
+struct Observer final : Operator {
+    struct Parameter { std::string name; unsigned system, component, type; float wire; Time observed; };
+    std::atomic<unsigned> telemetry_count{0};
+    std::mutex mutex;
+    std::map<std::string, Parameter> parameters;
+    void telemetry(const Bytes& bytes) override {
+        ++telemetry_count;
+        if (bytes.size() < 12 || bytes[7] != MAVLINK_MSG_ID_PARAM_VALUE || bytes[8] || bytes[9]) return;
+        mavlink_message_t buffer{}, message{}; mavlink_status_t status{}, result_status{};
+        std::uint8_t result = MAVLINK_FRAMING_INCOMPLETE;
+        for (auto byte : bytes) result = mavlink_frame_char_buffer(&buffer, &status, byte, &message, &result_status);
+        if (result != MAVLINK_FRAMING_OK || message.msgid != MAVLINK_MSG_ID_PARAM_VALUE) return;
+        mavlink_param_value_t parameter{}; mavlink_msg_param_value_decode(&message, &parameter);
+        std::size_t length = 0;
+        while (length < sizeof(parameter.param_id) && parameter.param_id[length]) ++length;
+        if (!length) return;
+        const std::string name(parameter.param_id, length);
+        std::lock_guard<std::mutex> lock(mutex);
+        parameters[name] = {name, message.sysid, message.compid, parameter.param_type, parameter.param_value,
+                            std::chrono::steady_clock::now()};
+    }
+    void video(const EncodedVideo&) override {}
+    void connection(Stream, Connection, const std::string&) override {}
+    void control(bool, const std::string&) override {}
+};
+struct Outcome {
+    bool replied = false, failed = false;
+    unsigned descriptions = 0, disabled_searches = 0, searches = 0, matches = 0, reads = 0, values = 0, positions = 0, unqualified_positions = 0;
+    std::optional<double> latitude, longitude;
+    std::string answer;
+};
+struct ToolTrace {
+    unsigned searches = 0, matches = 0, reads = 0, values = 0;
+    std::string read_status = "none", name, encoding;
+    unsigned system = 0, component = 0, type = 0;
+    std::optional<double> value;
+};
+std::string position_agreement(const std::string& answer, std::optional<double> latitude, std::optional<double> longitude) {
+    if (!latitude || !longitude) return "coordinates-missing";
+    std::string lower = answer;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    bool latitude_match = false, longitude_match = false, decimal_seen = false;
+    const std::regex decimal(R"([+-]?[0-9]+\.[0-9]+)");
+    for (auto it = std::sregex_iterator(lower.begin(), lower.end(), decimal); it != std::sregex_iterator(); ++it) {
+        decimal_seen = true;
+        double n;
+        try { n = std::stod(it->str()); }
+        catch (const std::exception&) { continue; }
+        if (!std::isfinite(n)) continue;
+        auto cursor = static_cast<std::size_t>(it->position() + it->length());
+        const auto skip_separators = [&] {
+            while (cursor < lower.size() && (std::isspace(static_cast<unsigned char>(lower[cursor])) ||
+                   static_cast<unsigned char>(lower[cursor]) == 0xc2 || static_cast<unsigned char>(lower[cursor]) == 0xb0)) ++cursor;
+        };
+        skip_separators();
+        if (lower.compare(cursor, 7, "degrees") == 0) { cursor += 7; skip_separators(); }
+        else if (lower.compare(cursor, 6, "degree") == 0) { cursor += 6; skip_separators(); }
+        auto end = cursor;
+        while (end < lower.size() && std::isalpha(static_cast<unsigned char>(lower[end]))) ++end;
+        const auto direction = lower.substr(cursor, end - cursor);
+        const bool north = direction == "n" || direction == "north";
+        const bool south = direction == "s" || direction == "south";
+        const bool east = direction == "e" || direction == "east";
+        const bool west = direction == "w" || direction == "west";
+        if (n < 0 && (north || east)) continue; // Contradictory sign and hemisphere.
+        if (south || west) n = -std::abs(n);
+        if (!east && !west && std::abs(n - *latitude) < 0.0001) latitude_match = true;
+        if (!north && !south && std::abs(n - *longitude) < 0.0001) longitude_match = true;
+    }
+    return latitude_match && longitude_match ? "numeric-match" : decimal_seen ? "numeric-mismatch" : "no-decimal-coordinates";
+}
+bool parameter_agreement(const std::string& answer, const std::string& name, std::optional<double> expected) {
+    if (name.empty() || !expected || !std::isfinite(*expected)) return false;
+    auto lower = answer, lower_name = name;
+    const auto downcase = [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); };
+    std::transform(lower.begin(), lower.end(), lower.begin(), downcase);
+    std::transform(lower_name.begin(), lower_name.end(), lower_name.begin(), downcase);
+    const auto is_name_character = [](unsigned char ch) { return std::isalnum(ch) || ch == '_'; };
+    auto offset = lower.find(lower_name);
+    while (offset != std::string::npos &&
+           ((offset && is_name_character(static_cast<unsigned char>(lower[offset - 1]))) ||
+            (offset + lower_name.size() < lower.size() &&
+             is_name_character(static_cast<unsigned char>(lower[offset + lower_name.size()])))))
+        offset = lower.find(lower_name, offset + 1);
+    if (offset == std::string::npos) return false;
+    const auto tail = lower.substr(offset + lower_name.size(), 120);
+    const std::regex number(R"([+-]?[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?)");
+    for (auto it = std::sregex_iterator(tail.begin(), tail.end(), number); it != std::sregex_iterator(); ++it) {
+        const auto start = static_cast<std::size_t>(it->position()), end = start + it->length();
+        if ((start && is_name_character(static_cast<unsigned char>(tail[start - 1]))) ||
+            (end < tail.size() && is_name_character(static_cast<unsigned char>(tail[end])))) continue;
+        const auto introduction = tail.substr(0, start);
+        if (introduction.find("not") != std::string::npos || introduction.find("unavailable") != std::string::npos ||
+            introduction.find("unknown") != std::string::npos) return false;
+        double reported;
+        try { reported = std::stod(it->str()); }
+        catch (const std::exception&) { return false; }
+        if (!std::isfinite(reported)) return false;
+        return std::abs(reported - *expected) <= std::max(0.00001, std::abs(*expected) * 0.000001);
+    }
+    return false;
+}
+
+void synthetic(const std::string& region, const std::string& ca) {
+    auto credentials = Aws::MakeShared<Aws::Auth::DefaultAWSCredentialsProviderChain>("conversation-synthetic-test");
+    const auto config = read_harness_config(region, ca, credentials);
+    if (!config.privacy_confirmed) throw std::runtime_error("harness privacy not confirmed");
+    unsigned char bytes[24];
+    if (RAND_bytes(bytes, sizeof(bytes)) != 1) throw std::runtime_error("synthetic session randomness unavailable");
+    constexpr char hex[] = "0123456789abcdef";
+    std::string session;
+    for (const auto byte : bytes) { session.push_back(hex[byte >> 4]); session.push_back(hex[byte & 15]); }
+    HarnessConversation conversation;
+    unsigned submissions = 0, acknowledgments = 0;
+    bool awaiting_ack = false;
+    const auto deadline = std::chrono::steady_clock::now() + 90s;
+    const auto valid = [&] { return std::chrono::steady_clock::now() < deadline; };
+    const auto provider = [&](const std::string& messages) {
+        auto response = invoke_harness(config, session, messages, region, ca, credentials, deadline, valid);
+        if (awaiting_ack) {
+            if (response.stop_reason == "end_turn") ++acknowledgments;
+            awaiting_ack = false;
+        }
+        for (const auto& call : response.calls) if (call.name == "submit_answer") { ++submissions; awaiting_ack = true; }
+        return response;
+    };
+    const auto tool = [](const std::string& name, const std::string& input) {
+        if (name == "describe_vehicle") return std::string(R"({"availability":"available","system":1,"component":1,"vehicleTypeName":"quadcopter","autopilotName":"ArduPilot","heartbeatAgeMs":0,"observedMessages":[],"observationsTruncated":false})");
+        if (name == "inspect_telemetry") {
+            const JsonValue args(input.c_str());
+            if (args.WasParseSuccessful() && args.View().IsObject() && args.View().GetString("message") == "GLOBAL_POSITION_INT") {
+                if (args.View().GetString("field") == "lat")
+                    return std::string(R"({"availability":"available","system":1,"component":1,"message":"GLOBAL_POSITION_INT","field":"lat","ageMs":0,"heartbeatAgeMs":0,"values":[{"integer":123456789}],"unit":"1e-7 degrees","degrees":12.3456789})");
+                if (args.View().GetString("field") == "lon")
+                    return std::string(R"({"availability":"available","system":1,"component":1,"message":"GLOBAL_POSITION_INT","field":"lon","ageMs":0,"heartbeatAgeMs":0,"values":[{"integer":-987654321}],"unit":"1e-7 degrees","degrees":-98.7654321})");
+            }
+        }
+        return std::string(R"({"availability":"synthetic_unavailable"})");
+    };
+    const auto first = conversation.turn("What does MAVLink mean?", deadline, valid, provider, tool);
+    const auto second = conversation.turn("What kind of vehicle is connected?", deadline, valid, provider, tool);
+    const auto position = conversation.turn("What is the vehicle's position right now?", deadline, valid, provider, tool);
+    unsigned outage_lookups = 0;
+    const auto unavailable = [&](const std::string&, const std::string&) {
+        ++outage_lookups;
+        return std::string(R"({"availability":"telemetry_unavailable"})");
+    };
+    const auto outage = conversation.turn("What is the vehicle's battery level right now?", deadline, valid, provider, unavailable);
+    auto outage_text = outage.text;
+    std::transform(outage_text.begin(), outage_text.end(), outage_text.begin(),
+        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    const bool outage_explained = outage_lookups && (outage_text.find("unavailable") != std::string::npos ||
+        outage_text.find("not available") != std::string::npos || outage_text.find("cannot") != std::string::npos ||
+        outage_text.find("can't") != std::string::npos || outage_text.find("unable") != std::string::npos ||
+        outage_text.find("no telemetry") != std::string::npos || outage_text.find("no data") != std::string::npos);
+    bool latitude = false, longitude = false;
+    for (const auto& item : position.evidence) {
+        const JsonValue data(item.json.c_str());
+        if (!data.WasParseSuccessful() || !data.View().IsObject() || data.View().GetString("availability") != "available") continue;
+        if (data.View().GetString("field") == "lat") latitude = true;
+        if (data.View().GetString("field") == "lon") longitude = true;
+    }
+    const auto agreement = position_agreement(position.text, latitude ? std::optional<double>{12.3456789} : std::nullopt,
+                                               longitude ? std::optional<double>{-98.7654321} : std::nullopt);
+    const bool success = !first.text.empty() && !second.text.empty() && !second.evidence.empty() &&
+                         acknowledgments <= submissions && agreement == "numeric-match" && outage_explained;
+    std::cout << "TEST syntheticConversation=" << (success ? "pass" : "fail")
+              << " submissions=" << submissions << " acknowledgments=" << acknowledgments
+              << " secondTurnEvidence=" << second.evidence.size() << " positionAgreement=" << agreement
+              << " outageLookups=" << outage_lookups << " outageExplained=" << outage_explained << std::endl;
+    if (!success) throw std::runtime_error("synthetic conversation did not pass");
+}
+
+void run(const std::string& thing, const std::string& region, const std::string& ca, bool active_reads) {
+    auto credentials = Aws::MakeShared<Aws::Auth::DefaultAWSCredentialsProviderChain>("conversation-live-test");
+    Aws::Client::ClientConfiguration config;
+    config.region = region.c_str(); config.caFile = ca.c_str();
+    config.connectTimeoutMs = 2000; config.requestTimeoutMs = 2000;
+    config.retryStrategy = Aws::MakeShared<Aws::Client::DefaultRetryStrategy>("conversation-live-test", 0);
+    AwsDevice device(credentials, config);
+    const auto type = device.agent_device_type(thing);
+    if (type.empty()) throw std::runtime_error("unsupported device");
+    const auto harness = read_harness_config(region, ca, credentials);
+    if (!harness.privacy_confirmed) throw std::runtime_error("harness privacy not confirmed");
+    KvsRuntime sdk;
+    LifecyclePoller lifecycle([&, simulation = std::string{}]() mutable {
+        if (device.agent_device_type(thing) != type) return Lifecycle{false, 4};
+        return type == "virtual-quad" ? observing_simulation(device.projection(thing, type), simulation) : device.lifecycle(thing);
+    });
+    Observer observer;
+    Observer independent_observer;
+    Session session(profile(type, thing, region, ca), [credentials] { return make_kvs_transport(credentials); },
+                    observer, std::chrono::steady_clock::now());
+    Session independent_session(profile(type, thing, region, ca), [credentials] { return make_kvs_transport(credentials); },
+                                independent_observer, std::chrono::steady_clock::now());
+    const auto authorized = [&] {
+        const auto now = std::chrono::steady_clock::now();
+        const auto state = lifecycle.latest();
+        return state && state->first.born && state->first.redcon <= 2 && now >= state->second &&
+               now - state->second < 15s && now < state->first.expires_at;
+    };
+    std::mutex mutex;
+    std::mutex trace_mutex;
+    ToolTrace trace;
+    std::deque<std::pair<std::string, std::string>> signals;
+    std::deque<std::string> received;
+    auto master = std::make_unique<ConversationMaster>(
+        TransportConfig{thing + "-test", region, conversation_channel_label, ca, Media::data, Role::master},
+        thing, "local-live-test", credentials, authorized, authorized,
+        [] { return AuthenticateConversation([](std::string_view token) -> std::optional<ConversationOperator> {
+            if (token == "isolated-local-test") return ConversationOperator{"local-test", static_cast<std::int64_t>(std::time(nullptr)) + 600};
+            return {};
+        }); }, ConversationMaster::ParameterGrant{
+            [&] { return session.enable_parameter_queries(); },
+            [&](std::uint64_t grant) { session.disable_parameter_queries(grant); },
+            [&](std::uint64_t grant) { return session.parameter_query_status(grant); }},
+        ConversationMaster::Harness{&session, harness.arn, [&](const std::string& name, const std::string& raw) {
+            const JsonValue json(raw.c_str());
+            if (!json.WasParseSuccessful() || !json.View().IsObject()) return;
+            const auto v = json.View();
+            std::lock_guard<std::mutex> lock(trace_mutex);
+            if (name == "search_parameters") {
+                ++trace.searches;
+                if (v.ValueExists("matches") && v.GetObject("matches").IsListType()) trace.matches += v.GetArray("matches").GetLength();
+            } else if (name == "read_parameter") {
+                ++trace.reads;
+                const auto availability = v.ValueExists("valueAvailability") ? v.GetString("valueAvailability") : Aws::String("missing");
+                trace.read_status = "other";
+                for (const auto* allowed : {"available", "missing", "encoding_unknown", "invalid_value", "unsupported_type"})
+                    if (availability == allowed) { trace.read_status = allowed; break; }
+                if (availability == "available") {
+                    ++trace.values;
+                    trace.name = v.GetString("name").c_str(); trace.encoding = v.GetString("encoding").c_str();
+                    trace.system = v.GetInteger("system"); trace.component = v.GetInteger("component");
+                    trace.type = v.GetInteger("parameterType");
+                    if (v.ValueExists("integer") && v.GetObject("integer").IsIntegerType()) trace.value = static_cast<double>(v.GetInt64("integer"));
+                    else if (v.ValueExists("number") && (v.GetObject("number").IsFloatingPointType() ||
+                             v.GetObject("number").IsIntegerType())) trace.value = v.GetDouble("number");
+                }
+            }
+        }},
+        [&](const std::string&, const std::string& signal, const std::string& payload) {
+            std::lock_guard<std::mutex> lock(mutex); signals.emplace_back(signal, payload);
+        });
+    TransportEvents events;
+    events.data = [&](Bytes payload, bool binary) {
+        if (!binary) { std::lock_guard<std::mutex> lock(mutex); received.emplace_back(payload.begin(), payload.end()); }
+    };
+    auto viewer = std::make_unique<Peer>(TransportConfig{thing + "-test", region, conversation_channel_label, ca, Media::data, Role::viewer},
+                RtcConfiguration{}, std::move(events),
+                [&](std::string candidate) { master->local_signal("test-viewer", "ice", candidate); }, [](Connection) {});
+    bool answered = false, hello = false, ready = false, parameter_ack = false, parameter_enabled = false;
+    std::vector<std::string> candidates;
+    std::map<long long, Outcome> outcomes;
+    const auto send = [&](const std::string& text) {
+        if (!viewer->send(Bytes(text.begin(), text.end()), false)) throw std::runtime_error("test peer send failed");
+    };
+    const auto pump = [&] {
+        const auto now = std::chrono::steady_clock::now();
+        if (const auto state = lifecycle.latest()) {
+            session.verified(state->first, state->second); independent_session.verified(state->first, state->second);
+        }
+        if (!session.tick(now) || !independent_session.tick(now)) throw std::runtime_error("device lifecycle ended");
+        std::deque<std::pair<std::string, std::string>> pending_signals;
+        std::deque<std::string> pending_messages;
+        { std::lock_guard<std::mutex> lock(mutex); pending_signals.swap(signals); pending_messages.swap(received); }
+        for (const auto& [signal, payload] : pending_signals) {
+            if (signal == "answer") { viewer->remote_description(payload); answered = true; }
+            else if (signal == "ice") candidates.push_back(payload);
+        }
+        if (answered) { for (const auto& candidate : candidates) viewer->candidate(candidate); candidates.clear(); }
+        for (const auto& raw : pending_messages) {
+            const JsonValue json(raw.c_str()); if (!json.WasParseSuccessful()) continue;
+            const auto v = json.View(); const auto message = v.GetString("type");
+            if (message == "hello" && v.GetString("thingId") == thing.c_str() && v.GetString("runId") == "local-live-test") hello = true;
+            else if (message == "ready") ready = true;
+            else if (message == "parameter_queries" && v.GetInt64("id") == 1) {
+                parameter_ack = true; parameter_enabled = v.GetBool("enabled");
+            } else if (message == "turn_error") outcomes[v.GetInt64("id")].failed = true;
+            else if (message == "reply") {
+                auto& result = outcomes[v.GetInt64("id")]; result.replied = true;
+                if (v.ValueExists("text") && v.GetObject("text").IsString()) result.answer = v.GetString("text").c_str();
+                if (!v.ValueExists("evidence") || !v.GetObject("evidence").IsListType()) continue;
+                const auto list = v.GetArray("evidence");
+                for (std::size_t i = 0; i < list.GetLength(); ++i) {
+                    if (!list[i].IsObject()) continue;
+                    const auto item = list[i].AsObject();
+                    if (!item.ValueExists("tool") || !item.ValueExists("data")) continue;
+                    const auto tool = item.GetString("tool");
+                    const auto data = item.GetObject("data");
+                    const auto status = data.GetString("availability");
+                    if (tool == "describe_vehicle" && status == "available") ++result.descriptions;
+                    if (tool == "search_parameters") {
+                        ++result.searches;
+                        if (status == "parameter_queries_disabled") ++result.disabled_searches;
+                        if (data.ValueExists("matches") && data.GetObject("matches").IsListType()) result.matches += data.GetArray("matches").GetLength();
+                    }
+                    if (tool == "read_parameter") {
+                        ++result.reads;
+                        if (status == "available" && data.ValueExists("valueAvailability") && data.GetString("valueAvailability") == "available") ++result.values;
+                    }
+                    if (tool == "inspect_telemetry" && status == "position_unqualified") ++result.unqualified_positions;
+                    if (tool == "inspect_telemetry" && status == "available" && data.GetString("message") == "GLOBAL_POSITION_INT") {
+                        ++result.positions;
+                        if (data.ValueExists("values") && data.GetObject("values").IsListType()) {
+                            const auto values = data.GetArray("values");
+                            if (values.GetLength() && values[0].IsObject()) {
+                                const auto value = values[0].AsObject();
+                                if (value.ValueExists("integer") && value.GetObject("integer").IsIntegerType()) {
+                                    const double degrees = value.GetInt64("integer") * 1e-7;
+                                    if (data.GetString("field") == "lat") result.latitude = degrees;
+                                    else if (data.GetString("field") == "lon") result.longitude = degrees;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        std::this_thread::sleep_for(20ms);
+    };
+    const auto wait = [&](auto condition, auto timeout, const char* failure) {
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        while (!condition()) {
+            if (std::chrono::steady_clock::now() >= deadline) throw std::runtime_error(failure);
+            pump();
+        }
+    };
+    wait([&] { return authorized() && observer.telemetry_count > 10 && independent_observer.telemetry_count > 10; }, 45s, "telemetry not ready");
+    master->local_signal("test-viewer", "offer", viewer->description(true));
+    wait([&] { return hello; }, 20s, "local peer handshake failed");
+    send(R"({"type":"auth","token":"isolated-local-test","features":["parameter_queries_v1","telemetry_v1"]})");
+    wait([&] { return ready; }, 10s, "test identity rejected");
+    bool failed = false;
+    ToolTrace last_trace;
+    const auto turn = [&](long long id, const char* name, const char* question) {
+        { std::lock_guard<std::mutex> lock(trace_mutex); trace = {}; }
+        const auto started = std::chrono::steady_clock::now();
+        const auto agent_before = observer.telemetry_count.load();
+        const auto independent_before = independent_observer.telemetry_count.load();
+        JsonValue message; message.WithString("type", "message").WithInt64("id", id).WithString("text", question);
+        const auto text = message.View().WriteCompact(); send(std::string(text.begin(), text.end()));
+        try {
+            wait([&] { return outcomes[id].replied || outcomes[id].failed; }, 40s, "turn timed out");
+        } catch (...) {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+            std::cout << "TEST " << name << " result=interrupted elapsedMs=" << elapsed
+                      << " agentTelemetry=" << observer.telemetry_count.load() - agent_before
+                      << " independentTelemetry=" << independent_observer.telemetry_count.load() - independent_before << std::endl;
+            throw;
+        }
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+        const auto agent_messages = observer.telemetry_count.load() - agent_before;
+        const auto independent_messages = independent_observer.telemetry_count.load() - independent_before;
+        const auto outcome = outcomes[id];
+        { std::lock_guard<std::mutex> lock(trace_mutex); last_trace = trace; }
+        std::cout << "TEST " << name << " result=" << (outcome.replied ? "reply" : "error")
+                  << " elapsedMs=" << elapsed << " agentTelemetry=" << agent_messages
+                  << " independentTelemetry=" << independent_messages
+                  << " descriptions=" << outcome.descriptions << " disabledSearches=" << outcome.disabled_searches
+                  << " searches=" << outcome.searches << " matches=" << outcome.matches << " reads=" << outcome.reads
+                  << " availableValues=" << outcome.values << " positionEvidence=" << outcome.positions
+                  << " unqualifiedPosition=" << outcome.unqualified_positions
+                  << " toolsSearches=" << last_trace.searches << " toolMatches=" << last_trace.matches
+                  << " toolsReads=" << last_trace.reads << " toolAvailableValues=" << last_trace.values
+                  << " readStatus=" << last_trace.read_status << std::endl;
+        return outcome;
+    };
+    const auto discovery = turn(1, "discovery", "What vehicle is connected, and what can you currently observe about it?");
+    if (!discovery.replied || !discovery.descriptions) failed = true;
+    const auto disabled = turn(2, "disabled-parameters", "Which parameters govern the telemetry connection, and what is one currently set to?");
+    if (!disabled.replied || !disabled.disabled_searches) failed = true;
+    const auto position = turn(3, "position", "What is the vehicle's position right now?");
+    const auto agreement = position_agreement(position.answer, position.latitude, position.longitude);
+    const bool prose_match = agreement == "numeric-match";
+    std::string position_answer = position.answer;
+    std::transform(position_answer.begin(), position_answer.end(), position_answer.begin(),
+        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    const bool expected_unqualified = type == "tbot" && position.unqualified_positions &&
+        position_answer.find("qualif") != std::string::npos;
+    if (!position.replied || (!(position.positions >= 2 && prose_match) && !expected_unqualified)) failed = true;
+    std::cout << "TEST position proseAgreement=" << agreement << std::endl;
+    if (expected_unqualified) std::cout << "TEST position availability=correctly-unqualified" << std::endl;
+    if (active_reads) {
+        send(R"({"type":"parameter_queries","id":1,"enabled":true})");
+        wait([&] { return parameter_ack; }, 10s, "parameter grant timed out");
+        if (!parameter_enabled) throw std::runtime_error("parameter grant refused");
+        const auto started = std::chrono::steady_clock::now();
+        const auto parameter = turn(4, "active-parameter", "Search for parameter names containing serial, identify one relevant to MAVLink, and read its current value.");
+        bool independent_match = false;
+        const auto compare = [&] {
+            if (!last_trace.value || (last_trace.encoding != "c_cast" && last_trace.encoding != "c_cast_ardupilot" && last_trace.encoding != "float32")) return false;
+            std::lock_guard<std::mutex> lock(independent_observer.mutex);
+            const auto found = independent_observer.parameters.find(last_trace.name);
+            if (found == independent_observer.parameters.end()) return false;
+            const auto& observed = found->second;
+            return observed.observed >= started && observed.system == last_trace.system && observed.component == last_trace.component &&
+                   observed.type == last_trace.type && std::isfinite(observed.wire) &&
+                   std::abs(static_cast<double>(observed.wire) - *last_trace.value) < 0.00001;
+        };
+        const auto until = std::chrono::steady_clock::now() + 2s;
+        while (!(independent_match = compare()) && std::chrono::steady_clock::now() < until) pump();
+        const bool prose_match = parameter_agreement(parameter.answer, last_trace.name, last_trace.value);
+        std::cout << "TEST active-parameter independentMavlink=" << (independent_match ? "match" : "not-verified") << std::endl;
+        std::cout << "TEST active-parameter proseAgreement=" << (prose_match ? "numeric-match" : "not-verified") << std::endl;
+        if (!parameter.replied || !last_trace.searches || !last_trace.matches || !last_trace.values || !parameter.values ||
+            !independent_match || !prose_match) failed = true;
+    } else std::cout << "TEST active-parameter result=skipped" << std::endl;
+    send(R"({"type":"close"})");
+    viewer.reset();
+    master.reset();
+    session.shutdown("local live test complete");
+    independent_session.shutdown("local live test complete");
+    if (failed) throw std::runtime_error("one or more checks did not pass");
+}
+}
+
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--self-test") {
+        const auto check = [](const char* text, const char* expected) {
+            return position_agreement(text, 12.3456789, -98.7654321) == expected;
+        };
+        const bool ok = check("12.3456789, -98.7654321", "numeric-match") &&
+            check("12.3456789 degrees North, 98.7654321 degrees West", "numeric-match") &&
+            check("12.3456789 S, 98.7654321 W", "numeric-mismatch") &&
+            check("12.3456789 N, 98.7654321 E", "numeric-mismatch") &&
+            check("not available", "no-decimal-coordinates") &&
+            parameter_agreement("SERIAL1_PROTOCOL is set to 2", "SERIAL1_PROTOCOL", 2.0) &&
+            !parameter_agreement("SERIAL1_PROTOCOL is set to 3", "SERIAL1_PROTOCOL", 2.0) &&
+            !parameter_agreement("SERIAL1_PROTOCOL is not 2", "SERIAL1_PROTOCOL", 2.0) &&
+            !parameter_agreement("SERIAL1_PROTOCOL_OTHER is 2", "SERIAL1_PROTOCOL", 2.0) &&
+            !parameter_agreement("SERIAL1_PROTOCOL is 2e3", "SERIAL1_PROTOCOL", 2.0) &&
+            !parameter_agreement("SERIAL1_PROTOCOL is 2e9999", "SERIAL1_PROTOCOL", 2.0) &&
+            !parameter_agreement("The value is 2", "SERIAL1_PROTOCOL", 2.0);
+        std::cout << "TEST positionComparator=" << (ok ? "pass" : "fail") << std::endl;
+        return ok ? 0 : 1;
+    }
+    const bool synthetic_mode = argc == 4 && std::string(argv[1]) == "--synthetic";
+    if (!synthetic_mode && argc != 4 && (argc != 5 || std::string(argv[4]) != "--active-reads")) {
+        std::cerr << "agent-conversation-live-tests <thing> <region> <ca> [--active-reads] | --synthetic <region> <ca>\n";
+        return 2;
+    }
+    Aws::SDKOptions options; Aws::InitAPI(options);
+    int result = 0;
+    try { if (synthetic_mode) synthetic(argv[2], argv[3]); else run(argv[1], argv[2], argv[3], argc == 5); }
+    catch (const std::exception& error) { std::cerr << "TEST failed: " << error.what() << '\n'; result = 1; }
+    Aws::ShutdownAPI(options); return result;
+}

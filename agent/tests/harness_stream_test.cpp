@@ -22,6 +22,10 @@ int main() {
             response.calls[1].id == "id-3", "fragmented and adjacent tools");
     HarnessStream duplicate; duplicate.message_start(); duplicate.tool_start(1, "same", "one"); duplicate.tool_start(2, "same", "two"); duplicate.stop("tool_use");
     require(invalid(duplicate), "duplicate tool ID");
+    HarnessStream nul_id; nul_id.message_start(); nul_id.tool_start(1, std::string("id\0suffix", 9), "one"); nul_id.stop("tool_use");
+    require(invalid(nul_id), "embedded NUL in tool ID");
+    HarnessStream nul_name; nul_name.message_start(); nul_name.tool_start(1, "id", std::string("one\0suffix", 10)); nul_name.stop("tool_use");
+    require(invalid(nul_name), "embedded NUL in tool name");
     HarnessStream incomplete; incomplete.message_start(); incomplete.tool_start(1, "id", "one");
     require(invalid(incomplete), "missing handoff");
     HarnessStream orphan; orphan.message_start(); orphan.tool_delta(1, "{}"); orphan.stop("end_turn");

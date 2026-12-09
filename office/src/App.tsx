@@ -2418,6 +2418,7 @@ function App({ initialAuthError = '' }: AppProps) {
           {chatThing && (
             <AgentChat
               key={chatThing}
+              thingId={chatThing}
               agentStatus={navigationAgentStatus}
               sparkplugShadow={navigationCapabilityShadow}
               sparkplugReady={navigationCapabilityStatus === 'ready'}

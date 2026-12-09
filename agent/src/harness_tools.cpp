@@ -1,5 +1,6 @@
 #include "agent/harness_tools.hpp"
 #include "agent/discovery.hpp"
+#include "agent/json_input.hpp"
 #include "agent/parameter_inventory.hpp"
 #include <aws/core/utils/json/JsonSerializer.h>
 #include <mavlink/v2.0/common/mavlink.h>
@@ -39,7 +40,7 @@ void add_value(JsonValue& json, const TelemetryValue& value) {
 }
 std::string HarnessTools::invoke(const std::string& name, const std::string& input) {
     if (!valid_() || std::chrono::steady_clock::now() >= deadline_) return json(state("cancelled"));
-    if (input.size() > 8192) return json(state("invalid_request"));
+    if (input.size() > 8192 || json_contains_nul(input)) return json(state("invalid_request"));
     const JsonValue parsed(Aws::String(input.data(), input.size()));
     const auto request = parsed.View();
     if (!parsed.WasParseSuccessful() || !request.IsObject()) return json(state("invalid_request"));
@@ -99,7 +100,13 @@ std::string HarnessTools::invoke(const std::string& name, const std::string& inp
         Aws::Utils::Array<JsonValue> values(sample.values.size());
         for (std::size_t i = 0; i < sample.values.size(); ++i) { JsonValue value; add_value(value, sample.values[i]); values[i] = std::move(value); }
         result.WithArray("values", std::move(values));
-        if (message == "GLOBAL_POSITION_INT" && (field == "lat" || field == "lon")) result.WithString("unit", "1e-7 degrees");
+        if (message == "GLOBAL_POSITION_INT" && (field == "lat" || field == "lon")) {
+            result.WithString("unit", "1e-7 degrees");
+            if (sample.values.size() == 1) {
+                if (const auto* raw = std::get_if<std::int64_t>(&sample.values[0]))
+                    result.WithDouble("degrees", static_cast<double>(*raw) * 1e-7);
+            }
+        }
         if (message == "HEARTBEAT" && field == "base_mode") result.WithString("interpretation", "bit 128 indicates armed");
         return json(result);
     }

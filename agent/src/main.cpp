@@ -4,6 +4,7 @@
 #include "agent/microvm.hpp"
 #include "agent/attach.hpp"
 #include "agent/harness_provider.hpp"
+#include "agent/local_conversation.hpp"
 #include <aws/core/Aws.h>
 #include <aws/core/auth/AWSCredentialsProviderChain.h>
 #include <aws/core/client/DefaultRetryStrategy.h>
@@ -24,6 +25,7 @@ int synthetic_harness(int argc, char** argv) {
     if (ca.empty() || !std::ifstream(ca).good()) { std::cerr << "Readable verified CA PEM required.\n"; return 2; }
     Aws::SDKOptions options; Aws::InitAPI(options);
     int result = 0;
+    txing::agent::SyntheticDiagnostic diagnostic;
     try {
         unsigned char random[24];
         if (RAND_bytes(random, sizeof(random)) != 1) throw std::runtime_error("session randomness unavailable");
@@ -33,11 +35,14 @@ int synthetic_harness(int argc, char** argv) {
         auto credentials = Aws::MakeShared<Aws::Auth::DefaultAWSCredentialsProviderChain>("harness-synthetic");
         const auto started = std::chrono::steady_clock::now();
         const auto config = txing::agent::read_harness_config("eu-central-1", ca, credentials);
-        const auto response = txing::agent::invoke_synthetic_harness(config, session, "eu-central-1", ca, credentials, started + std::chrono::seconds(60));
+        const auto response = txing::agent::invoke_synthetic_harness(config, session, "eu-central-1", ca, credentials,
+                                                                      started + std::chrono::seconds(60), &diagnostic);
         if (response.stop_reason != "end_turn") throw std::runtime_error("synthetic continuation incomplete");
         std::cout << "Synthetic harness handoff completed. Session=" << session << " elapsedMs="
                   << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count() << '\n';
-    } catch (const std::exception&) { std::cerr << "Synthetic harness check failed.\n"; result = 1; }
+    } catch (const std::exception&) {
+        std::cerr << "Synthetic harness check failed: " << txing::agent::synthetic_failure_reason(diagnostic) << '\n'; result = 1;
+    }
     Aws::ShutdownAPI(options); return result;
 }
 }
@@ -49,7 +54,7 @@ int main(int argc, char** argv) {
         return txing::agent::attach_main(argc - 1, argv + 1);
     std::string thing, region, ca;
     txing::agent::ManualOptions manual;
-    bool has_port = false;
+    bool has_port = false, local_chat = false;
     if (const auto* value = std::getenv("TXING_AGENT_CA_PATH")) ca = value;
     try {
         for (int i = 1; i < argc; ++i) {
@@ -58,6 +63,7 @@ int main(int argc, char** argv) {
                 std::cout << "txing-agent <thing-id> [udp-port] [--control] [--qgc-port <port>] [--region <region>] [--ca <verified-pem>]\n"
                              "UDP listener 127.0.0.1:14551; QGroundControl endpoint 127.0.0.1:14550.\n"
                              "Foreground observation by default; --control attempts a free lease once.\n"
+                             "--local-chat enables local Office signaling on 127.0.0.1:8765.\n"
                              "Ctrl-C releases and closes both sessions.\n"
                              "txing-agent --attach <thing-id> [udp-port] [--control] [--qgc-port <port>] [--ca <verified-pem>]\n"
                              "txing-agent --harness-synthetic [--ca <verified-pem>]\n"
@@ -65,6 +71,7 @@ int main(int argc, char** argv) {
                 return 0;
             }
             if (argument == "--control") manual.control = true;
+            else if (argument == "--local-chat") local_chat = true;
             else if (argument == "--qgc-port" && i + 1 < argc) manual.qgc = txing::agent::udp_port(argv[++i]);
             else if ((argument == "--region" || argument == "--ca") && i + 1 < argc) {
                 (argument == "--region" ? region : ca) = argv[++i];
@@ -112,6 +119,49 @@ int main(int argc, char** argv) {
         txing::agent::Session session(std::move(profile), [credentials] {
             return txing::agent::make_kvs_transport(credentials);
         }, *observer, std::chrono::steady_clock::now());
+        std::shared_ptr<txing::agent::ConversationMaster> conversation;
+        std::shared_ptr<txing::agent::LocalConversationSignaling> local_signaling;
+        if (local_chat) {
+            const auto configured = txing::agent::read_harness_config(config.region.c_str(), ca, credentials);
+            if (!configured.privacy_confirmed) throw std::runtime_error("local chat requires confirmed harness privacy");
+            unsigned char random[24];
+            if (RAND_bytes(random, sizeof(random)) != 1) throw std::runtime_error("local run randomness unavailable");
+            constexpr char hex[] = "0123456789abcdef";
+            std::string run;
+            for (auto byte : random) { run.push_back(hex[byte >> 4]); run.push_back(hex[byte & 15]); }
+            const auto run_started = std::chrono::steady_clock::now();
+            const auto run_deadline = run_started + std::chrono::minutes(50);
+            const auto deadline_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch() + std::chrono::minutes(50)).count();
+            local_signaling = std::make_shared<txing::agent::LocalConversationSignaling>(8765, thing, run, deadline_ms,
+                [&](const std::string& viewer, const std::string& type, const std::string& payload) {
+                    if (auto active = std::atomic_load(&conversation)) active->local_signal(viewer, type, payload);
+                });
+            const std::weak_ptr<txing::agent::LocalConversationSignaling> weak_signaling = local_signaling;
+            const auto authorized = [&, run_deadline] {
+                const auto now = std::chrono::steady_clock::now();
+                const auto state = lifecycle.latest();
+                return !interrupted && now < run_deadline && state && now >= state->second &&
+                       now - state->second < std::chrono::seconds(15) && state->first.born &&
+                       state->first.redcon <= 2 && now < state->first.expires_at;
+            };
+            auto local = std::make_shared<txing::agent::ConversationMaster>(
+                txing::agent::TransportConfig{thing + "-local", config.region.c_str(), txing::agent::conversation_channel_label,
+                                              ca, txing::agent::Media::data, txing::agent::Role::master},
+                thing, run, credentials, authorized, authorized,
+                [region = std::string(config.region.c_str()), ca, credentials] {
+                    return txing::agent::office_conversation_authenticator(region, ca, credentials);
+                }, txing::agent::ConversationMaster::ParameterGrant{
+                    [&session] { return session.enable_parameter_queries(); },
+                    [&session](std::uint64_t grant) { session.disable_parameter_queries(grant); },
+                    [&session](std::uint64_t grant) { return session.parameter_query_status(grant); }},
+                txing::agent::ConversationMaster::Harness{&session, configured.arn, {}},
+                [weak_signaling](const std::string& viewer, const std::string& type, const std::string& payload) {
+                    if (auto active = weak_signaling.lock()) active->send(viewer, type, payload);
+                });
+            std::atomic_store(&conversation, std::move(local));
+            std::cerr << "local Office chat signaling listening on 127.0.0.1:8765\n";
+        }
         auto report_at = std::chrono::steady_clock::now();
         std::string last_error;
         while (!interrupted) {
@@ -131,6 +181,8 @@ int main(int argc, char** argv) {
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
+        std::atomic_store(&conversation, std::shared_ptr<txing::agent::ConversationMaster>{});
+        local_signaling.reset();
         session.shutdown(interrupted ? "process signal" : "lifecycle shutdown");
         std::cerr << "agent stopped: " << session.stop_reason() << '\n';
         if (session.stop_reason() == "lifecycle unverified for 15 seconds") result = 1;

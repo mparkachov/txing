@@ -101,7 +101,9 @@ or send any MAVLink traffic.
 The native lookup interface can inspect typed fields from those observations.
 It applies a two-second position window and a 2.5-second heartbeat window to
 virtual quad, and leaves TBot position unavailable until its reporting cadence
-is qualified. Parameter lookups require a separate conversation grant. They
+is qualified. Available latitude and longitude evidence includes both the raw
+MAVLink integer and its conversion to degrees. Parameter lookups require a
+separate conversation grant. They
 request a free lease without takeover and release the lease after the lookup;
 they do not share an existing manual-control lease. The only parameter-tool
 uplinks are `PARAM_REQUEST_LIST` and `PARAM_REQUEST_READ`. A download is bounded
@@ -110,8 +112,11 @@ peer's completed name inventory, while named reads request a new value. The
 agent matches replies to the selected system, component and parameter, and
 discards evidence after peer or vehicle identity replacement. MAVLink does not
 attach a transaction ID to a parameter response, so matching also relies on
-the response arriving after the request. Integer decoding requires a reported,
-unambiguous bytewise or C-cast capability; otherwise its encoding is unknown.
+the response arriving after the request. Integer decoding uses a reported,
+unambiguous bytewise or C-cast capability. When neither is advertised, a live
+ArduPilot heartbeat permits the documented C-cast compatibility fallback,
+marked `c_cast_ardupilot` in the evidence. Conflicting flags or an unidentified
+autopilot leave the encoding unknown. [MAVLink parameter implementations](https://mavlink.io/en/services/parameter.html#implementations)
 The returned values carry their source and receipt time. The existing lease
 release behavior still applies: the board requests neutral, Hold and disarm,
 while virtual quad starts landing on authority loss. [Board lease contract](../contracts/board-mavlink.md#office-operation-and-safety-semantics) · [Virtual quad operation](../../devices/virtual-quad/README.md)
@@ -206,6 +211,61 @@ The agent rejects malformed, truncated and excessive datagrams in full.
 
 The native command uses the existing board services and AWS IoT/KVS resources.
 End foreground sessions by the [fifty-minute ceiling](#session-duration).
+
+### Local Office chat
+
+To test the checked-out agent and Office without publishing an agent release,
+start the device at REDCON 2 or 1 and run:
+
+```sh
+just agent::run <registered-device-id> --region eu-central-1 --local-chat
+```
+
+Start Office with `just office::dev`, open the same device at
+`http://localhost:5173/`, and select **Use local agent** near Agent chat.
+The selection is available only in the local development server. The local
+agent listens for signaling on `127.0.0.1:8765`, accepts only the Office
+development origins on port 5173, and uses a fresh local run identity. The
+conversation uses the same WebRTC data channel, Cognito access-token validation,
+harness, evidence checks, and per-conversation parameter grant as the cloud
+agent. It does not publish an agent shadow or claim the cloud run. Device
+telemetry and the harness still use AWS, and the local AWS credentials must
+have the required device, SSM, Cognito configuration, and harness permissions.
+The harness privacy confirmation must be enabled. Local execution is bounded
+by the device lifecycle and a 50-minute maximum; Ctrl-C stops it. Parameter
+queries are disabled by default, and releasing their lease can stop or land a
+vehicle. Switch back to **Use cloud agent** to return to the assigned cloud run.
+
+For a repeatable live check without entering messages in Office, run:
+
+```sh
+just agent::conversation-live-test <registered-device-id>
+```
+
+The runner starts an isolated local agent and a real WebRTC test peer with an
+in-process test identity. It exercises the production conversation, device
+session, and configured harness; it does not use or replace Office's Cognito
+session. It reports elapsed time, telemetry-message counts, tool counts, and
+pass/fail without printing questions, answers, coordinates, parameter names,
+or values. Telemetry counts indicate progress during each turn; they do not
+prove uninterrupted traffic or exercise the QGroundControl UI. Position prose
+is checked for numeric agreement with telemetry. To include a real parameter lookup,
+explicitly add `--active-reads`; the runner compares its source, type and value
+with an independent MAVLink observation and checks the value in the reply.
+These conservative checks may reject valid wording and cannot verify every
+model claim. A parameter lookup can acquire a control lease; releasing the
+lease can stop or land the vehicle. The live test uses AWS and is not part of
+CTest.
+
+Chat reports fixed categories for invalid model replies, evidence that could
+not be verified, provider unavailability, and interrupted work. An older
+agent or an unrecognized error may still produce a general failure message.
+
+For a device-free check of the actual C++ harness client and final-answer
+handoff, run `just agent::conversation-synthetic-test`. It uses the configured
+harness with fabricated tool results, including a telemetry outage, and no
+vehicle data. Its wording checks are conservative and do not prove that every
+claim is supported.
 
 ### Build cache
 

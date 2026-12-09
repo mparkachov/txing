@@ -36,7 +36,7 @@ add_library(agent_cloud_core src/aws.cpp src/activation.cpp src/controller.cpp s
 target_include_directories(agent_cloud_core PUBLIC include)
 target_link_libraries(agent_cloud_core PUBLIC aws-cpp-sdk-core aws-cpp-sdk-iot aws-cpp-sdk-iot-data aws-cpp-sdk-lambda-microvms Threads::Threads)
 target_compile_options(agent_cloud_core PRIVATE -Wall -Wextra -Wpedantic)
-add_library(agent_core src/core.cpp src/discovery.cpp src/parameter_inventory.cpp src/parameter_tools.cpp src/harness_stream.cpp src/harness_tools.cpp src/harness_provider.cpp src/harness_conversation.cpp src/credentials.cpp src/kvs.cpp src/peer.cpp src/conversation_master.cpp
+add_library(agent_core src/core.cpp src/discovery.cpp src/parameter_inventory.cpp src/parameter_tools.cpp src/harness_stream.cpp src/harness_tools.cpp src/harness_provider.cpp src/harness_conversation.cpp src/credentials.cpp src/kvs.cpp src/peer.cpp src/conversation_master.cpp src/local_conversation.cpp
             src/conversation_auth.cpp src/microvm.cpp src/microvm_server.cpp src/manual.cpp src/attach.cpp)
 target_include_directories(agent_core PUBLIC include)
 target_link_libraries(agent_core PUBLIC agent_cloud_core Threads::Threads PRIVATE aws-cpp-sdk-ssm aws-cpp-sdk-bedrock-agentcore)
@@ -133,4 +133,8 @@ if(BUILD_TESTING)
   # Requires an operator-selected active Thing; default tests never call AWS.
   add_executable(agent-live-tests tests/live_test.cpp)
   target_link_libraries(agent-live-tests PRIVATE agent_core)
+  add_executable(agent-conversation-live-tests tests/conversation_live_test.cpp)
+  target_link_libraries(agent-conversation-live-tests PRIVATE agent_core)
+  target_include_directories(agent-conversation-live-tests SYSTEM PRIVATE ../devices/common/board/mavlink/include)
+  add_test(NAME agent-conversation-live-comparison COMMAND agent-conversation-live-tests --self-test)
 endif()
