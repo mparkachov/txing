@@ -322,22 +322,33 @@ void synthetic(const std::string& region, const std::string& ca, bool changing_m
         if (!success) throw std::runtime_error("changing telemetry explanation did not pass");
         return;
     }
-    const auto tool = [](const std::string& name, const std::string& input) {
+    bool changed_position = false;
+    const auto tool = [&](const std::string& name, const std::string& input) {
         if (name == "describe_vehicle") return std::string(R"({"availability":"available","system":1,"component":1,"vehicleTypeName":"quadcopter","autopilotName":"ArduPilot","heartbeatAgeMs":0,"observedMessages":[],"observationsTruncated":false})");
         if (name == "inspect_telemetry") {
             const JsonValue args(input.c_str());
             if (args.WasParseSuccessful() && args.View().IsObject() && args.View().GetString("message") == "GLOBAL_POSITION_INT") {
                 if (args.View().GetString("field") == "lat")
-                    return std::string(R"({"availability":"available","system":1,"component":1,"message":"GLOBAL_POSITION_INT","field":"lat","ageMs":0,"heartbeatAgeMs":0,"values":[{"integer":-123456789}],"unit":"1e-7 degrees","degrees":-12.3456789,"hemisphere":"south"})");
+                    return changed_position
+                        ? std::string(R"({"availability":"available","system":1,"component":1,"message":"GLOBAL_POSITION_INT","field":"lat","ageMs":0,"heartbeatAgeMs":0,"values":[{"integer":-223456789}],"unit":"1e-7 degrees","degrees":-22.3456789,"hemisphere":"south"})")
+                        : std::string(R"({"availability":"available","system":1,"component":1,"message":"GLOBAL_POSITION_INT","field":"lat","ageMs":0,"heartbeatAgeMs":0,"values":[{"integer":-123456789}],"unit":"1e-7 degrees","degrees":-12.3456789,"hemisphere":"south"})");
                 if (args.View().GetString("field") == "lon")
-                    return std::string(R"({"availability":"available","system":1,"component":1,"message":"GLOBAL_POSITION_INT","field":"lon","ageMs":0,"heartbeatAgeMs":0,"values":[{"integer":987654321}],"unit":"1e-7 degrees","degrees":98.7654321,"hemisphere":"east"})");
+                    return changed_position
+                        ? std::string(R"({"availability":"available","system":1,"component":1,"message":"GLOBAL_POSITION_INT","field":"lon","ageMs":0,"heartbeatAgeMs":0,"values":[{"integer":887654321}],"unit":"1e-7 degrees","degrees":88.7654321,"hemisphere":"east"})")
+                        : std::string(R"({"availability":"available","system":1,"component":1,"message":"GLOBAL_POSITION_INT","field":"lon","ageMs":0,"heartbeatAgeMs":0,"values":[{"integer":987654321}],"unit":"1e-7 degrees","degrees":98.7654321,"hemisphere":"east"})");
             }
         }
         return std::string(R"({"availability":"synthetic_unavailable"})");
     };
     const auto first = conversation.turn("What does MAVLink mean?", deadline, valid, provider, tool);
+    std::cout << "TEST synthetic phase=general complete=1" << std::endl;
     const auto second = conversation.turn("What kind of vehicle is connected?", deadline, valid, provider, tool);
+    std::cout << "TEST synthetic phase=identity complete=1" << std::endl;
     const auto position = conversation.turn("What is the vehicle's position right now?", deadline, valid, provider, tool);
+    std::cout << "TEST synthetic phase=position complete=1" << std::endl;
+    changed_position = true;
+    const auto followup = conversation.turn("What is it now?", deadline, valid, provider, tool);
+    std::cout << "TEST synthetic phase=followup complete=1" << std::endl;
     unsigned outage_lookups = 0;
     const auto unavailable = [&](const std::string&, const std::string&) {
         ++outage_lookups;
@@ -351,20 +362,27 @@ void synthetic(const std::string& region, const std::string& ca, bool changing_m
         outage_text.find("not available") != std::string::npos || outage_text.find("cannot") != std::string::npos ||
         outage_text.find("can't") != std::string::npos || outage_text.find("unable") != std::string::npos ||
         outage_text.find("no telemetry") != std::string::npos || outage_text.find("no data") != std::string::npos);
-    bool latitude = false, longitude = false;
-    for (const auto& item : position.evidence) {
-        const JsonValue data(item.json.c_str());
-        if (!data.WasParseSuccessful() || !data.View().IsObject() || data.View().GetString("availability") != "available") continue;
-        if (data.View().GetString("field") == "lat") latitude = true;
-        if (data.View().GetString("field") == "lon") longitude = true;
-    }
-    const auto agreement = position_agreement(position.text, latitude ? std::optional<double>{-12.3456789} : std::nullopt,
-                                               longitude ? std::optional<double>{98.7654321} : std::nullopt);
+    const auto compare_position = [](const HarnessAnswer& answer, double expected_latitude, double expected_longitude) {
+        bool latitude = false, longitude = false;
+        for (const auto& item : answer.evidence) {
+            const JsonValue data(item.json.c_str());
+            if (!data.WasParseSuccessful() || !data.View().IsObject() || data.View().GetString("availability") != "available" ||
+                data.View().GetString("message") != "GLOBAL_POSITION_INT") continue;
+            if (data.View().GetString("field") == "lat") latitude = true;
+            if (data.View().GetString("field") == "lon") longitude = true;
+        }
+        return position_agreement(answer.text, latitude ? std::optional<double>{expected_latitude} : std::nullopt,
+                                  longitude ? std::optional<double>{expected_longitude} : std::nullopt);
+    };
+    const auto agreement = compare_position(position, -12.3456789, 98.7654321);
+    const auto followup_agreement = compare_position(followup, -22.3456789, 88.7654321);
     const bool success = !first.text.empty() && !second.text.empty() && !second.evidence.empty() &&
-                         acknowledgments <= submissions && agreement == "numeric-match" && outage_explained;
+                         acknowledgments <= submissions && agreement == "numeric-match" &&
+                         followup_agreement == "numeric-match" && outage_explained;
     std::cout << "TEST syntheticConversation=" << (success ? "pass" : "fail")
               << " submissions=" << submissions << " acknowledgments=" << acknowledgments
               << " secondTurnEvidence=" << second.evidence.size() << " positionAgreement=" << agreement
+              << " followupAgreement=" << followup_agreement
               << " outageLookups=" << outage_lookups << " outageExplained=" << outage_explained << std::endl;
     if (!success) throw std::runtime_error("synthetic conversation did not pass");
 }
@@ -392,6 +410,7 @@ void run(const std::string& thing, const std::string& region, const std::string&
     if (type.empty()) throw std::runtime_error("unsupported device");
     const auto harness = read_harness_config(region, ca, credentials);
     if (!harness.privacy_confirmed) throw std::runtime_error("harness privacy not confirmed");
+    const auto settings = read_harness_settings(region, ca, credentials);
     KvsRuntime sdk;
     LifecyclePoller lifecycle([&, simulation = std::string{}]() mutable {
         if (device.agent_device_type(thing) != type) return Lifecycle{false, 4};
@@ -479,7 +498,7 @@ void run(const std::string& thing, const std::string& region, const std::string&
                     ++trace.values;
                 }
             }
-        }},
+        }, settings},
         [&](const std::string&, const std::string& signal, const std::string& payload) {
             std::lock_guard<std::mutex> lock(mutex); signals.emplace_back(signal, payload);
         });

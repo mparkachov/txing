@@ -302,10 +302,9 @@ struct ConversationMaster::Impl {
                 {
                 const auto provider = [&](const std::string& messages) {
                     const auto configured = read_harness_config(config.region, config.ca_path, aws_credentials);
-                    if (!configured.privacy_confirmed || configured.arn != harness.arn || !valid())
-                        throw std::runtime_error("harness unavailable");
+                    const auto& settings = authorized_harness_settings(configured, harness.arn, harness.settings, valid());
                     return invoke_harness(configured, context.session_id, messages, config.region, config.ca_path,
-                                          aws_credentials, deadline, valid);
+                                          aws_credentials, deadline, valid, settings);
                 };
                 HarnessTools tools(*harness.session, grant, deadline, valid);
                 answer = context.conversation.turn(text, deadline, valid, provider,
@@ -316,8 +315,7 @@ struct ConversationMaster::Impl {
                     });
                 if (!valid()) throw std::runtime_error("turn cancelled");
                 const auto confirmed = read_harness_config(config.region, config.ca_path, aws_credentials);
-                if (!confirmed.privacy_confirmed || confirmed.arn != harness.arn || !valid())
-                    throw std::runtime_error("harness unavailable");
+                (void)authorized_harness_settings(confirmed, harness.arn, harness.settings, valid());
                 }
                 context.evidence_expires = answer.evidence_expires;
                 Aws::Utils::Array<JsonValue> evidence(answer.evidence.size());
@@ -765,7 +763,7 @@ void test_conversation_master() {
         void control(bool, const std::string&) override {}
     } test_operator;
     Session test_session(Profile{}, [] { return std::unique_ptr<Transport>{}; }, test_operator, std::chrono::steady_clock::now());
-    master.harness = {&test_session, "synthetic", {}};
+    master.harness = {&test_session, "synthetic", {}, {}};
     std::atomic<unsigned> invocations{0};
     std::atomic<bool> waiting{false};
     master.test_turn = [&](const std::string& question, const std::function<bool()>& valid) -> HarnessAnswer {

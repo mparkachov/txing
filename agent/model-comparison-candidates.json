@@ -1,0 +1,18 @@
+{
+  "candidates": [
+    {"name": "Nova Lite", "model": "eu.amazon.nova-lite-v1:0", "foundation": "amazon.nova-lite-v1:0", "pricingModel": "Nova Lite", "usageMarker": "NovaLite"},
+    {"name": "Nova 2 Lite", "model": "eu.amazon.nova-2-lite-v1:0", "foundation": "amazon.nova-2-lite-v1:0", "pricingModel": "Nova 2.0 Lite", "usageMarker": "Nova2.0Lite"},
+    {"name": "Nemotron 3 Super", "model": "nvidia.nemotron-super-3-120b", "foundation": "nvidia.nemotron-super-3-120b", "pricingModel": "NVIDIA Nemotron 3 Super 120B A12B", "usageMarker": "nvidia.nemotron-super-3-120b"},
+    {"name": "Devstral 2", "model": "mistral.devstral-2-123b", "foundation": "mistral.devstral-2-123b", "pricingModel": "Devstral", "usageMarker": "mistral.devstral-2-123b"},
+    {"name": "Claude Haiku 5.5", "model": "global.anthropic.claude-haiku-5-5", "foundation": "anthropic.claude-haiku-5-5", "pricingModel": "Claude Haiku 5.5", "usageMarker": "anthropic.claude-haiku-5-5"},
+    {"name": "GLM 4.7 Flash", "model": "zai.glm-4.7-flash", "foundation": "zai.glm-4.7-flash", "pricingModel": "GLM 4.7 Flash", "usageMarker": "zai.glm-4.7-flash"},
+    {"name": "Qwen3 235B", "model": "qwen.qwen3-235b-a22b-2507-v1:0", "foundation": "qwen.qwen3-235b-a22b-2507-v1:0", "pricingModel": "Qwen3 235B A22B 2507", "usageMarker": "Qwen3-235B-A22B"},
+    {"name": "Qwen3 32B", "model": "qwen.qwen3-32b-v1:0", "foundation": "qwen.qwen3-32b-v1:0", "pricingModel": "Qwen3 32B", "usageMarker": "Qwen3-32B"},
+    {"name": "Qwen3 Coder 30B", "model": "qwen.qwen3-coder-30b-a3b-v1:0", "foundation": "qwen.qwen3-coder-30b-a3b-v1:0", "pricingModel": "Qwen3 Coder 30B A3B", "usageMarker": "Qwen3Coder-30B-A3B"},
+    {"name": "MiniMax M2.5", "model": "minimax.minimax-m2.5", "foundation": "minimax.minimax-m2.5", "pricingModel": "MiniMax M2.5", "usageMarker": "minimax.minimax-m2.5"},
+    {"name": "MiniMax M2.1", "model": "minimax.minimax-m2.1", "foundation": "minimax.minimax-m2.1", "pricingModel": "Minimax M2.1", "usageMarker": "minimax.minimax-m2.1"},
+    {"name": "GPT-OSS 120B", "model": "openai.gpt-oss-120b-1:0", "foundation": "openai.gpt-oss-120b-1:0", "pricingModel": "gpt-oss-120b", "usageMarker": "gpt-oss-120b"},
+    {"name": "GPT-OSS 20B", "model": "openai.gpt-oss-20b-1:0", "foundation": "openai.gpt-oss-20b-1:0", "pricingModel": "gpt-oss-20b", "usageMarker": "gpt-oss-20b"},
+    {"name": "Nova Micro", "model": "eu.amazon.nova-micro-v1:0", "foundation": "amazon.nova-micro-v1:0", "pricingModel": "Nova Micro", "usageMarker": "NovaMicro"}
+  ]
+}

@@ -19,9 +19,14 @@ volatile std::sig_atomic_t interrupted = 0;
 void interrupt(int) { interrupted = 1; }
 int synthetic_harness(int argc, char** argv) {
     std::string ca;
+    bool configured_model = false;
     if (const auto* value = std::getenv("TXING_AGENT_CA_PATH")) ca = value;
-    if (argc == 4 && std::string(argv[2]) == "--ca") ca = argv[3];
-    else if (argc != 2) { std::cerr << "Use --harness-synthetic [--ca <verified-pem>]\n"; return 2; }
+    for (int i = 2; i < argc; ++i) {
+        const std::string argument(argv[i]);
+        if (argument == "--ca" && i + 1 < argc) ca = argv[++i];
+        else if (argument == "--configured-model") configured_model = true;
+        else { std::cerr << "Use --harness-synthetic [--ca <verified-pem>] [--configured-model]\n"; return 2; }
+    }
     if (ca.empty() || !std::ifstream(ca).good()) { std::cerr << "Readable verified CA PEM required.\n"; return 2; }
     Aws::SDKOptions options; Aws::InitAPI(options);
     int result = 0;
@@ -35,8 +40,9 @@ int synthetic_harness(int argc, char** argv) {
         auto credentials = Aws::MakeShared<Aws::Auth::DefaultAWSCredentialsProviderChain>("harness-synthetic");
         const auto started = std::chrono::steady_clock::now();
         const auto config = txing::agent::read_harness_config("eu-central-1", ca, credentials);
+        const auto model = configured_model ? txing::agent::read_harness_settings("eu-central-1", ca, credentials).model : std::string{};
         const auto response = txing::agent::invoke_synthetic_harness(config, session, "eu-central-1", ca, credentials,
-                                                                      started + std::chrono::seconds(60), &diagnostic);
+                                                                      started + std::chrono::seconds(60), &diagnostic, model);
         if (response.stop_reason != "end_turn") throw std::runtime_error("synthetic continuation incomplete");
         std::cout << "Synthetic harness handoff completed. Session=" << session << " elapsedMs="
                   << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count() << '\n';
@@ -124,6 +130,7 @@ int main(int argc, char** argv) {
         if (local_chat) {
             const auto configured = txing::agent::read_harness_config(config.region.c_str(), ca, credentials);
             if (!configured.privacy_confirmed) throw std::runtime_error("local chat requires confirmed harness privacy");
+            const auto settings = txing::agent::read_harness_settings(config.region.c_str(), ca, credentials);
             unsigned char random[24];
             if (RAND_bytes(random, sizeof(random)) != 1) throw std::runtime_error("local run randomness unavailable");
             constexpr char hex[] = "0123456789abcdef";
@@ -155,7 +162,7 @@ int main(int argc, char** argv) {
                     [&session] { return session.enable_parameter_queries(); },
                     [&session](std::uint64_t grant) { session.disable_parameter_queries(grant); },
                     [&session](std::uint64_t grant) { return session.parameter_query_status(grant); }},
-                txing::agent::ConversationMaster::Harness{&session, configured.arn, {}},
+                txing::agent::ConversationMaster::Harness{&session, configured.arn, {}, settings},
                 [weak_signaling](const std::string& viewer, const std::string& type, const std::string& payload) {
                     if (auto active = weak_signaling.lock()) active->send(viewer, type, payload);
                 });

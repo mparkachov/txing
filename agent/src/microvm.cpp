@@ -134,7 +134,8 @@ void device_run(const MicrovmRun& run, MicrovmApplication& application, const st
             for (auto byte : random) { id.push_back(hex[byte >> 4]); id.push_back(hex[byte & 15]); }
             const auto started = std::chrono::steady_clock::now();
             const auto configured = read_harness_config(run.region, ca, credentials);
-            const auto response = invoke_synthetic_harness(configured, id, run.region, ca, credentials, started + 60s, &diagnostic);
+            const auto settings = read_harness_settings(run.region, ca, credentials);
+            const auto response = invoke_synthetic_harness(configured, id, run.region, ca, credentials, started + 60s, &diagnostic, settings.model);
             if (response.stop_reason != "end_turn") throw std::runtime_error("synthetic continuation incomplete");
             std::cerr << "synthetic harness completed session=" << id << " elapsedMs="
                       << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count() << '\n';
@@ -170,7 +171,10 @@ void device_run(const MicrovmRun& run, MicrovmApplication& application, const st
         ConversationMaster::Harness harness{};
         try {
             const auto configured = read_harness_config(run.region, ca, credentials);
-            if (configured.privacy_confirmed) { harness.session = &session; harness.arn = configured.arn; }
+            if (configured.privacy_confirmed) {
+                harness.settings = read_harness_settings(run.region, ca, credentials);
+                harness.session = &session; harness.arn = configured.arn;
+            }
         } catch (const std::exception&) {
             // Optional PoC configuration may be absent. Preserve Stage 1 chat.
         }

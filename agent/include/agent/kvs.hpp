@@ -1,6 +1,7 @@
 #pragma once
 #include "agent/core.hpp"
 #include "agent/conversation_auth.hpp"
+#include "agent/harness_provider.hpp"
 #include <aws/core/auth/AWSCredentialsProvider.h>
 extern "C" {
 #include <com/amazonaws/kinesis/video/common/Include.h>
@@ -50,6 +51,8 @@ public:
         std::string arn;
         // Optional in-process test observer. No payload is logged or sent to a client.
         std::function<void(const std::string&, const std::string&)> observe_tool;
+        // Pinned at activation; privacy authorization is checked separately per invocation.
+        HarnessSettings settings;
     };
     using LocalSignal = std::function<void(const std::string&, const std::string&, const std::string&)>;
     ConversationMaster(TransportConfig, std::string thing, std::string run,

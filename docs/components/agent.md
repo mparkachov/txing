@@ -318,10 +318,68 @@ agent or an unrecognized error may still produce a general failure message.
 
 For a device-free check of the actual C++ harness client and final-answer
 handoff, run `just agent::conversation-synthetic-test`. It uses the configured
-harness with fabricated tool results, including a telemetry outage, and no
-vehicle data. Its wording checks are conservative and do not prove that every
-claim is supported. Add `--changing` to exercise a fabricated position that
-changes during answer generation and check the resulting explanation.
+harness with fabricated tool results, including a position follow-up and a
+telemetry outage, and no vehicle data. The follow-up must cite new latitude and
+longitude observations and agree numerically with them. Its wording checks are
+conservative and do not prove that every claim is supported. Add `--changing`
+to exercise a fabricated position that changes during answer generation and
+check the resulting explanation.
+
+For a repeatable comparison of Bedrock models, run:
+
+```sh
+just agent::model-comparison
+```
+
+The runner uses the C++ conversation and evidence checks with fabricated tool
+results only; it does not connect to a Thing or acquire a lease. It invokes the
+configured Frankfurt harness, so AWS credentials, a confirmed harness privacy
+setting and model permissions are required. The editable candidate list is
+`agent/model-comparison-candidates.json`; `--candidates <file>` selects another
+list. `--prompt <file>` selects one full system prompt for every model and case;
+the default is `agent/model-comparison-prompt.txt`. The runner snapshots it at
+the start and records its SHA-256 hash in the report. Retain the exact prompt
+file separately if you need to repeat a custom run; the temporary snapshot is
+deleted when the runner exits. Do not put credentials or other secrets in a
+prompt.
+
+Each case runs three times per candidate by default. Use `--runs <n>`,
+`--model <model-id>` and `--case <case>` to narrow or change a run. Multiple
+`--model` or `--case` arguments are allowed. The AWS Price List API checks current
+Frankfurt-source standard, uncached input pricing. For global Claude Haiku 5.5,
+whose prices are published through the AWS Bedrock pricing page, the runner
+verifies both standard and long-context rates from the current AWS pricing feed
+and uses the higher input and output rates for the eligibility check and cost
+upper bound. Both individual rates are included in the report. Models priced at or above
+$1 per million input tokens, or whose price, identity, availability or tool
+use cannot be verified, are skipped and reported. For added candidates, the
+pricing SKU must be identifiable from the foundation model ID or its exact AWS
+model name, unless the runner has an independently verified mapping. Global
+profiles may route outside Europe. Direct model IDs and the standard `eu.` and
+`global.` profile forms are supported; unrecognized profile routing is skipped
+because its source price cannot be verified safely.
+Prices, permissions and model support can change; rerun the checks rather than
+relying on a previously saved report.
+
+The JSON report goes to a new `tmp/model-comparison/run-*/results.json` each
+time, or to a new file selected with `--output`. It includes fabricated answers,
+evidence, selected tool names, every attempt, timing, price-check date and
+reported token usage. It also retains synthetic model responses and submitted
+answer envelopes, including responses rejected by evidence validation; these
+are comparison artifacts, not validated answers. Estimated costs remain unknown when the model omits usage
+or cache data or when a required rate is unavailable. A failed model check or
+skipped candidate makes the command exit nonzero; inspect the report rather than
+assuming a failed command lost its results. Completed attempts and preflight
+probes are saved as they finish; an interrupted write leaves the previous report
+intact. The report lists all candidates from the start and records pending,
+checking, preflight, running, tested or skipped status. Running cases include
+planned and completed counts and the in-flight attempt. A saved running status
+reflects the last checkpoint and does not prove that the process is still alive.
+Conservative scoring can reject
+valid wording and cannot prove that all claims in an answer are correct.
+To apply an improved checker to an existing report without another model call,
+run `python3 agent/model_comparison.py --rescore <report>`. This writes a new
+report and preserves previous assessments.
 
 ### Build cache
 
@@ -918,6 +976,28 @@ invalidated and further telemetry and parameter lookups are unavailable for
 that turn.
 [Answer and evidence behavior](../agent-conversation-architecture.md#approved-poc--harness-driven-mavlink-discovery-and-parameter-reads)
 
+The agent stack parameters `HarnessModel` and `HarnessSystemPrompt` select the
+Bedrock model and full replacement system prompt for new activations. The prompt
+is limited to 3500 UTF-8 bytes by the runtime and is stored as a plain stack
+parameter and SSM value; do not put secrets in it. The model and prompt are
+published together in `/txing/stack/AgentHarnessSettings` and captured once per
+activation. Updating the stack does not change settings within an existing
+activation. Privacy confirmation and run authorization are still checked during
+each conversation turn, and inline tool and evidence checks remain enforced.
+
+The harness role permits the baseline EU Nova Lite profile by default. To test
+or select other models, the operator supplies `HarnessAdditionalModelArns` as a
+comma-separated list of exact Bedrock inference-profile and foundation-model
+ARNs. For cross-region profiles include the profile ARN and the foundation-model
+ARNs required in destination regions; a wildcard may be used for the region
+only. Retain the ARNs needed by every active activation until it has stopped,
+as removing an ARN can interrupt that activation. The comparison's $1 input
+price threshold does not constrain a model selected for the deployed agent.
+Deploy the updated agent stack template before publishing an agent version that
+reads these settings. Existing 0.1.15 agents continue using their current
+harness defaults until replaced. The operator controls CloudFormation updates,
+version bumps, commits, pushes and release publication.
+
 Before sending any Office text or live telemetry to the harness, an operator
 must run a synthetic handoff and inspect all provider logs and traces for the
 markers `TXING_SYNTHETIC_4821` and `TXING_SYNTHETIC_TOOL_7319`. AgentCore's
@@ -944,6 +1024,13 @@ disposable MicroVM and remove its temporary image and artifacts manually when
 the evidence is retained. The local binary also supports
 `txing-agent --harness-synthetic --ca <verified-pem>` for a synthetic check
 with the caller's credentials; that does not prove restored-role behavior.
+Add `--configured-model` to run the fixed synthetic marker test against the
+model selected by the stack. The probe sends a fixed synthetic system prompt,
+not the operator-configured prompt. The disposable MicroVM probe also tests the
+stack-selected model and therefore requires the settings parameter to exist.
+Before enabling live traffic for a different model or routing profile, repeat
+the privacy and restored-role checks for that selection and inspect the provider
+logs and traces. Keep the privacy gate closed until the evidence is accepted.
 
 Only after that evidence is accepted should the operator set
 `HarnessPrivacyConfirmed=true` in the agent stack and start a fresh run. The

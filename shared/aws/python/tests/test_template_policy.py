@@ -691,7 +691,7 @@ class AwsTemplatePolicyTests(unittest.TestCase):
         self.assertEqual(
             [line.strip().split(":parameter/", 1)[1].removesuffix("'")
              for line in harness.splitlines() if ":parameter/" in line],
-            ["txing/stack/AgentHarnessPoc"],
+            ["txing/stack/AgentHarnessPoc", "txing/stack/AgentHarnessSettings"],
         )
         invocation = role.split("Sid: DiscoveryHarnessInvoke", 1)[1].split("- !Ref AWS::NoValue", 1)[0]
         self.assertIn("bedrock-agentcore:InvokeHarness", invocation)
@@ -700,12 +700,24 @@ class AwsTemplatePolicyTests(unittest.TestCase):
         self.assertIn("!GetAtt DiscoveryHarness.Environment.AgentCoreRuntimeEnvironment.AgentRuntimeArn", invocation)
         self.assertIn("${DiscoveryHarness.Environment.AgentCoreRuntimeEnvironment.AgentRuntimeArn}/runtime-endpoint/DEFAULT", invocation)
 
+    def test_agent_harness_additional_models_are_explicit_resources(self) -> None:
+        template = (REPO_ROOT / "agent/stack.yaml").read_text(encoding="utf-8")
+        harness_role = template.split("  HarnessExecutionRole:\n", 1)[1].split("  DiscoveryHarness:\n", 1)[0]
+        additional = harness_role.split("- HarnessAdditionalModels", 1)[1].split("- !Ref AWS::NoValue", 1)[0]
+        self.assertIn("Resource: !Ref HarnessAdditionalModelArns", additional)
+        self.assertNotIn("Resource: '*'", additional)
+        self.assertIn("(inference-profile|foundation-model)", template)
+        settings = template.split("  HarnessSettingsConfig:\n", 1)[1].split("  ControllerFailures:\n", 1)[0]
+        self.assertIn("Name: /txing/stack/AgentHarnessSettings", settings)
+        self.assertIn("Value: !Join ['|', [!Ref HarnessModel, !Ref HarnessSystemPrompt]]", settings)
+
     def test_agent_harness_selects_only_named_inline_functions(self) -> None:
         template = (REPO_ROOT / "agent/stack.yaml").read_text(encoding="utf-8")
         provider = (REPO_ROOT / "agent/src/harness_provider.cpp").read_text(encoding="utf-8")
         names = ["describe_vehicle", "inspect_telemetry", "search_parameters", "read_parameter"]
         expected_template = "AllowedTools: [" + ", ".join(f"'@{name}'" for name in names) + "]"
-        expected_request = "constexpr const char* allowed[] = {" + ", ".join(f'\"@{name}\"' for name in names) + "};"
+        # submit_answer is an invocation-only final-answer handoff, not a harness default tool.
+        expected_request = "constexpr const char* allowed[] = {" + ", ".join(f'\"@{name}\"' for name in names + ["submit_answer"]) + "};"
         self.assertIn(expected_template, template)
         self.assertIn(expected_request, provider)
 

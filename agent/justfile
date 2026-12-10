@@ -99,6 +99,14 @@ conversation-synthetic-test *args: build
     ca_path=$(just --justfile "{{project_root}}/justfile" agent::trust)
     exec "{{project_root}}/tmp/agent-build/agent-conversation-live-tests" --synthetic eu-central-1 "$ca_path" "$@"
 
+# Compare Bedrock models with fabricated tool results and no vehicle connection.
+[positional-arguments]
+model-comparison *args: build
+    #!/bin/sh
+    set -eu
+    ca_path=$(just --justfile "{{project_root}}/justfile" agent::trust)
+    exec uv run --project "{{project_root}}/shared/aws/python" python "{{agent_dir}}/model_comparison.py" --ca "$ca_path" "$@"
+
 # Prepare a source-only disposable probe image context.
 probe-package:
     just --justfile "{{project_root}}/justfile" agent::_image-package probe

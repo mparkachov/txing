@@ -14,6 +14,7 @@
 #include <aws/core/Aws.h>
 #include <aws/core/auth/AWSCredentialsProviderChain.h>
 #include <aws/core/utils/json/JsonSerializer.h>
+#include <aws/bedrock-agentcore/model/InvokeHarnessRequest.h>
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -446,6 +447,41 @@ void harness_configuration_guard() {
     try { parse_harness_config("arn:aws:bedrock-agentcore:us-east-1:123456789012:harness/txing_poc-0123456789|true"); }
     catch (const std::invalid_argument&) { rejected = true; }
     REQUIRE(rejected);
+    const auto selected = parse_harness_settings("eu.amazon.nova-lite-v1:0", "First prompt\nSecond line");
+    REQUIRE(selected.model == "eu.amazon.nova-lite-v1:0" && selected.system_prompt == "First prompt\nSecond line");
+    REQUIRE(parse_harness_settings_value("eu.amazon.nova-lite-v1:0|one|two").system_prompt == "one|two");
+    bool invalid_serialization = false;
+    try { parse_harness_settings_value("model-without-separator"); }
+    catch (const std::invalid_argument&) { invalid_serialization = true; }
+    REQUIRE(invalid_serialization);
+    const auto replacement = parse_harness_settings("eu.amazon.nova-2-lite-v1:0", "Replacement prompt");
+    Aws::BedrockAgentCore::Model::InvokeHarnessRequest request;
+    configure_harness_request(request, selected);
+    REQUIRE(request.GetModel().GetBedrockModelConfig().GetModelId() == selected.model.c_str());
+    REQUIRE(request.GetSystemPrompt().size() == 1 && request.GetSystemPrompt()[0].GetText() == selected.system_prompt.c_str());
+    Aws::BedrockAgentCore::Model::InvokeHarnessRequest next_request;
+    configure_harness_request(next_request, replacement);
+    REQUIRE(next_request.GetModel().GetBedrockModelConfig().GetModelId() == replacement.model.c_str());
+    REQUIRE(request.GetSystemPrompt()[0].GetText() == selected.system_prompt.c_str());
+    configure_harness_request(next_request, selected);
+    REQUIRE(next_request.GetSystemPrompt().size() == 1 && next_request.GetSystemPrompt()[0].GetText() == selected.system_prompt.c_str());
+    REQUIRE(authorized_harness_settings({arn, true}, arn, selected, true).model == selected.model);
+    REQUIRE(authorized_harness_settings({arn, true}, arn, replacement, true).model == replacement.model);
+    for (const auto& authorization : std::vector<std::pair<HarnessConfig, bool>>{
+             {{arn, false}, true}, {{arn + "-changed", true}, true}, {{arn, true}, false}}) {
+        bool denied = false;
+        try { (void)authorized_harness_settings(authorization.first, arn, selected, authorization.second); }
+        catch (const std::runtime_error&) { denied = true; }
+        REQUIRE(denied);
+    }
+    REQUIRE(parse_harness_settings("arn:aws:bedrock:eu-central-1:123456789012:inference-profile/example", "x").model.find("arn:") == 0);
+    for (const auto& pair : std::vector<std::pair<std::string, std::string>>{
+             {"", "prompt"}, {"model with spaces", "prompt"}, {"model", ""},
+             {"model", std::string("a\0b", 3)}, {"model", std::string(3501, 'x')}}) {
+        bool invalid = false;
+        try { parse_harness_settings(pair.first, pair.second); } catch (const std::invalid_argument&) { invalid = true; }
+        REQUIRE(invalid);
+    }
     auto credentials = Aws::MakeShared<Aws::Auth::SimpleAWSCredentialsProvider>("test", "key", "secret");
     rejected = false;
     try {
