@@ -17,6 +17,37 @@ separate mission design covering execution authority, progress and cancellation.
 A conversation starts in observation mode. The PoC lets an operator separately
 authorize lease-gated parameter queries for that conversation. [Agent profiles and control authority](components/agent.md#profiles-and-lifecycle)
 
+## Long-term vision — autonomous missions
+
+Office is an optional operator interface. A configured mission such as “fly
+around the house every three hours” must be able to start on schedule, run,
+and record its outcome with Office closed for the entire flight. Mission
+authority belongs to the authorized run, independently of any browser session.
+An operator can join to observe or give instructions and can disconnect while
+the mission continues. [Cloud run lifecycle](cloud-agent-event-driven-architecture.md) · [Office's role](components/office.md)
+
+During a mission, video is analyzed continuously. Relevant observations and
+action outcomes reach the harness and can prompt the model to request the next
+action through MAVLink. Mission instructions determine when to report, wait,
+or finish. For example, “Find the cat, report where it is, and wait for my
+instruction” explicitly asks the agent to wait after reporting. The operator
+can later review the video and say “land home” to continue that mission.
+
+## Standards and reuse
+
+Prefer published standards, firmware-supplied definitions, and maintained
+implementations when extending the conversation. Operator questions serve as
+acceptance examples for reusable capabilities. When an existing interface
+falls short, identify the missing behavior before designing a txing-specific tool.
+
+For example, MAVLink defines parameter reads, while ArduPilot publishes
+machine-readable parameter descriptions for Copter and Rover. Those descriptions
+can explain the meaning of a parameter reported by the connected vehicle.
+Use live vehicle evidence for its presence and value. The agent owns the
+txing-specific decisions about the selected run, operator authorization,
+lease and observation freshness.
+[MAVLink parameter protocol](https://mavlink.io/en/services/parameter.html) · [ArduPilot parameter definitions](https://ardupilot.org/dev/docs/mavlink-get-set-params.html)
+
 ## Session architecture
 
 ```mermaid
