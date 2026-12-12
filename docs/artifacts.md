@@ -114,17 +114,18 @@ defaults files. Each runtime Lambda `.zip` contains a root-level Go executable n
 `bootstrap` for the `provided.al2023` arm64 runtime. The virtual-quad ZIP also
 contains its ARM64 simulator and native runtime dependencies. Lambda bootstrap
 executables are built with `CGO_ENABLED=0` and are static.
-Unit, TBot, Cyberbrick, and shared KVS binaries are built in the same pinned Alpine
-release under one linkage contract: the Go daemons, Unit hardware worker, and
-TBot/Cyberbrick MAVLink services are fully static musl binaries that run on both
-Debian and Alpine hosts. The one shared KVS master is dynamically linked against
-musl and stock Alpine libcamera, so it runs on Alpine hosts only. The three
-workflows verify the linkage kind of
+The Unit, TBot, Cyberbrick, and shared KVS workflows each resolve the current
+stable Alpine ARM64 image at the start of the release and use the selected
+digest for building and smoke testing. The Go daemons, Unit hardware worker,
+and TBot/Cyberbrick MAVLink services are fully static musl binaries that run
+on Debian and Alpine hosts. The shared KVS master dynamically links musl and
+the selected branch's libcamera. Its release notes record the Alpine version,
+image digest, and libcamera package. The workflows verify the linkage of
 the exact stripped executable placed in each archive with
 `release/scripts/assert-board-musl.sh` (static: no ELF interpreter;
-musl-dynamic: musl interpreter, fully resolved libraries, expected libcamera
-sonames) and then execute every packaged binary in the userlands it must
-support (`debian:trixie` and pinned Alpine for static binaries, Alpine for
+musl-dynamic: musl interpreter, fully resolved libraries, installed libcamera
+SONAMEs) and then execute every packaged binary in the userlands it must
+support (`debian:trixie` and Alpine for static binaries, Alpine for
 the KVS master) before anything is published.
 
 Release rollout flow:
@@ -265,8 +266,8 @@ certificate paths from the loaded `daemon.env` directory.
 Current Unit assets follow the board linkage contract: `txing-unit-daemon` and
 `txing-unit-hardware-worker` are fully static musl binaries that run on both
 Raspberry Pi OS (Debian) and Alpine boards, while `txing-board-kvs-master` is
-dynamically linked against musl and stock Alpine libcamera
-(`libcamera.so.0.7`/`libcamera-base.so.0.7`) and runs on Alpine boards only.
+dynamically linked against musl and stock libcamera from the selected Alpine
+branch. It runs on compatible Alpine boards.
 Existing Debian boards stay pinned to the legacy per-device KVS master until
 they are reimaged to Alpine; that frozen layout is documented separately in
 [Board (Debian, frozen)](./components/board-debian-frozen.md).
@@ -345,8 +346,8 @@ Installed commands are `txing-cyberbrick-daemon`,
 `txing-board-kvs-master`, `txing-cyberbrick-mavlink`, and
 `txing-cyberbrick-ardupilot`. The ArduPilot archive also contains the tracked
 `txing-cyberbrick-ardupilot.defaults.parm` loaded on every tmpfs-backed boot.
-Cyberbrick uses the `cyberbrick-v*` release stream and Alpine `v3.24`; its
-release image, installed apk branch, and runtime libraries move together.
+Cyberbrick uses the `cyberbrick-v*` release stream. Its installed Alpine
+branch and shared KVS build move together.
 Publishing a release never upgrades a board automatically. The current
 release and maintenance procedure is
 [Cyberbrick runtime](./components/board.md#cyberbrick-runtime).
@@ -386,8 +387,8 @@ leaving a maintenance window, run `ldd` on each installed `latest`
 binary. The static daemon and MAVLink service must show no shared-library
 dependencies (musl `ldd` refuses them or lists only the loader). The
 musl-dynamic KVS master must show the `/lib/ld-musl-aarch64.so.1`
-interpreter, no `not found` libraries, and the `libcamera.so.0.7` and
-`libcamera-base.so.0.7` linkage. Because of the camera coupling,
+interpreter, fully resolved libraries, and the installed branch's
+`libcamera.so.*` and `libcamera-base.so.*` linkage. Because of the camera coupling,
 `apk upgrade` and `mise upgrade` happen together in that window, and an
 Alpine release bump requires a shared KVS release built on that Alpine version
 first; the fully static Cyberbrick binaries need a new release only when their

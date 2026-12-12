@@ -37,6 +37,8 @@ jobs:
       version: ${{ steps.metadata.outputs.version }}
       tag: ${{ steps.metadata.outputs.tag }}
       release_target: ${{ steps.metadata.outputs.release_target }}
+      alpine_image: ${{ steps.alpine.outputs.image }}
+      alpine_version: ${{ steps.alpine.outputs.version }}
 
     steps:
       - uses: actions/checkout@v6
@@ -86,10 +88,16 @@ jobs:
             exit 1
           fi
 
+      - uses: ./.github/actions/resolve-board-alpine
+        id: alpine
+
   build:
     name: Build static board artifacts
     runs-on: ubuntu-24.04-arm
     needs: metadata
+    env:
+      BOARD_ALPINE_IMAGE: ${{ needs.metadata.outputs.alpine_image }}
+
     steps:
       - uses: actions/checkout@v6
 
@@ -107,9 +115,8 @@ jobs:
             -e MAVLINK_ASSET \
             -e VERSION \
             -e RUNNER_TEMP \
-            docker.io/library/alpine:3.24.1 sh -se <<'EOF'
+            "$BOARD_ALPINE_IMAGE" sh -se <<'EOF'
           set -eu
-          test "$(cat /etc/alpine-release)" = "3.24.1"
           test "$(uname -m)" = "aarch64"
           # protobuf-dev supplies protoc's well-known .proto includes, including
           # google/protobuf/timestamp.proto imported by the board-video contract.
@@ -169,6 +176,9 @@ jobs:
     outputs:
       upstream_sha: ${{ steps.upstream.outputs.sha }}
 
+    env:
+      BOARD_ALPINE_IMAGE: ${{ needs.metadata.outputs.alpine_image }}
+
     steps:
       - uses: actions/checkout@v6
 
@@ -188,11 +198,10 @@ jobs:
             -e ARDUPILOT_SOURCE_ROOT \
             -e GITHUB_WORKSPACE \
             -e RUNNER_TEMP \
-            docker.io/library/alpine:3.24.1 sh -se <<'EOF'
+            "$BOARD_ALPINE_IMAGE" sh -se <<'EOF'
           set -eu
           set -o pipefail
 
-          test "$(cat /etc/alpine-release)" = "3.24.1"
           test "$(uname -m)" = "aarch64"
           apk add --no-cache ca-certificates file binutils git tar
 
@@ -291,6 +300,10 @@ jobs:
     name: Cross-distro smoke
     runs-on: ubuntu-24.04-arm
     needs: [metadata, build, ardupilot]
+    env:
+      BOARD_ALPINE_IMAGE: ${{ needs.metadata.outputs.alpine_image }}
+      TXING_BOARD_SMOKE_ALPINE_IMAGE: ${{ needs.metadata.outputs.alpine_image }}
+
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v8
@@ -326,10 +339,9 @@ jobs:
             -e ARDUPILOT_SOURCE_ROOT \
             -e GITHUB_WORKSPACE \
             -e RUNNER_TEMP \
-            docker.io/library/alpine:3.24.1 sh -se <<'EOF'
+            "$BOARD_ALPINE_IMAGE" sh -se <<'EOF'
           set -eu
 
-          test "$(cat /etc/alpine-release)" = "3.24.1"
           test "$(uname -m)" = "aarch64"
           apk add --no-cache file binutils
           smoke_dir="$RUNNER_TEMP/smoke-ardupilot"
@@ -359,6 +371,10 @@ jobs:
     name: Publish release
     runs-on: ubuntu-24.04-arm
     needs: [metadata, build, ardupilot, smoke]
+    env:
+      BOARD_ALPINE_IMAGE: ${{ needs.metadata.outputs.alpine_image }}
+      BOARD_ALPINE_VERSION: ${{ needs.metadata.outputs.alpine_version }}
+
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -393,7 +409,8 @@ jobs:
             echo "- Version: $VERSION"
             echo "- Tag: $TAG"
             echo "- Commit: $RELEASE_TARGET"
-            echo "- Build image: docker.io/library/alpine:3.24.1"
+            echo "- Build image: $BOARD_ALPINE_IMAGE"
+            echo "- Alpine version: $BOARD_ALPINE_VERSION"
             echo "- ArduPilot upstream SHA: $ARDUPILOT_UPSTREAM_SHA"
             echo "- Assets:"
             for asset in "$TBOT_DAEMON_ASSET" "$MAVLINK_ASSET" "$ARDUPILOT_ASSET" "$ARDUPILOT_SOURCE_ASSET"; do

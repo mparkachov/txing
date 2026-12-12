@@ -144,7 +144,9 @@ just tbot::board::alpine-smoke
 ```
 
 Follow the [TBot MAVLink runtime](../../docs/components/board.md#tbot-mavlink-runtime)
-runbook for Alpine/OpenRC installation and cutover. TBot binaries use the
+runbook for Alpine/OpenRC installation and cutover. For a clean-card reinstall,
+start with the [fresh board install](../../docs/components/board.md#fresh-board-install)
+to select the Raspberry Pi image that matches the published KVS build. TBot binaries use the
 independent `tbot-v*` release stream:
 
 ```sh

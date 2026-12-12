@@ -42,9 +42,9 @@ are frozen. To receive current releases, reimage a Debian board to Alpine.
 The KVS master is musl-dynamic against stock Alpine libcamera, so camera updates
 are Alpine-only. A Debian board stays pinned to its last Debian-built KVS master
 and cannot receive a current board release or local gRPC contract update. The
-static daemon and hardware worker do not change that rule. Alpine version moves
-remain coordinated across the pinned build image, release artifact, and board
-apk branch because the KVS master depends on installed Alpine libraries.
+static daemon and hardware worker do not change that rule. An Alpine branch
+upgrade pairs the new board apk repositories with a KVS release built for
+that branch.
 
 The Debian/systemd material in [Board (Debian, frozen)](./board-debian-frozen.md)
 is retained solely for existing boards. It is not a supported path for the
@@ -485,7 +485,8 @@ exported only to `txing-tbot-ardupilot`.
 ## OS And ABI Contract
 
 - Alpine Linux aarch64 on a supported Raspberry Pi board, **sys install**
-  (`setup-disk -m sys`), device apk repositories on the Alpine `v3.24` branch.
+  (`setup-disk -m sys`), with device apk repositories on the stable branch of
+  the Raspberry Pi image. Alpine supplies the kernel and camera packages.
 - Default Alpine stack: apk, ifupdown-ng + wpa_supplicant + udhcpc
   networking, busybox ntpd time sync, OpenRC init. No systemd and no
   NetworkManager on the board.
@@ -494,10 +495,8 @@ exported only to `txing-tbot-ardupilot`.
   Their aarch64 ELF files have no `PT_INTERP` and no shared-library dependency.
 - The KVS master is the only musl-dynamic binary: it shows the
   `/lib/ld-musl-aarch64.so.1` interpreter, fully resolved `ldd` output, and
-  links Alpine's upstream libcamera (`libcamera.so.0.7` and
-  `libcamera-base.so.0.7`). If its `ldd` reports `not found` libraries or a
-  non-musl interpreter, the release asset was built for the wrong OS or the
-  wrong Alpine branch and must be replaced.
+  links the `libcamera.so.*` and `libcamera-base.so.*` SONAMEs supplied by that
+  branch. Verify the release on the actual board before enabling its services.
 - A supported video board exposes the Raspberry Pi `rpi/vc4` libcamera
   pipeline for an attached supported CSI camera and the BCM2835 H.264 encoder
   at `/dev/video11`. Alpine aarch64 alone does not imply those capabilities.
@@ -521,11 +520,10 @@ exported only to `txing-tbot-ardupilot`.
   anchor as `SFSRootCAG2.pem` alongside `AmazonRootCA1.pem`, and the KVS
   service points the binary at it through `TXING_KVS_SYSTEM_CA_CERT_PATH`. The
   daemon's own MQTT TLS is separate and uses `AmazonRootCA1.pem`.
-- The pinned Alpine build image in the board daemon justfile, the
-  release workflow containers, and the on-device apk branch must name the
-  same Alpine release. Bumping the Alpine release is one coordinated change
-  across all three plus a new shared KVS release; see
-  [Maintenance](#maintenance).
+- Local and CI builds resolve the current stable Alpine ARM64 image at the
+  start of the build. The KVS release notes record the selected Alpine version,
+  image digest, and libcamera package. Use a Raspberry Pi image from the same
+  stable branch. See [Maintenance](#maintenance) for existing boards.
 
 ## Release Artifacts
 
@@ -600,7 +598,7 @@ installation and operational steps are in
 [Cyberbrick runtime](#cyberbrick-runtime).
 
 `assert-board-musl.sh` checks linkage. The release smoke checks run the static
-daemon and worker/service with `--version` on Debian and pinned Alpine. The
+daemon and worker/service with `--version` on Debian and the selected Alpine. The
 KVS master runs on Alpine, and ArduPilot gets an Alpine `--help` check. Verify
 AWS signaling and camera enumeration separately on the board with its camera
 attached. [Camera troubleshooting](#camera-does-not-enumerate)
@@ -611,7 +609,8 @@ Assumptions:
 
 - A supported Raspberry Pi board (for example a Pi Zero 2 W or Pi 3) with an
   attached supported CSI camera when KVS video is required
-- Alpine Linux aarch64 Raspberry Pi image from the `v3.24` branch
+- Current stable Alpine Linux aarch64 Raspberry Pi image with a matching
+  published shared KVS release
 - AWS resources and the target thing already exist
   (`just aws::deploy` once per stack, then
   `just aws::deploy-device <raspi-rig-id> <device> <name>`)
@@ -624,11 +623,22 @@ Prepare the card so the board comes up on Wi-Fi with ssh reachable, and drive
 the rest of the install remotely. Nothing here is generated: the files in
 `devices/common/board/card/` are the files as they land on the card.
 
-Write the card with Raspberry Pi Imager. Choose the Alpine `v3.24` Raspberry Pi
-**aarch64** image; if it is not in the OS list, download it from
-[alpinelinux.org/downloads](https://alpinelinux.org/downloads/) and use *Use
-custom*. Alpine has supported image files with resizable partitions since 3.23,
-so the pinned `v3.24` works with Imager directly.
+Before writing the card, check the newest `kvs-master-v*` release notes on the
+operator workstation. Set `KVS_TAG` to the release tag you plan to install.
+
+```sh
+gh release view "${KVS_TAG:?set the kvs-master-v* release tag}" --json body --jq .body
+```
+
+The `Alpine version` in the notes must have the same major and minor numbers
+as the current stable Raspberry Pi image. When Alpine advances to a new stable
+branch, publish a new immutable `kvs-master` release with a version bump before
+provisioning a board on that branch. The workflow automatically selects the
+current stable build image. See [Release artifacts](../artifacts.md).
+
+Write the Alpine Raspberry Pi **aarch64** disk image (`.img.gz`) with Raspberry
+Pi Imager. If the image is absent from Imager's OS list, select *Use custom*
+and open the verified download. [Alpine downloads](https://alpinelinux.org/downloads/)
 
 Two things to get right in Imager:
 
@@ -822,30 +832,31 @@ downstream assumes it:
 ```sh
 apk info -e libstdc++ libcamera libcamera-raspberrypi eudev grpc protobuf iproute2 \
   | sort | tr '\n' ' '; echo
+cat /etc/alpine-release /etc/apk/repositories
+uname -r
+apk list --installed linux-rpi libcamera libcamera-raspberrypi
+apk info --who-owns "/lib/modules/$(uname -r)/modules.builtin"
 ```
 
-All seven named packages must be listed.
+All seven named runtime packages must be listed. Confirm both network
+repositories use the image's stable branch and the running kernel's module
+tree belongs to the installed `linux-rpi` package. If the kernel and module tree
+differ, check the Raspberry Pi boot partition before proceeding.
 
 `iproute2` supplies `ss`, used below to confirm that ArduPilot's MAVLink
 endpoint is restricted to `127.0.0.1:14550` both before and after the local
 MAVLink service connects.
 
-The dev packages are the proven runtime superset from the pinned Alpine build
-container: installing them guarantees every shared library the musl-dynamic
-release KVS master resolves at run time, on the same `v3.24` branch the
-release was built against (the static daemon and hardware worker need none of
-them). The manual install checks below run `ldd` on the resolved
-binaries before the services are enabled. The release KVS master must link
-`libcamera.so.0.7` and `libcamera-base.so.0.7` from Alpine `v3.24`; if the
-sonames do not resolve, the installed apk branch and the release were built
-against different Alpine releases and must be realigned first.
+The dev packages provide the shared libraries the musl-dynamic KVS master
+needs at runtime. Run the [KVS compatibility check](#check-kvs-compatibility)
+against the installed packages before enabling services.
 
 `libcamera-raspberrypi` and `eudev` are **runtime-only** requirements that the
 build-container package set does not imply, and neither is pulled in as a
 dependency of anything above:
 
-- `libcamera-dev` provides only what the KVS master links against
-  (`libcamera.so.0.7`, `libcamera-base.so.0.7`). The Raspberry Pi pipeline
+- `libcamera-dev` pulls in the shared libraries the KVS master links against.
+  The Raspberry Pi pipeline
   handler, the `ipa_rpi_vc4.so` IPA module, and the per-sensor tuning files in
   `/usr/share/libcamera/ipa/rpi/vc4/` live in `libcamera-raspberrypi`. Without
   it libcamera starts normally and enumerates zero cameras.
@@ -1189,6 +1200,23 @@ minutes; found later it is a wall of `Error loading shared library` from a
 correct binary, or `configured camera index is not available` from a working
 camera.
 
+#### Check KVS compatibility
+
+After `mise install` and before enabling OpenRC services, confirm the
+installed KVS version is the release checked in step 1 and that its libraries
+resolve on this board.
+
+```sh
+KVS=/root/.local/share/mise/installs/txing-board-kvs-master/latest/txing-board-kvs-master
+"$KVS" --version &&
+  KVS_LIBS="$(ldd "$KVS")" &&
+  printf '%s\n' "$KVS_LIBS" | grep -E '^[[:space:]]*libcamera\.so\.[^[:space:]]+ => /usr/lib/' &&
+  printf '%s\n' "$KVS_LIBS" | grep -E '^[[:space:]]*libcamera-base\.so\.[^[:space:]]+ => /usr/lib/'
+```
+
+Both library lines must appear. If the check fails, resolve the release and
+Alpine package mismatch before starting any services.
+
 #### Unit runtime
 
 The following runtime install is for **Unit**. It installs the Unit daemon, KVS
@@ -1286,10 +1314,9 @@ WORKER="$INSTALLS/txing-${TXING_DEVICE}-hardware-worker/latest/txing-${TXING_DEV
 "$WORKER" --version
 ldd "$DAEMON" || true
 ldd "$WORKER" || true
-ldd "$KVS"
-ldd "$KVS" | grep -F "libcamera.so.0.7"
-ldd "$KVS" | grep -F "libcamera-base.so.0.7"
 ```
+
+Run [Check KVS compatibility](#check-kvs-compatibility) before continuing.
 
 `INSTALLS`, `DAEMON`, `KVS`, and `WORKER` are plain shell variables, not
 exported: nothing the daemon reads may leak in from an operator shell, for the
@@ -1398,10 +1425,12 @@ MAVLink endpoint is loopback-only; Office reaches it only through the separate
 automatic fallback path. Keep the chassis lifted and motor power isolated
 until the physical-acceptance milestone authorizes motion.
 
-Before making the board root writable, apply the catalog and IAM changes,
-re-enlist the existing TBot against its existing rig, and create a fresh
-certificate/configuration bundle from the operator workstation. These commands
-do not start or arm the rover:
+For a clean-card reinstall of an already-enlisted TBot, use its existing
+valid certificate/configuration bundle with the MAVLink capabilities and the
+four TBot service scripts. The existing Thing and rig association carry over.
+For the first MAVLink cutover, apply the catalog and IAM changes, re-enlist
+the TBot against its existing rig, and create the matching bundle on the
+operator workstation:
 
 ```sh
 : "${RIG_THING_ID:?set the existing raspi rig Thing ID}"
@@ -1418,7 +1447,7 @@ just aws::deploy-device "$RIG_THING_ID" tbot "$TBOT_DEVICE_NAME"
 just aws::cert "$THING_ID"
 ```
 
-Copy the just-created bundle to the clean TBot before installing its runtime.
+Copy the TBot's bundle to the clean card before installing its runtime.
 On the operator workstation:
 
 ```sh
@@ -1454,7 +1483,7 @@ rm -f "$CONFIG_TGZ"
 ```
 
 Install a matching forward-only TBot daemon, MAVLink, ArduPilot/defaults, and
-shared KVS release together with that fresh TBot daemon bundle. Its `daemon.env`
+shared KVS release together with the TBot daemon bundle. Its `daemon.env`
 must declare `TXING_DAEMON_CAPABILITIES=board,mavlink,video`; do not reuse a
 pre-cutover MCP bundle. The service catalog in that bundle supplies the four
 TBot scripts below.
@@ -1520,6 +1549,9 @@ The `0s` settings make a newly published matching release visible immediately;
 the default mise age and remote-version cache can otherwise leave `latest`
 unresolved or stale. The ArduPilot archive installs both its executable and
 tracked defaults file; it does not install an ArduPilot source checkout.
+
+Run [Check KVS compatibility](#check-kvs-compatibility) before installing or
+enabling the TBot services.
 
 On the board, install the owned scripts and remove the obsolete TBot hardware
 worker script before enabling the new default runlevel. The exact `rm` target
@@ -1680,9 +1712,11 @@ rc-service txing-tbot-ardupilot start
 ```
 
 Return the root filesystem to read-only and reboot manually after the services
-remain healthy. On reconnect, repeat the status and loopback checks above
-before any physical control acceptance. Deploy the matching Office source only
-after that board validation succeeds. After the forward-only cutover is proven,
+remain healthy. On reconnect, confirm `mount | grep ' / '` reports `ro`, then
+repeat the kernel/package, KVS, OpenRC, and loopback checks. With motor power
+isolated, verify MAVLink heartbeat and live camera video in Office at REDCON 1.
+For a first cutover, deploy the matching Office source after board validation.
+After the forward-only cutover is proven,
 manually remove the obsolete retained TBot MCP topics and named shadow; no
 release, installer, or AWS command performs that cleanup automatically.
 
@@ -1915,6 +1949,9 @@ MISE_TRUSTED_CONFIG_PATHS=/root/.config/mise \
 
 The ArduPilot archive supplies both the executable and its defaults file;
 no source checkout is installed on the board.
+
+Run [Check KVS compatibility](#check-kvs-compatibility) before enabling the
+Cyberbrick services.
 
 Install the Cyberbrick OpenRC services from the daemon config bundle. They
 order ArduPilot, MAVLink,
@@ -2363,26 +2400,16 @@ being useless. If video or control is missing after an upgrade, record all
 three `--version` outputs before investigating anything else. Their versions
 can differ because the shared KVS master has its own release stream.
 
-Because the KVS master is dynamically linked against musl and the installed
-Alpine libraries, `apk upgrade` and `mise upgrade` happen together in the
-same maintenance window: never upgrade the OS packages without moving to the
-release built for them, and never install a release built against a newer
-Alpine branch than the device runs. Device apk repositories stay on Alpine
-`v3.24` until a coordinated bump. The static daemon and hardware worker
-depend only on the kernel and are unaffected by apk upgrades.
+Run `apk upgrade` and `mise upgrade` in the same maintenance window after
+checking that the KVS release was built for the target Alpine branch. Keep
+device repositories on their configured stable branch until a coordinated
+branch upgrade. Check the release notes using the same preflight as a
+[fresh install](#1-create-the-card-and-sys-install). A release tag's version
+orders it within the Txing release stream, while the Alpine version in its
+notes identifies the OS branch it was built against.
 
-The **reverse** direction bites on a fresh install rather than an upgrade, and
-is the more likely one: a board imaged to current Alpine, installing a release
-stream that has not been rebuilt since the last Alpine bump. `latest` resolves
-happily and the binary is unrunnable, because the sonames it wants no longer
-exist in the branch the board runs. It shows as a wall of
-`Error loading shared library` naming *older* sonames than this document
-records — a libcamera one revision back on a `v3.24` board that ships
-`libcamera.so.0.7`, alongside older grpc, protobuf and abseil revisions.
-Retargeting the Alpine contract therefore requires a new shared KVS release.
-The fully static device binaries need no rebuild for an Alpine-only change.
-Check both relevant streams before installing so the runtime protocol changes
-you need are present:
+Check both release streams before installing so the required runtime protocol
+updates are present:
 
 ```sh
 gh release list --limit 5 | grep "^${TXING_DEVICE}-v"
@@ -2412,15 +2439,10 @@ MISE_TRUSTED_CONFIG_PATHS=/root/.config/mise \
 "$WORKER" --version
 ldd "$DAEMON"
 ldd "$WORKER"
-ldd "$KVS" | grep -F "libcamera.so.0.7"
-ldd "$KVS" | grep -F "libcamera-base.so.0.7"
 sync
 ```
 
-After the checks pass, reboot manually. Do not reboot if any `ldd` output
-reports `not found` or the expected
-libcamera sonames are missing; realign the apk branch and the installed
-release first, inside the same window.
+Repeat [Check KVS compatibility](#check-kvs-compatibility) before rebooting.
 
 TBot upgrades its device release and shared KVS release as one maintenance
 set. Do not perform a component-only TBot upgrade or reintroduce the hardware
@@ -2432,12 +2454,20 @@ creates a new device certificate.
 
 ```sh
 root-rw
+apk update
+apk upgrade
 MISE_TRUSTED_CONFIG_PATHS=/root/.config/mise \
   /root/.local/bin/mise upgrade \
     txing-tbot-daemon \
     txing-board-kvs-master \
     txing-tbot-mavlink \
     txing-tbot-ardupilot
+```
+
+Run [Check KVS compatibility](#check-kvs-compatibility), then restart the
+services in order:
+
+```sh
 for s in ardupilot mavlink daemon kvs-master; do
   rc-service "txing-tbot-$s" restart
 done
@@ -2449,12 +2479,20 @@ set. Do not perform a component-only Cyberbrick upgrade:
 
 ```sh
 root-rw
+apk update
+apk upgrade
 MISE_TRUSTED_CONFIG_PATHS=/root/.config/mise \
   /root/.local/bin/mise upgrade \
     txing-cyberbrick-daemon \
     txing-board-kvs-master \
     txing-cyberbrick-mavlink \
     txing-cyberbrick-ardupilot
+```
+
+Run [Check KVS compatibility](#check-kvs-compatibility), then restart the
+services in order:
+
+```sh
 for s in ardupilot mavlink daemon kvs-master; do
   rc-service "txing-cyberbrick-$s" restart
 done
@@ -2499,11 +2537,11 @@ firmware, sync the refreshed boot files from the kernel package onto the boot
 FAT partition per Alpine's Raspberry Pi sys-install guidance before
 rebooting; the Pi firmware only reads the FAT partition.
 
-A move off `v3.24` or a libcamera soname change requires a coordinated rollout.
-Update the local Alpine compatibility check and the release KVS workflow
-container, publish a matching shared KVS release built on that Alpine version,
-then move the device apk repositories and run the coupled `apk upgrade` and
-`mise upgrade` above.
+A stable-branch or libcamera SONAME change requires a coordinated rollout.
+Bump and publish the shared KVS release after the current stable build and
+smoke checks pass. Confirm the release notes name the target branch, then move
+the device apk repositories and run the coupled `apk upgrade` and `mise upgrade`
+above. Verify the running kernel and its installed modules after the reboot.
 
 ## Local Development
 
@@ -2532,15 +2570,17 @@ resource changes are intended.
 
 The `*-build-alpine`, `alpine-build`, and `alpine-smoke` recipes use Apple
 Container to run native `linux/arm64` guests. The local board and ArduPilot
-recipes refresh `alpine:latest`, resolve its ARM64 manifest digest, and require
-the image to report Alpine v3.24. The full board build records the digest in
-`metadata.json` under `devices/common/board/target/alpine-build-<device>/`.
+recipes refresh `alpine:latest`, resolve its ARM64 manifest digest, and log the
+stable Alpine version. The full board build records the image in `metadata.json`
+under `devices/common/board/target/alpine-build-<device>/`. The smoke recipe
+uses the recorded image.
 
 The build checks the linkage of the static daemon and Unit hardware worker or
-MAVLink service, and the musl-dynamic KVS master with the expected libcamera
-sonames. The smoke recipe runs the static pair on both Debian Trixie and Alpine,
-and the KVS master on Alpine. The release workflows apply the same checks using
-Docker and their pinned Alpine image.
+MAVLink service, and the musl-dynamic KVS master against the SONAMEs in its
+installed libcamera package. The smoke recipe runs the static pair on both
+Debian Trixie and Alpine, and the KVS master on Alpine. The release workflows
+apply the same checks using Docker and pass their resolved image from build to
+smoke.
 ## References
 
 - [Board video bridge contract](../contracts/board-video-bridge.md)

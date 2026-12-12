@@ -1,0 +1,26 @@
+name: Resolve stable Alpine for board releases
+description: Select the current stable ARM64 image once for build and smoke jobs.
+outputs:
+  image:
+    description: Alpine image by digest.
+    value: ${{ steps.alpine.outputs.image }}
+  version:
+    description: Alpine version reported by the selected image.
+    value: ${{ steps.alpine.outputs.version }}
+runs:
+  using: composite
+  steps:
+    - id: alpine
+      shell: sh
+      run: |
+        set -eu
+        tag=docker.io/library/alpine:latest
+        docker pull --platform linux/arm64 "$tag"
+        image="$(docker image inspect --format '{{index .RepoDigests 0}}' "$tag")"
+        version="$(docker run --rm --platform linux/arm64 "$image" cat /etc/alpine-release)"
+        if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+          echo "Expected a stable Alpine release, got $version." >&2
+          exit 1
+        fi
+        printf 'image=%s\nversion=%s\n' "$image" "$version" >>"$GITHUB_OUTPUT"
+        printf 'Using Alpine %s (%s)\n' "$version" "$image"

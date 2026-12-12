@@ -117,7 +117,7 @@ Cloud MCU registration and runtime behavior are documented in
 The board is the device-side Raspberry Pi. Production boards run the root-owned
 Go `txing-unit-daemon`, shared native `txing-board-kvs-master`, and native
 `txing-unit-hardware-worker` installed from GitHub Release assets through
-`mise`. Release binaries are built in the pinned Alpine musl container under
+`mise`. Release binaries are built in the current stable Alpine image under
 the shared board contract: the daemon and hardware worker are fully static and
 run on both Raspberry Pi OS (Debian) and Alpine boards, while the KVS master
 is musl-dynamic against Alpine libcamera and runs on Alpine boards only —
@@ -130,8 +130,9 @@ read-only-root layout, manual maintenance, and validation instructions live in
 
 The short production flow is:
 
-1. Write the Alpine `v3.24` aarch64 Raspberry Pi image with Raspberry Pi
-   Imager and boot the diskless system.
+1. Follow the [fresh install preflight](./components/board.md#fresh-board-install)
+   to select a matching Alpine aarch64 Raspberry Pi image and KVS release.
+   Write the image with Raspberry Pi Imager and boot the diskless system.
 2. Enter a root shell and use the board `unattended.sh` flow to create the
    persistent Alpine sys install.
 3. Confirm the scripted runtime package baseline and root-owned `mise` install.
@@ -160,7 +161,7 @@ supervised by OpenRC on a read-only root filesystem. ArduPilot is the PWM
 owner and receives its tracked defaults on every tmpfs-backed boot. The daemon
 and MAVLink service are fully static musl binaries; the KVS master is
 dynamically linked against musl and Alpine libcamera, so the installed Alpine
-`v3.24` packages and release stream move together for the camera. Cyberbrick
+branch and shared KVS build move together. Cyberbrick
 does not install or start a hardware worker.
 
 Canonical cyberbrick board installation, Alpine sys install, OpenRC service
@@ -170,7 +171,9 @@ live in
 
 The short production flow is:
 
-1. Write the Alpine `v3.24` aarch64 Raspberry Pi image, run `setup-alpine`,
+1. Select the matching stable Alpine aarch64 Raspberry Pi image and KVS release
+   using the [fresh install preflight](./components/board.md#fresh-board-install).
+   Write the image, run `setup-alpine`,
    and convert the card to a persistent install with `setup-disk -m sys`.
 2. Install the runtime apk packages and root-owned `mise`.
 3. Provision the MAVLink KVS resource and IAM policy with `just aws::deploy`,

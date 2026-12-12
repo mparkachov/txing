@@ -31,6 +31,8 @@ jobs:
       latest_release_version: ${{ steps.metadata.outputs.latest_release_version }}
       tag: ${{ steps.metadata.outputs.tag }}
       release_target: ${{ steps.metadata.outputs.release_target }}
+      alpine_image: ${{ steps.alpine.outputs.image }}
+      alpine_version: ${{ steps.alpine.outputs.version }}
 
     steps:
       - name: Check out repository
@@ -130,31 +132,39 @@ jobs:
             exit 1
           fi
 
+      - uses: ./.github/actions/resolve-board-alpine
+        id: alpine
+
   build:
     name: Build shared KVS master
     runs-on: ubuntu-24.04-arm
     needs: metadata
+    outputs:
+      libcamera_package: ${{ steps.dependencies.outputs.libcamera_package }}
+
+    env:
+      BOARD_ALPINE_IMAGE: ${{ needs.metadata.outputs.alpine_image }}
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Start pinned Alpine build container
+      - name: Start selected Alpine build container
         shell: bash
         run: |
           docker run -d --name board-build \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
             -v "$RUNNER_TEMP:$RUNNER_TEMP" \
             -w "$GITHUB_WORKSPACE" \
-            docker.io/library/alpine:3.24.1 \
+            "$BOARD_ALPINE_IMAGE" \
             tail -f /dev/null
 
-      - name: Install pinned Alpine build dependencies
+      - name: Install Alpine build dependencies
+        id: dependencies
         shell: bash
         run: |
           docker exec -i board-build sh <<'EOF'
           set -eu
-          test "$(cat /etc/alpine-release)" = "3.24.1"
           test "$(uname -m)" = "aarch64"
           apk add --no-cache \
             gcompat build-base cmake pkgconf git perl ca-certificates curl \
@@ -163,6 +173,9 @@ jobs:
             protobuf-dev protobuf grpc-dev grpc-plugins binutils file tar gzip
           git config --global --add safe.directory '*'
           EOF
+          package="$(docker exec board-build apk list --installed libcamera | awk '{print $1}')"
+          test -n "$package"
+          printf 'libcamera_package=%s\n' "$package" >>"$GITHUB_OUTPUT"
 
       - name: Build and test shared KVS master
         env:
@@ -249,6 +262,9 @@ jobs:
       - metadata
       - build
 
+    env:
+      TXING_BOARD_SMOKE_ALPINE_IMAGE: ${{ needs.metadata.outputs.alpine_image }}
+
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -282,6 +298,11 @@ jobs:
       - build
       - smoke
 
+    env:
+      BOARD_ALPINE_IMAGE: ${{ needs.metadata.outputs.alpine_image }}
+      BOARD_ALPINE_VERSION: ${{ needs.metadata.outputs.alpine_version }}
+      BOARD_LIBCAMERA_PACKAGE: ${{ needs.build.outputs.libcamera_package }}
+
     steps:
       - name: Download release asset
         uses: actions/download-artifact@v8
@@ -313,7 +334,9 @@ jobs:
             echo "- Version: $VERSION"
             echo "- Tag: $TAG"
             echo "- Commit: $RELEASE_TARGET"
-            echo "- Build image: docker.io/library/alpine:3.24.1"
+            echo "- Build image: $BOARD_ALPINE_IMAGE"
+            echo "- Alpine version: $BOARD_ALPINE_VERSION"
+            echo "- libcamera package: $BOARD_LIBCAMERA_PACKAGE"
             echo "- Asset: $KVS_MASTER_ASSET"
           } >"$notes_file"
 

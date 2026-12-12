@@ -37,6 +37,8 @@ jobs:
       latest_release_version: ${{ steps.metadata.outputs.latest_release_version }}
       tag: ${{ steps.metadata.outputs.tag }}
       release_target: ${{ steps.metadata.outputs.release_target }}
+      alpine_image: ${{ steps.alpine.outputs.image }}
+      alpine_version: ${{ steps.alpine.outputs.version }}
 
     steps:
       - name: Check out repository
@@ -137,6 +139,9 @@ jobs:
             exit 1
           fi
 
+      - uses: ./.github/actions/resolve-board-alpine
+        id: alpine
+
   build:
     name: Build ${{ matrix.binary }}
     runs-on: ubuntu-24.04-arm
@@ -154,6 +159,9 @@ jobs:
             asset: txing-cyberbrick-mavlink-linux-aarch64.tar.gz
             kind: static
 
+    env:
+      BOARD_ALPINE_IMAGE: ${{ needs.metadata.outputs.alpine_image }}
+
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -161,25 +169,24 @@ jobs:
           fetch-depth: 0
 
       # JavaScript actions cannot run inside musl containers on arm64
-      # runners, so the job runs on the host and drives the pinned Alpine
+      # runners, so the job runs on the host and drives the selected Alpine
       # build container through docker exec. Workspace and temp are mounted
       # at their host paths so step bodies see identical locations.
-      - name: Start pinned Alpine build container
+      - name: Start selected Alpine build container
         shell: bash
         run: |
           docker run -d --name board-build \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
             -v "$RUNNER_TEMP:$RUNNER_TEMP" \
             -w "$GITHUB_WORKSPACE" \
-            docker.io/library/alpine:3.24.1 \
+            "$BOARD_ALPINE_IMAGE" \
             tail -f /dev/null
 
-      - name: Install pinned Alpine build dependencies
+      - name: Install Alpine build dependencies
         shell: bash
         run: |
           docker exec -i board-build sh <<'EOF'
           set -eu
-          test "$(cat /etc/alpine-release)" = "3.24.1"
           test "$(uname -m)" = "aarch64"
           apk add --no-cache \
             gcompat build-base cmake pkgconf git perl ca-certificates curl \
@@ -320,18 +327,21 @@ jobs:
     outputs:
       upstream_sha: ${{ steps.upstream.outputs.sha }}
 
+    env:
+      BOARD_ALPINE_IMAGE: ${{ needs.metadata.outputs.alpine_image }}
+
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Start pinned Alpine build container
+      - name: Start selected Alpine build container
         shell: bash
         run: |
           docker run -d --name ardupilot-build \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
             -v "$RUNNER_TEMP:$RUNNER_TEMP" \
             -w "$GITHUB_WORKSPACE" \
-            docker.io/library/alpine:3.24.1 \
+            "$BOARD_ALPINE_IMAGE" \
             tail -f /dev/null
 
       - name: Build and package ArduPilot
@@ -348,7 +358,6 @@ jobs:
             ardupilot-build sh <<'EOF'
           set -eu
 
-          test "$(cat /etc/alpine-release)" = "3.24.1"
           test "$(uname -m)" = "aarch64"
           apk add --no-cache ca-certificates file binutils git tar
 
@@ -450,6 +459,10 @@ jobs:
       - build
       - ardupilot
 
+    env:
+      BOARD_ALPINE_IMAGE: ${{ needs.metadata.outputs.alpine_image }}
+      TXING_BOARD_SMOKE_ALPINE_IMAGE: ${{ needs.metadata.outputs.alpine_image }}
+
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -497,11 +510,10 @@ jobs:
             -e RELEASE_ASSETS_DIR="$RELEASE_ASSETS_DIR" \
             -e GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
             -e RUNNER_TEMP="$RUNNER_TEMP" \
-            docker.io/library/alpine:3.24.1 \
+            "$BOARD_ALPINE_IMAGE" \
             sh <<'EOF'
           set -eu
 
-          test "$(cat /etc/alpine-release)" = "3.24.1"
           test "$(uname -m)" = "aarch64"
           apk add --no-cache file binutils
           smoke_dir="$RUNNER_TEMP/smoke-ardupilot"
@@ -535,6 +547,10 @@ jobs:
       - build
       - ardupilot
       - smoke
+
+    env:
+      BOARD_ALPINE_IMAGE: ${{ needs.metadata.outputs.alpine_image }}
+      BOARD_ALPINE_VERSION: ${{ needs.metadata.outputs.alpine_version }}
 
     steps:
       - name: Download release assets
@@ -581,7 +597,8 @@ jobs:
             echo "- Version: $VERSION"
             echo "- Tag: $TAG"
             echo "- Commit: $RELEASE_TARGET"
-            echo "- Build image: docker.io/library/alpine:3.24.1"
+            echo "- Build image: $BOARD_ALPINE_IMAGE"
+            echo "- Alpine version: $BOARD_ALPINE_VERSION"
             echo "- ArduPilot upstream SHA: $ARDUPILOT_UPSTREAM_SHA"
             echo "- Assets:"
             for asset in "${release_assets[@]}"; do

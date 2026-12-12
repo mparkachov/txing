@@ -40,18 +40,23 @@ case "$kind" in
       echo "Board release binary does not request /lib/ld-musl-aarch64.so.1: $binary" >&2
       exit 1
     fi
-    ldd_output="$(ldd "$binary")"
-    printf '%s\n' "$ldd_output"
-    if printf '%s\n' "$ldd_output" | grep -Fq 'not found'; then
-      echo "Board release binary has unresolved shared libraries: $binary" >&2
+    if ! ldd_output="$(ldd "$binary" 2>&1)"; then
+      printf '%s\n' "$ldd_output" >&2
       exit 1
     fi
+    printf '%s\n' "$ldd_output"
     if ! printf '%s\n' "$ldd_output" | grep -Fq 'libc.musl-aarch64.so.1'; then
       echo "Board release binary does not resolve musl libc: $binary" >&2
       exit 1
     fi
-    printf '%s\n' "$ldd_output" | grep -F 'libcamera.so.0.7'
-    printf '%s\n' "$ldd_output" | grep -F 'libcamera-base.so.0.7'
+    for library in libcamera libcamera-base; do
+      soname="$(readelf -d "/usr/lib/$library.so" | sed -n 's/.*(SONAME).*\[\([^]]*\)\].*/\1/p')"
+      if [ -z "$soname" ] || ! printf '%s\n' "$ldd_output" |
+          awk -v soname="$soname" '$1 == soname && $2 == "=>" { found = 1 } END { exit !found }'; then
+        echo "Expected $binary to resolve the installed $library SONAME ($soname)." >&2
+        exit 1
+      fi
+    done
     ;;
   *)
     echo "unknown board binary linkage kind: $kind" >&2

@@ -425,7 +425,7 @@ alpine-smoke device:
         exit 1
       fi
     done
-    TXING_BOARD_SMOKE_ALPINE_IMAGE="$(just --quiet --justfile "{{alpine_justfile}}" image)"
+    TXING_BOARD_SMOKE_ALPINE_IMAGE="$(jq -er '.buildImage' "$bin_dir/../metadata.json")"
     export TXING_BOARD_SMOKE_ALPINE_IMAGE
     export TXING_CONTAINER_CLI=container
     sh "{{project_root}}/release/scripts/smoke-board-cross-distro.sh" \
@@ -541,21 +541,6 @@ alpine-smoke device:
         echo "$asserted_name unexpectedly has an ELF interpreter (not static)" >&2
         exit 1
       fi
-    }
-
-    assert_musl_dynamic() {
-      asserted_binary="$1"
-      asserted_name="$2"
-      test -x "$asserted_binary"
-      file "$asserted_binary" | grep -E 'ELF 64-bit LSB.*ARM aarch64'
-      readelf -l "$asserted_binary" | grep -F '[Requesting program interpreter: /lib/ld-musl-aarch64.so.1]'
-      ldd_output="$(ldd "$asserted_binary")"
-      printf '%s\n' "$ldd_output"
-      if printf '%s\n' "$ldd_output" | grep -Fq 'not found'; then
-        echo "$asserted_name has unresolved shared libraries" >&2
-        exit 1
-      fi
-      printf '%s\n' "$ldd_output" | grep -F 'libc.musl-aarch64.so.1'
     }
 
     # The daemon's Go bindings are generated rather than checked in. The project
@@ -676,10 +661,7 @@ alpine-smoke device:
         -DOPENSSL_CRYPTO_LIBRARY="$openssl_libdir/libcrypto.so"
       cmake --build "$kvs_build" --config Release
       ctest --test-dir "$kvs_build" --output-on-failure
-      assert_musl_dynamic "$kvs_build/txing-board-kvs-master" "txing-board-kvs-master"
-      kvs_ldd="$(ldd "$kvs_build/txing-board-kvs-master")"
-      printf '%s\n' "$kvs_ldd" | grep -F 'libcamera.so.0.7'
-      printf '%s\n' "$kvs_ldd" | grep -F 'libcamera-base.so.0.7'
+      sh release/scripts/assert-board-musl.sh "$kvs_build/txing-board-kvs-master" musl-libcamera
       "$kvs_build/txing-board-kvs-master" --version
       install -m 755 "$kvs_build/txing-board-kvs-master" "/out/txing-board-kvs-master"
     }

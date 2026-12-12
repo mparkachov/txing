@@ -1,6 +1,5 @@
 #include "kvs_master/video_capturer.hpp"
 
-#include <libcamera/base/span.h>
 #include <libcamera/camera.h>
 #include <libcamera/camera_manager.h>
 #include <libcamera/control_ids.h>
@@ -12,7 +11,6 @@
 #include <linux/videodev2.h>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -20,6 +18,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fcntl.h>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -254,15 +253,10 @@ class LibcameraVideoCapturer final : public VideoCapturer {
             requests_.push_back(std::move(request));
         }
 
-        std::array<std::int64_t, 2> frame_duration_limits = {
-            static_cast<std::int64_t>(1'000'000 / std::max<std::uint32_t>(1, config_.framerate)),
-            static_cast<std::int64_t>(1'000'000 / std::max<std::uint32_t>(1, config_.framerate)),
-        };
+        const auto frame_duration_us =
+            static_cast<std::int64_t>(1'000'000 / std::max<std::uint32_t>(1, config_.framerate));
         libcamera::ControlList controls(camera_->controls());
-        controls.set(
-            libcamera::controls::FrameDurationLimits,
-            libcamera::Span<const std::int64_t, 2>(frame_duration_limits.data(), frame_duration_limits.size())
-        );
+        controls.set(libcamera::controls::FrameDurationLimits, {frame_duration_us, frame_duration_us});
 
         camera_->requestCompleted.connect(this, &LibcameraVideoCapturer::OnRequestCompleted);
         if (camera_->start(&controls) != 0) {

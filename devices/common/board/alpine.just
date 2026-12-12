@@ -14,9 +14,9 @@ set shell := ["sh", "-eu", "-c"]
     ')"
     image="$repo@$digest"
     alpine_release="$(container run --rm --progress none --platform linux/arm64 "$image" cat /etc/alpine-release)"
-    case "$alpine_release" in
-      3.24.*) ;;
-      *) echo "Alpine latest is $alpine_release. Board artifacts require v3.24." >&2; exit 1 ;;
-    esac
+    if ! printf '%s\n' "$alpine_release" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+      echo "Expected a stable Alpine release, got $alpine_release." >&2
+      exit 1
+    fi
     printf 'Using Alpine %s (%s)\n' "$alpine_release" "$image" >&2
     printf '%s\n' "$image"

@@ -1,11 +1,10 @@
 #!/bin/sh
 # Executes a board binary in every userland its linkage kind promises (doc-32):
-# static binaries must run on both bare debian:trixie and bare pinned Alpine
+# static binaries must run on both bare debian:trixie and bare Alpine
 # (kernel-only dependency), while the musl-dynamic KVS master runs on Alpine
 # only, against the documented runtime package superset. The last output line
 # of each run must equal the expected version line. Requires a native
-# linux/arm64 container runtime. Local recipes supply the resolved Apple
-# Container image; the release workflows use Docker and the pinned image.
+# linux/arm64 container runtime and the Alpine image selected for the build.
 set -eu
 
 if [ "$#" -ne 3 ]; then
@@ -18,7 +17,7 @@ kind="$2"
 expected="$3"
 
 debian_image="debian:trixie"
-alpine_image="docker.io/library/alpine:3.24.1"
+alpine_image="${TXING_BOARD_SMOKE_ALPINE_IMAGE:?set to the Alpine image selected for the build}"
 platform="linux/arm64"
 alpine_runtime_packages="ca-certificates curl-dev openssl-dev log4cplus-dev libsrtp-dev libusrsctp-dev libwebsockets-dev zlib-dev libcamera-dev protobuf-dev grpc-dev"
 container_cli="${TXING_CONTAINER_CLI:-docker}"
@@ -32,7 +31,6 @@ bin_name="$(basename "$binary")"
 
 case "$container_cli" in
   container)
-    alpine_image="${TXING_BOARD_SMOKE_ALPINE_IMAGE:?set by the local board smoke recipe}"
     server_platform="linux/$(uname -m)"
     set -- --progress none
     ;;
@@ -82,7 +80,7 @@ case "$kind" in
     run_smoke "$alpine_image" "" "$@"
     ;;
   musl-libcamera)
-    run_smoke "$alpine_image" "apk add --no-cache -q $alpine_runtime_packages >/dev/null 2>&1; " "$@"
+    run_smoke "$alpine_image" "apk add --no-cache -q $alpine_runtime_packages >/dev/null; " "$@"
     ;;
   *)
     echo "unknown board binary linkage kind: $kind" >&2

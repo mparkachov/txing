@@ -425,6 +425,9 @@ class VersionEnvironmentTests(unittest.TestCase):
         kvs_workflow = (workflow_dir / "release-kvs-master.yml").read_text(
             encoding="utf-8"
         )
+        alpine_resolver = (
+            workflow_dir.parent / "actions" / "resolve-board-alpine" / "action.yml"
+        ).read_text(encoding="utf-8")
         board_musl_assertion = (
             REPO_ROOT / "release" / "scripts" / "assert-board-musl.sh"
         ).read_text(encoding="utf-8")
@@ -569,7 +572,10 @@ class VersionEnvironmentTests(unittest.TestCase):
         self.assertNotIn("component: kvs-master", unit_workflow)
         self.assertNotIn("KVS_MASTER_ASSET", unit_workflow)
         self.assertNotIn("txing-board-kvs-master", unit_workflow)
-        self.assertIn('test "$(cat /etc/alpine-release)" = "3.24.1"', unit_workflow)
+        self.assertIn(
+            "board-static-toolchain-alpine${{ needs.metadata.outputs.alpine_version }}",
+            unit_workflow,
+        )
         self.assertIn('test "$(uname -m)" = "aarch64"', unit_workflow)
         self.assertIn("libusrsctp-dev", unit_workflow)
         self.assertIn("libcamera-dev", unit_workflow)
@@ -660,11 +666,6 @@ class VersionEnvironmentTests(unittest.TestCase):
             "ARDUPILOT_DEFAULTS: txing-cyberbrick-ardupilot.defaults.parm",
             cyberbrick_workflow,
         )
-        self.assertIn("image: docker.io/library/alpine:3.24.1", cyberbrick_workflow)
-        self.assertIn(
-            'test "$(cat /etc/alpine-release)" = "3.24.1"',
-            cyberbrick_workflow,
-        )
         self.assertIn('test "$(uname -m)" = "aarch64"', cyberbrick_workflow)
         self.assertIn("libusrsctp-dev", cyberbrick_workflow)
         self.assertIn("libcamera-dev", cyberbrick_workflow)
@@ -701,17 +702,15 @@ class VersionEnvironmentTests(unittest.TestCase):
         self.assertIn("ELF 64-bit LSB.*ARM aarch64", board_musl_assertion)
         self.assertIn("/lib/ld-musl-aarch64.so.1", board_musl_assertion)
         self.assertIn("libc.musl-aarch64.so.1", board_musl_assertion)
-        self.assertIn("grep -Fq 'not found'", board_musl_assertion)
-        self.assertIn("libcamera.so.0.7", board_musl_assertion)
-        self.assertIn("libcamera-base.so.0.7", board_musl_assertion)
+        self.assertIn('ldd "$binary" 2>&1', board_musl_assertion)
+        self.assertIn("for library in libcamera libcamera-base", board_musl_assertion)
+        self.assertIn('readelf -d "/usr/lib/$library.so"', board_musl_assertion)
         self.assertIn("statically linked|static-pie linked", board_musl_assertion)
         self.assertIn("grep -Fq 'INTERP'", board_musl_assertion)
         self.assertIn("static|musl-libcamera", board_musl_assertion)
 
         self.assertIn('debian_image="debian:trixie"', board_smoke_script)
-        self.assertIn(
-            'alpine_image="docker.io/library/alpine:3.24.1"', board_smoke_script
-        )
+        self.assertIn('alpine_image="${TXING_BOARD_SMOKE_ALPINE_IMAGE:?', board_smoke_script)
         self.assertIn('platform="linux/arm64"', board_smoke_script)
         self.assertIn(
             'container_cli="${TXING_CONTAINER_CLI:-docker}"', board_smoke_script
@@ -719,6 +718,18 @@ class VersionEnvironmentTests(unittest.TestCase):
         self.assertIn('TXING_BOARD_SMOKE_ALPINE_IMAGE', board_smoke_script)
         self.assertIn("libcamera-dev", board_smoke_script)
         self.assertIn("static|musl-libcamera", board_smoke_script)
+        self.assertIn("docker.io/library/alpine:latest", alpine_resolver)
+        self.assertIn("docker pull --platform linux/arm64", alpine_resolver)
+        self.assertIn(".RepoDigests", alpine_resolver)
+        for workflow in (unit_workflow, tbot_workflow, cyberbrick_workflow, kvs_workflow):
+            self.assertIn("uses: ./.github/actions/resolve-board-alpine", workflow)
+            self.assertIn("alpine_image: ${{ steps.alpine.outputs.image }}", workflow)
+            self.assertIn("BOARD_ALPINE_IMAGE: ${{ needs.metadata.outputs.alpine_image }}", workflow)
+            self.assertIn("TXING_BOARD_SMOKE_ALPINE_IMAGE: ${{ needs.metadata.outputs.alpine_image }}", workflow)
+            self.assertIn('"- Alpine version: $BOARD_ALPINE_VERSION"', workflow)
+            self.assertNotRegex(workflow, r"docker\.io/library/alpine:\d+")
+        self.assertIn("apk list --installed libcamera", kvs_workflow)
+        self.assertIn('"- libcamera package: $BOARD_LIBCAMERA_PACKAGE"', kvs_workflow)
         for workflow in (unit_workflow, cyberbrick_workflow, kvs_workflow):
             self.assertIn("name: Cross-distro smoke", workflow)
             self.assertIn("TXING_CONTAINER_CLI: docker", workflow)
@@ -834,7 +845,7 @@ class VersionEnvironmentTests(unittest.TestCase):
         self.assertIn("container run --progress none --memory 6g --rm -i", justfile)
         self.assertIn('container image pull --platform linux/arm64', alpine_justfile)
         self.assertIn('"$repo:latest"', alpine_justfile)
-        self.assertIn("3.24.*)", alpine_justfile)
+        self.assertIn("Expected a stable Alpine release", alpine_justfile)
         self.assertNotIn("debian:trixie", justfile)
         self.assertIn("GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test ./...", justfile)
         self.assertIn("DaemonVersion=$version", justfile)
@@ -845,8 +856,8 @@ class VersionEnvironmentTests(unittest.TestCase):
         self.assertNotIn("archive.raspberrypi.com", justfile)
         self.assertNotIn("libcamera.so.0.6", justfile)
         self.assertNotIn("libcamera-base.so.0.6", justfile)
-        self.assertIn("libcamera.so.0.7", justfile)
-        self.assertIn("libcamera-base.so.0.7", justfile)
+        self.assertIn("release/scripts/assert-board-musl.sh", justfile)
+        self.assertIn("jq -er '.buildImage'", justfile)
         self.assertIn("-DCMAKE_EXE_LINKER_FLAGS=-static", justfile)
         self.assertIn("statically linked|static-pie linked", justfile)
         self.assertIn("outputs: {", justfile)
@@ -981,8 +992,8 @@ class VersionEnvironmentTests(unittest.TestCase):
         self.assertIn("last Debian-built KVS master", board_docs)
         self.assertIn("reimaged to Alpine", board_docs)
         self.assertIn("not a dynamic executable", board_docs)
-        self.assertIn("libcamera.so.0.7", board_docs)
-        self.assertIn("libcamera.so.0.7", artifacts_docs)
+        self.assertIn("Check KVS compatibility", board_docs)
+        self.assertIn("installed libcamera", artifacts_docs)
         self.assertNotIn("libcamera.so.0.6", artifacts_docs)
         self.assertIn("assert-board-musl.sh", artifacts_docs)
         self.assertIn("legacy per-device KVS master", artifacts_docs)
@@ -1654,8 +1665,8 @@ class VersionEnvironmentTests(unittest.TestCase):
             "configured camera index is not available", cyberbrick_board_docs
         )
         self.assertIn("ld-musl-aarch64.so.1", cyberbrick_board_docs)
-        self.assertIn("libcamera.so.0.7", cyberbrick_board_docs)
-        self.assertIn("libcamera-base.so.0.7", cyberbrick_board_docs)
+        self.assertIn("`libcamera.so.*`", cyberbrick_board_docs)
+        self.assertIn("`libcamera-base.so.*`", cyberbrick_board_docs)
         # Both mise time settings must be off on a board. minimum_release_age
         # left at its 24h default resolves `latest` to nothing and warns; a
         # non-zero fetch_remote_versions_cache is worse because it is silent —
@@ -1707,12 +1718,12 @@ class VersionEnvironmentTests(unittest.TestCase):
         self.assertIn("test ! -e /etc/init.d/txing-cyberbrick-hardware-worker", cyberbrick_board_docs)
         self.assertNotIn("udpin:0.0.0.0:14550", cyberbrick_board_docs)
         self.assertIn(
-            "`apk upgrade` and `mise upgrade` happen together in the same "
+            "Run `apk upgrade` and `mise upgrade` in the same "
             "maintenance window",
             normalized_cyberbrick_board_docs,
         )
         self.assertIn(
-            "publish a matching shared KVS release built on that Alpine version",
+            "Confirm the release notes name the target branch",
             normalized_cyberbrick_board_docs,
         )
         self.assertNotIn("systemctl", cyberbrick_board_docs)
@@ -2087,7 +2098,7 @@ class VersionEnvironmentTests(unittest.TestCase):
             tbot_runtime.index('just aws::deploy-device "$RIG_THING_ID" tbot "$TBOT_DEVICE_NAME"'),
             tbot_runtime.index("root-rw"),
         )
-        self.assertIn("Deploy the matching Office source only", tbot_runtime)
+        self.assertIn("deploy the matching Office source after board validation", tbot_runtime)
         self.assertIn("manually remove the obsolete retained TBot MCP topics", tbot_runtime)
         self.assertIn(
             "500 ms gap in\n"

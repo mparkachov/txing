@@ -31,6 +31,8 @@ jobs:
       latest_release_version: ${{ steps.metadata.outputs.latest_release_version }}
       tag: ${{ steps.metadata.outputs.tag }}
       release_target: ${{ steps.metadata.outputs.release_target }}
+      alpine_image: ${{ steps.alpine.outputs.image }}
+      alpine_version: ${{ steps.alpine.outputs.version }}
 
     steps:
       - name: Check out repository
@@ -131,6 +133,9 @@ jobs:
             exit 1
           fi
 
+      - uses: ./.github/actions/resolve-board-alpine
+        id: alpine
+
   build:
     name: Build ${{ matrix.binary }}
     runs-on: ubuntu-24.04-arm
@@ -148,6 +153,9 @@ jobs:
             asset: txing-unit-hardware-worker-linux-aarch64.tar.gz
             kind: static
 
+    env:
+      BOARD_ALPINE_IMAGE: ${{ needs.metadata.outputs.alpine_image }}
+
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -157,35 +165,33 @@ jobs:
       # The static protobuf/gRPC toolchain takes ~25 minutes to source-build.
       # build-board-static-toolchain.sh validates the restored prefix against
       # its version marker and rebuilds on mismatch, so a stale cache can slow
-      # a run down but never poison it. Keep the alpine version in this key in
-      # sync with the pinned build image below.
+      # a run down but never poison it. The key follows the selected Alpine release.
       - name: Cache static toolchain
         if: matrix.component == 'hardware-worker'
         uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/static-toolchain
-          key: board-static-toolchain-alpine3.24.1-${{ hashFiles('release/scripts/build-board-static-toolchain.sh') }}
+          key: board-static-toolchain-alpine${{ needs.metadata.outputs.alpine_version }}-${{ hashFiles('release/scripts/build-board-static-toolchain.sh') }}
 
       # JavaScript actions cannot run inside musl containers on arm64
-      # runners, so the job runs on the host and drives the pinned Alpine
+      # runners, so the job runs on the host and drives the selected Alpine
       # build container through docker exec. Workspace and temp are mounted
       # at their host paths so step bodies see identical locations.
-      - name: Start pinned Alpine build container
+      - name: Start selected Alpine build container
         shell: bash
         run: |
           docker run -d --name board-build \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
             -v "$RUNNER_TEMP:$RUNNER_TEMP" \
             -w "$GITHUB_WORKSPACE" \
-            docker.io/library/alpine:3.24.1 \
+            "$BOARD_ALPINE_IMAGE" \
             tail -f /dev/null
 
-      - name: Install pinned Alpine build dependencies
+      - name: Install Alpine build dependencies
         shell: bash
         run: |
           docker exec -i board-build sh <<'EOF'
           set -eu
-          test "$(cat /etc/alpine-release)" = "3.24.1"
           test "$(uname -m)" = "aarch64"
           apk add --no-cache \
             gcompat build-base cmake pkgconf git perl ca-certificates curl \
@@ -335,6 +341,9 @@ jobs:
       - metadata
       - build
 
+    env:
+      TXING_BOARD_SMOKE_ALPINE_IMAGE: ${{ needs.metadata.outputs.alpine_image }}
+
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -372,6 +381,10 @@ jobs:
       - metadata
       - build
       - smoke
+
+    env:
+      BOARD_ALPINE_IMAGE: ${{ needs.metadata.outputs.alpine_image }}
+      BOARD_ALPINE_VERSION: ${{ needs.metadata.outputs.alpine_version }}
 
     steps:
       - name: Download release assets
@@ -415,7 +428,8 @@ jobs:
             echo "- Version: $VERSION"
             echo "- Tag: $TAG"
             echo "- Commit: $RELEASE_TARGET"
-            echo "- Build image: docker.io/library/alpine:3.24.1"
+            echo "- Build image: $BOARD_ALPINE_IMAGE"
+            echo "- Alpine version: $BOARD_ALPINE_VERSION"
             echo "- Assets:"
             for asset in "${release_assets[@]}"; do
               echo "  - $asset"
