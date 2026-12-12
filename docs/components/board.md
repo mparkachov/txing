@@ -706,8 +706,8 @@ recoverable:
   the overlay was unpacked would otherwise be gone. A board that fails this check
   stays up on the diskless boot, which is reachable; one that rebooted without it
   would need physical recovery.
-- **The root filesystem is left writable.** A board that provisioned incorrectly
-  has to be fixable over ssh. Sealing it read-only is a later, deliberate step.
+- **The installed root boots read-only.** Use `root-rw` over SSH when you need
+  to change the configuration.
 
 Re-running is safe: if `/dev/mmcblk0p2` already holds a filesystem the script
 refuses to repartition and exits, so an interrupted attempt cannot destroy a
@@ -717,7 +717,7 @@ Once the board comes back on the network, confirm it landed where it should
 before continuing:
 
 ```sh
-mount | grep ' / '        # /dev/mmcblk0p2 ... rw   (sys install, writable)
+mount | grep ' / '        # /dev/mmcblk0p2 ... ro   (persistent sys install)
 rc-status default | grep -E 'networking|wpa_supplicant|sshd'
 sshd -T | grep -iE 'passwordauth|permitrootlogin'
 mise --version             # installed by the card, on root's PATH
@@ -733,15 +733,17 @@ before its first reboot. Everything past that baseline -- udev runlevel setup,
 camera configuration, release binaries, daemon config, and services -- is still
 a manual step below.
 
-The board boots **read-only**, with `/tmp`, `/var/tmp`, `/var/log`, and
+The board boots **read-only**, with `/tmp`, `/var/tmp`, and `/var/log`
 on tmpfs, `/etc/resolv.conf` pointed at udhcpc's runtime
 output, and the `root-rw` / `root-ro` aliases installed for `root`. Run
 `root-rw` before the steps below: apk installs, mise installs, daemon config,
 and OpenRC changes all need a writable root. `root-ro` puts it back, and
 [Final Reboot Check](#8-final-reboot-check) is the last step.
 
-`/root/txing-unattended.log` on the board records how it was provisioned. It is
-in `/root` rather than `/var/log` because the tmpfs mount would shadow it.
+While the board is still on the diskless boot, check
+`/var/log/txing-unattended.log` for installer progress and errors. The script
+copies the log to `/root/txing-unattended.log` on the persistent root before
+rebooting.
 
 Continue over ssh from [Confirm OS Baseline](#2-confirm-os-baseline).
 
@@ -959,9 +961,11 @@ scp "certs/${THING_ID}/${THING_ID}-daemon-config.tgz" \
 
 On the board, `TXING_DEVICE` is already set from step 2. `THING_ID` is not — it
 is needed only to name the archive that was just copied in, so read it off the
-file rather than typing it a second time into a second shell:
+file rather than typing it a second time into a second shell. Remount only
+`/` so the uploaded archive stays visible in `/tmp`:
 
 ```sh
+mount -o remount,rw /
 CONFIG_DIR="$HOME/.config/txing/${TXING_DEVICE}-daemon"
 CONFIG_TGZ="$(ls -1t /tmp/*-daemon-config.tgz | head -1)"
 echo "installing $CONFIG_TGZ into $CONFIG_DIR"
@@ -1093,11 +1097,12 @@ done
 
 `camera_auto_detect=1` makes the firmware probe the CSI sensor over I²C and
 load the matching overlay. A successful boot exposes the sensor and a
-`unicam-image` node; its `/dev/videoN` number is not a contract. If the known
-supported camera is not detected after this reboot, add that camera's explicit
-`dtoverlay=` line to `usercfg.txt` and reboot again. For example, the Raspberry
-Pi Camera Module v2.1 uses `dtoverlay=imx219`. Do not add an overlay for an
-unknown sensor: reseat the CSI cable and identify the camera first.
+`unicam-image` node; its `/dev/videoN` number can vary. If autodetection misses
+the camera, identify the sensor, set `camera_auto_detect=0` in `usercfg.txt`,
+add the sensor's overlay, and reboot. Raspberry Pi Camera Module v2.1 uses
+`dtoverlay=imx219` and Camera Module 3 uses `dtoverlay=imx708`. If the sensor
+identity is uncertain, power down the board before checking the camera or
+reseating the CSI cable. [Raspberry Pi camera configuration](https://www.raspberrypi.com/documentation/accessories/camera-software.html#configuration)
 
 The two modules cover the rest of the pipeline and neither autoloads:
 
@@ -1426,8 +1431,13 @@ automatic fallback path. Keep the chassis lifted and motor power isolated
 until the physical-acceptance milestone authorizes motion.
 
 For a clean-card reinstall of an already-enlisted TBot, use its existing
-valid certificate/configuration bundle with the MAVLink capabilities and the
-four TBot service scripts. The existing Thing and rig association carry over.
+valid certificate/configuration bundle with the MAVLink capabilities. The
+existing Thing and rig association carry over. Check the bundle's service
+scripts against the source commits recorded in the release notes for the
+installed TBot and shared KVS releases. Copy any updated scripts from those
+commits into the board's service catalog before installing them into OpenRC.
+The [ArduPilot service script](../../devices/tbot/ardupilot/openrc/txing-tbot-ardupilot)
+must export the three motor envelope values to the installed ArduPilot binary.
 For the first MAVLink cutover, apply the catalog and IAM changes, re-enlist
 the TBot against its existing rig, and create the matching bundle on the
 operator workstation:
@@ -1456,12 +1466,12 @@ scp "certs/${THING_ID}/${THING_ID}-daemon-config.tgz" \
   "root@${BOARD_HOST}:/tmp/${THING_ID}-daemon-config.tgz"
 ```
 
-On the TBot, unpack it into the TBot-specific configuration directory. A clean
-card has exactly one matching archive in `/tmp`; stop rather than selecting
-arbitrarily if that is not true:
+On the TBot, unpack it into the TBot-specific configuration directory. Remount
+only `/` so the uploaded archive stays visible in `/tmp`. A clean card has
+exactly one matching archive in `/tmp`:
 
 ```sh
-root-rw
+mount -o remount,rw /
 set -- /tmp/*-daemon-config.tgz
 test "$#" -eq 1 && test -f "$1" || {
   echo 'expected exactly one daemon-config archive in /tmp' >&2
@@ -1485,8 +1495,8 @@ rm -f "$CONFIG_TGZ"
 Install a matching forward-only TBot daemon, MAVLink, ArduPilot/defaults, and
 shared KVS release together with the TBot daemon bundle. Its `daemon.env`
 must declare `TXING_DAEMON_CAPABILITIES=board,mavlink,video`; do not reuse a
-pre-cutover MCP bundle. The service catalog in that bundle supplies the four
-TBot scripts below.
+pre-cutover MCP bundle. Use the checked service catalog for the four scripts
+below.
 
 On a clean card, the common setup has installed the `mise` executable but not
 the TBot runtime tools. In one writable-root window, configure and install the

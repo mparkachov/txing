@@ -151,6 +151,16 @@ for f in wpa_supplicant.conf authorized_keys interfaces; do
 done
 [ -f "$STASH/wpa_supplicant.conf" ] || die "wpa_supplicant.conf missing from $BOOT_MEDIA"
 
+# Alpine's newer modloop stop removes the /lib/modules symlink. An older
+# copy-modloop then aborts under set -e when it tries to remove that path
+# again, before restoring the modules or unmounting the boot partition.
+# Make that removal idempotent in the diskless installer after apk upgrade.
+copy_modloop="$(command -v copy-modloop)"
+if grep -qxF 'rm -r /lib/modules' "$copy_modloop"; then
+    run "making copy-modloop cleanup tolerate an absent symlink" \
+        sed -i 's|^rm -r /lib/modules$|rm -rf /lib/modules|' "$copy_modloop"
+fi
+
 log "running setup-alpine for the sys install"
 # setup-alpine rewrites /etc/apk/repositories from APKREPOSOPTS. Keep a copy of
 # the file that is known to work on this board, so the sys install inherits it
@@ -502,9 +512,8 @@ else
     log "WARNING: no boot partition with cmdline.txt found; relying on setup-disk"
 fi
 
-# The root filesystem stays writable. A board that provisioned incorrectly has
-# to be fixable over ssh; sealing it read-only is a later, deliberate step in
-# the runbook.
+# The sys install boots read-only according to its fstab. Use the root-rw alias
+# to open a writable maintenance window over SSH.
 # The log lives on the tmpfs root and would be lost at reboot, leaving no
 # record of how this board was provisioned. Copy it onto the new root before
 # the mount goes away.

@@ -63,6 +63,11 @@ baseline, creates the root partition after the boot FAT, runs `setup-alpine`
 for the sys install, writes the Wi-Fi configuration and operator key onto the
 new root, verifies them, and reboots into it.
 
+On Alpine 3.25, stopping `modloop` removes the `/lib/modules` symlink.
+The card script makes the subsequent cleanup in the diskless installer's
+`copy-modloop` tolerant of that missing link so the installer can restore the
+staged modules and unmount the FAT partition before partitioning.
+
 It stops after the OS baseline. Release binaries, daemon configuration, and
 services remain manual runbook steps over ssh.
 

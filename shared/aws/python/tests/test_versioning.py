@@ -1272,7 +1272,7 @@ class VersionEnvironmentTests(unittest.TestCase):
         # Script and runbook describe the same install rather than drifting.
         self.assertIn("unattended.sh", runbook)
         self.assertIn("refuses to reboot", runbook)
-        self.assertIn("left writable", runbook)
+        self.assertIn("The installed root boots read-only", runbook)
         # The image ships with an empty root password, so key-only ssh is a
         # security control and must be verified rather than assumed.
         self.assertIn("sshd -T", runbook)
