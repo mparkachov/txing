@@ -2,7 +2,7 @@
 name = "txing-ontology"
 version = "0.1.0"
 description = "Local validation of the txing ontology"
-requires-python = ">=3.12"
+requires-python = ">=3.15"
 dependencies = [
     "owlrl>=7.1,<8",
     "rdflib>=7.1,<8",

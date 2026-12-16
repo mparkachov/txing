@@ -103,7 +103,7 @@ shadow content and [displayed state](components/office.md) separate.
 ## Validation and reasoning
 
 Run `just ontology::check`, `just ontology::test` and `just ontology::audit` from the repository root.
-All three use `uv run --locked` in the isolated [Python 3.12+ project](../tools/ontology/pyproject.toml).
+All three use `uv run --locked` in the isolated [Python 3.15+ project](../tools/ontology/pyproject.toml).
 The first run installs dependencies from [uv.lock](../tools/ontology/uv.lock).
 Subsequent runs can use `UV_OFFLINE=1`. No Java, database, device environment
 or remote ontology lookup is required. Only development tooling consumes

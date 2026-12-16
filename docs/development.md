@@ -60,6 +60,12 @@ Mise supplies the Codex CLI and its workflow tools
 `just`, and `uv`. Go is installed from Ubuntu as `golang-go`. `just` is the
 repository task runner and `uv` manages the Python tooling.
 
+The [release CLI](../release/pyproject.toml), [AWS tooling](../shared/aws/python/pyproject.toml)
+and [ontology tools](../tools/ontology/pyproject.toml) require Python 3.15 or
+newer. The minimum accepts any 3.15 patch release, so keep the interpreter
+up to date through the package manager that installed it.
+The [Zephyr environment](components/mcu.md) has its own interpreter pin.
+
 To build the board KVS master natively on Ubuntu rather than in the pinned
 Alpine container, install its additional system libraries with APT:
 
