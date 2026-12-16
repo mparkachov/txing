@@ -1,0 +1,10 @@
+PREFIX red: <https://txing.dev/ontology/redcon#>
+
+# Include missing edges so both permitted and forbidden pairs are checked.
+SELECT ?report ?target ?meets ?higher WHERE {
+  ?report a red:Level .
+  ?target a red:Level .
+  BIND (EXISTS { ?report red:meetsTarget ?target } AS ?meets)
+  BIND (EXISTS { ?report red:moreReadyThan ?target } AS ?higher)
+}
+ORDER BY ?report ?target

@@ -1,0 +1,20 @@
+@prefix t: <http://www.w3.org/2007/OWL/testOntology#> .
+@prefix cq: <https://w3id.org/OWLunit/ontology/> .
+@prefix tc: <https://txing.dev/ontology/test#> .
+@prefix dct: <http://purl.org/dc/terms/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+<https://txing.dev/ontology/tests/rig-txing> a t:InconsistencyTest ;
+    cq:hasCompetencyQuestion "Can a single individual be both a rig and a txing?" ;
+    rdfs:comment "Assume a rig. Attempt to classify the same individual as a txing. One conflict refutes that possibility." ;
+    dct:source <https://txing.dev/ontology/core> ;
+    tc:regime tc:RL ;
+    t:semantics t:RDF-BASED ;
+    tc:given """
+        @prefix core: <https://txing.dev/ontology/core#> .
+        <urn:example:subject> a core:Rig .
+    """ ;
+    t:premiseOntology """
+        @prefix core: <https://txing.dev/ontology/core#> .
+        <urn:example:subject> a core:Txing .
+    """ .

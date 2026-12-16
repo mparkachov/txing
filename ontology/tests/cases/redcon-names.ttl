@@ -1,0 +1,45 @@
+@prefix cq: <https://w3id.org/OWLunit/ontology/> .
+@prefix tc: <https://txing.dev/ontology/test#> .
+@prefix dct: <http://purl.org/dc/terms/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix mf: <http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#> .
+
+<https://txing.dev/ontology/tests/redcon-names> a mf:QueryEvaluationTest ;
+    cq:hasCompetencyQuestion "Which REDCON identifier, English name and operating posture correspond to each integer readiness code?" ;
+    rdfs:comment "RDFS and SKOS give the same technical name. The posture describes current readiness independently of any transition." ;
+    dct:source <https://txing.dev/ontology/redcon> ;
+    tc:regime tc:Asserted ;
+    cq:hasSPARQLUnitTest """
+        PREFIX red: <https://txing.dev/ontology/redcon#>
+        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+        SELECT ?level ?code ?name ?posture WHERE {
+            ?level a red:Level ; red:code ?code ; red:postureName ?posture ;
+                   skos:prefLabel ?name ; rdfs:label ?name .
+            FILTER (LANG(?name) = "en")
+        }
+        ORDER BY ?code
+    """ ;
+    cq:hasExpectedResult """
+        {
+            "head": {"vars": ["level", "code", "name", "posture"]},
+            "results": {"bindings": [
+                {"level":{"type":"uri","value":"https://txing.dev/ontology/redcon#REDCON-1"},
+                 "code":{"type":"literal","datatype":"http://www.w3.org/2001/XMLSchema#integer","value":"1"},
+                 "name":{"type":"literal","xml:lang":"en","value":"REDCON-1"},
+                 "posture":{"type":"literal","value":"Full readiness"}},
+                {"level":{"type":"uri","value":"https://txing.dev/ontology/redcon#REDCON-2"},
+                 "code":{"type":"literal","datatype":"http://www.w3.org/2001/XMLSchema#integer","value":"2"},
+                 "name":{"type":"literal","xml:lang":"en","value":"REDCON-2"},
+                 "posture":{"type":"literal","value":"Operational readiness"}},
+                {"level":{"type":"uri","value":"https://txing.dev/ontology/redcon#REDCON-3"},
+                 "code":{"type":"literal","datatype":"http://www.w3.org/2001/XMLSchema#integer","value":"3"},
+                 "name":{"type":"literal","xml:lang":"en","value":"REDCON-3"},
+                 "posture":{"type":"literal","value":"Reduced readiness"}},
+                {"level":{"type":"uri","value":"https://txing.dev/ontology/redcon#REDCON-4"},
+                 "code":{"type":"literal","datatype":"http://www.w3.org/2001/XMLSchema#integer","value":"4"},
+                 "name":{"type":"literal","xml:lang":"en","value":"REDCON-4"},
+                 "posture":{"type":"literal","value":"Minimum readiness"}}
+            ]}
+        }
+    """ .

@@ -8,6 +8,12 @@ Keep it short: durable technical details live in focused docs and subproject
 
 - Follow `POLICY.md` for execution policy, ambiguity handling, escalation,
   approval gates, milestone discipline, and completion behavior.
+- When a user invokes `$ontology` in Codex or `/ontology` in Claude Code,
+  follow [the ontology skill](.agents/skills/ontology/SKILL.md)
+  and run its Just commands from the repository root.
+- Before editing `ontology/` or `tools/ontology/`, read the
+  [ontology architecture](docs/ontology-architecture.md) for term ownership,
+  file placement and test-driven changes.
 - For live troubleshooting and manual operator work, follow [Interactive work
   in chat](POLICY.md#interactive-work-in-chat). Give the next action directly in
   chat and use the user's result to choose the next step.
@@ -22,6 +28,8 @@ Keep it short: durable technical details live in focused docs and subproject
 - Use Apple Container for local container builds. Invoke `container` and `just`
   directly in separate shell tool calls so their command-prefix rules apply.
   See [tooling guidance](docs/agent-guidance/editing-boundaries.md#repository-and-build-rules).
+- When invoking `uv` directly, set `UV_CACHE_DIR` to the absolute path of
+  `tmp/uv-cache` at the repository root, even from a subdirectory.
 
 ## Repository map
 

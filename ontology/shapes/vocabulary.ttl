@@ -1,0 +1,76 @@
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix saref: <https://saref.etsi.org/core/> .
+@prefix core: <https://txing.dev/ontology/core#> .
+@prefix cap: <https://txing.dev/ontology/capability/> .
+@prefix red: <https://txing.dev/ontology/redcon#> .
+@prefix shape: <https://txing.dev/ontology/shapes#> .
+
+shape:Level a sh:NodeShape ;
+    sh:targetClass red:Level ;
+    sh:property [ sh:path red:code ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
+    sh:property [ sh:path red:postureName ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:minLength 1 ] ;
+    sh:property [ sh:path red:color ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:minLength 1 ] ;
+    sh:property [ sh:path rdfs:label ; sh:minCount 1 ; sh:minLength 1 ] ;
+    sh:property [ sh:path skos:altLabel ; sh:minCount 1 ; sh:minLength 1 ] ;
+    sh:property [ sh:path saref:isValueOfState ; sh:hasValue red:REDCON ; sh:maxCount 1 ] .
+
+shape:Capability a sh:NodeShape ;
+    sh:targetClass cap:Capability ;
+    sh:property [ sh:path cap:presentedAs ; sh:minCount 1 ; sh:maxCount 1 ; sh:class cap:OfficePresentation ] ;
+    sh:property [ sh:path cap:requiresEvidence ; sh:minCount 1 ; sh:class cap:EvidenceKind ] .
+
+shape:Evidence a sh:NodeShape ;
+    sh:targetClass cap:EvidenceKind ;
+    sh:property [ sh:path cap:evidenceFrom ; sh:minCount 1 ; sh:class cap:Capability ] .
+
+shape:Message a sh:NodeShape ;
+    sh:targetClass core:MessageType ;
+    sh:property [ sh:path core:inLifecycle ; sh:minCount 1 ; sh:maxCount 1 ; sh:class core:Lifecycle ] ;
+    sh:property [ sh:path core:indicates ; sh:minCount 1 ; sh:maxCount 1 ; sh:class core:Availability ] .
+
+# Death ends availability even if the last reported readiness was REDCON-4.
+shape:DeviceLifecycle a sh:NodeShape ;
+    sh:targetNode core:DBIRTH, core:DDATA, core:DDEATH ;
+    sh:property [ sh:path core:inLifecycle ; sh:hasValue core:device ] .
+
+shape:RigLifecycle a sh:NodeShape ;
+    sh:targetNode core:NBIRTH, core:NDATA, core:NDEATH ;
+    sh:property [ sh:path core:inLifecycle ; sh:hasValue core:rig ] .
+
+shape:Live a sh:NodeShape ;
+    sh:targetNode core:DBIRTH, core:DDATA, core:NBIRTH, core:NDATA ;
+    sh:property [ sh:path core:indicates ; sh:hasValue core:reachable ] .
+
+shape:Death a sh:NodeShape ;
+    sh:targetNode core:DDEATH, core:NDEATH ;
+    sh:property [ sh:path core:indicates ; sh:hasValue core:unavailable ] .
+
+# Eligibility alone does not establish execution. Check both evidence sources.
+shape:Agent a sh:NodeShape ;
+    sh:targetNode cap:agent ;
+    sh:property [ sh:path cap:requiresEvidence ; sh:hasValue cap:executionEligibility ] ;
+    sh:property [ sh:path cap:requiresEvidence ; sh:hasValue cap:verifiedExecution ] .
+
+shape:Simulation a sh:NodeShape ;
+    sh:targetNode cap:simulation ;
+    sh:property [ sh:path cap:requiresEvidence ; sh:hasValue cap:reportedAvailability ] ;
+    sh:property [ sh:path cap:requiresEvidence ; sh:hasValue cap:freshSession ] .
+
+shape:Sparkplug a sh:NodeShape ;
+    sh:targetNode cap:sparkplug ;
+    sh:property [ sh:path cap:requiresEvidence ; sh:hasValue cap:liveReadiness ] .
+
+shape:Projection a sh:NodeShape ;
+    sh:targetNode cap:liveReadiness, cap:reportedAvailability, cap:executionEligibility ;
+    sh:property [ sh:path cap:evidenceFrom ; sh:hasValue cap:sparkplug ] .
+
+shape:Execution a sh:NodeShape ;
+    sh:targetNode cap:verifiedExecution ;
+    sh:property [ sh:path cap:evidenceFrom ; sh:hasValue cap:agent ] .
+
+shape:Session a sh:NodeShape ;
+    sh:targetNode cap:freshSession ;
+    sh:property [ sh:path cap:evidenceFrom ; sh:hasValue cap:simulation ] .

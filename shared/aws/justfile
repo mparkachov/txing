@@ -5,6 +5,7 @@ aws_dir := source_directory()
 project_root := canonicalize(aws_dir + "/../..")
 tmp_dir := project_root + "/tmp"
 export TMPDIR := tmp_dir
+export UV_CACHE_DIR := tmp_dir + "/uv-cache"
 root_justfile := project_root + "/justfile"
 aws_lib := aws_dir + "/scripts/aws_lib.sh"
 rig_env_template := project_root + "/rig/rig-daemon.env.template"

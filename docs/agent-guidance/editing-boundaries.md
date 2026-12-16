@@ -42,6 +42,10 @@ tooling, shell, infrastructure, or future-work implementation.
 - Justfiles export `TMPDIR` to the repository-local `./tmp` directory. Other
   repository scripts create and use `./tmp`; do not use host temporary
   directories as their default scratch location.
+- For direct `uv` commands, run
+  `export UV_CACHE_DIR="$(git rev-parse --show-toplevel)/tmp/uv-cache"`
+  inside the checkout first. A relative cache path resolves against the
+  working directory, even when `--project` points elsewhere.
 - `tmp/` is disposable scratch space for temporary notes, scripts, manual
   artifacts, and regenerable outputs. Assume it is empty or absent in a
   fresh clone and create scratch directories when needed. Issue work must

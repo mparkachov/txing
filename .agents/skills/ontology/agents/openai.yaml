@@ -1,0 +1,6 @@
+interface:
+  display_name: "Ontology check"
+  short_description: "Turn a txing claim into a reproducible formal case"
+  default_prompt: "Use $ontology to formalize my txing claim, run it locally and explain the evidence."
+policy:
+  allow_implicit_invocation: false

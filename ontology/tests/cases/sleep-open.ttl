@@ -1,0 +1,20 @@
+@prefix t: <http://www.w3.org/2007/OWL/testOntology#> .
+@prefix cq: <https://w3id.org/OWLunit/ontology/> .
+@prefix tc: <https://txing.dev/ontology/test#> .
+@prefix dct: <http://purl.org/dc/terms/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+<https://txing.dev/ontology/tests/sleep-open> a t:NegativeEntailmentTest ;
+    cq:hasCompetencyQuestion "Does REDCON-1 meeting the sleep target follow logically?" ;
+    rdfs:comment "Test the REDCON-1 to REDCON-4 relation under open-world rules. Absence from the asserted table alone cannot prohibit it." ;
+    dct:source <https://txing.dev/ontology/redcon> ;
+    tc:regime tc:RL ;
+    t:semantics t:RDF-BASED ;
+    t:premiseOntology """
+        @prefix red: <https://txing.dev/ontology/redcon#> .
+        red:REDCON-1 a red:Level .
+    """ ;
+    t:nonConclusionOntology """
+        @prefix red: <https://txing.dev/ontology/redcon#> .
+        red:REDCON-1 red:meetsTarget red:REDCON-4 .
+    """ .

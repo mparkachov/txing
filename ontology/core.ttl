@@ -1,0 +1,198 @@
+@prefix :        <https://txing.dev/ontology/core#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+@prefix owl:     <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix saref:   <https://saref.etsi.org/core/> .
+@prefix skos:    <http://www.w3.org/2004/02/skos/core#> .
+
+<https://txing.dev/ontology/core> a owl:Ontology ;
+    skos:prefLabel "txing core"@en ;
+    skos:definition "Advisory vocabulary for txings, the rigs that coordinate them, and their commands and reported state."@en ;
+    dcterms:source <../README.md#core-idea>, <../README.md#hierarchy>, <../docs/sparkplug-lifecycle.md> ;
+    rdfs:seeAlso <../docs/ontology-architecture.md>, <https://saref.etsi.org/core/v4.1.1/> .
+
+# Declare the external vocabulary used by the modules without importing remote graphs.
+skos:prefLabel a owl:AnnotationProperty .
+skos:altLabel a owl:AnnotationProperty .
+skos:definition a owl:AnnotationProperty .
+skos:scopeNote a owl:AnnotationProperty .
+dcterms:source a owl:AnnotationProperty .
+saref:State a owl:Class .
+saref:StateValue a owl:Class .
+saref:Command a owl:Class .
+saref:isValueOfState a owl:ObjectProperty .
+saref:targets a owl:ObjectProperty .
+
+# A txing and its type
+
+:Txing a owl:Class ;
+    skos:prefLabel "txing"@en ;
+    skos:definition "A field device that stays reachable in a low-power watch posture and can activate additional capabilities on demand when its type supports them."@en ;
+    skos:scopeNote "A txing may be physical or virtual. Its identity is independent of the communication protocol, coordinator and cloud provider."@en ;
+    dcterms:source <../README.md#core-idea> ;
+    owl:disjointWith :TxingType, :Rig .
+
+:TxingType a owl:Class ;
+    skos:prefLabel "txing type"@en ;
+    skos:definition "A category of txings that share a capability declaration and readiness policy."@en ;
+    skos:altLabel "Device type"@en .
+
+:ofType a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "has txing type"@en ;
+    skos:definition "Identifies the type that describes a txing's supported capabilities and readiness policy."@en ;
+    rdfs:domain :Txing ; rdfs:range :TxingType .
+
+# Coordination
+
+:Rig a owl:Class ;
+    skos:prefLabel "Rig"@en ;
+    skos:definition "A coordinator that manages txings and has its own lifecycle independent of theirs."@en ;
+    skos:scopeNote "In the Sparkplug implementation a rig acts as an edge node."@en .
+
+:RigType a owl:Class ;
+    skos:prefLabel "Rig type"@en ;
+    skos:definition "A category of rigs that share a capability declaration and readiness policy."@en ;
+    owl:disjointWith :TxingType .
+
+:rigType a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "has rig type"@en ;
+    skos:definition "Identifies the type that describes a rig's own capabilities and readiness policy."@en ;
+    rdfs:domain :Rig ; rdfs:range :RigType .
+
+:manages a owl:ObjectProperty ;
+    skos:prefLabel "manages txing"@en ;
+    skos:definition "Relates a rig to a txing whose lifecycle it coordinates."@en ;
+    rdfs:domain :Rig ; rdfs:range :Txing .
+
+# Optional AWS IoT representation
+
+:AwsIoTThing a owl:Class ;
+    skos:prefLabel "AWS IoT Thing"@en ;
+    skos:definition "A registry entry that represents an entity in AWS IoT."@en ;
+    owl:disjointWith :Txing, :Rig .
+
+:representedBy a owl:ObjectProperty ;
+    skos:prefLabel "represented in AWS IoT by"@en ;
+    skos:definition "Links a txing or rig to its registry entry when AWS IoT is used."@en ;
+    rdfs:domain [ a owl:Class ; owl:unionOf ( :Txing :Rig ) ] ;
+    rdfs:range :AwsIoTThing .
+
+:NamedShadow a owl:Class ;
+    skos:prefLabel "Named shadow"@en ;
+    skos:definition "An AWS IoT state document identified by an AWS IoT Thing and a shadow name."@en ;
+    skos:scopeNote "A stored report can outlive the session that produced it. Its presence alone cannot establish current availability."@en .
+
+:shadowOf a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "shadow of"@en ;
+    skos:definition "Identifies the AWS IoT Thing within which the shadow name is scoped."@en ;
+    rdfs:domain :NamedShadow ; rdfs:range :AwsIoTThing .
+
+# Commands and reports
+
+:CommandIntent a owl:Class ;
+    skos:prefLabel "Command intent"@en ;
+    skos:definition "A request for a txing or rig to reach a desired state. Acceptance alone gives no evidence that the state has been reached."@en ;
+    owl:disjointWith :ReportedState .
+
+:invokes a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "invokes command"@en ;
+    skos:definition "Identifies the command used to express an intent."@en ;
+    rdfs:domain :CommandIntent ; rdfs:range saref:Command .
+
+:ReportedState a owl:Class ;
+    skos:prefLabel "Reported state"@en ;
+    skos:definition "A description of a txing or rig based on published evidence interpreted in the context of its lifecycle."@en ;
+    skos:scopeNote "Witness projects Sparkplug reports into the sparkplug named shadow. Office checks the message type before using projected metrics."@en .
+
+:subject a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "subject"@en ;
+    skos:definition "Identifies the txing or rig addressed by an intent or described by a report."@en ;
+    rdfs:range [ a owl:Class ; owl:unionOf ( :Txing :Rig ) ] .
+
+# Fixed Sparkplug vocabulary. These terms describe message kinds, never deliveries.
+
+:Device a owl:Class ;
+    skos:prefLabel "Sparkplug device"@en ;
+    skos:definition "A txing participating in the Sparkplug device lifecycle under a rig."@en ;
+    rdfs:subClassOf :Txing .
+
+:Lifecycle a owl:Class ;
+    skos:prefLabel "Sparkplug lifecycle"@en ;
+    skos:definition "The conventions for establishing availability, updating state, issuing commands and ending a session for a role."@en .
+
+:device a owl:NamedIndividual, :Lifecycle ;
+    skos:prefLabel "Device lifecycle"@en ;
+    skos:definition "The lifecycle of a managed device under its edge node."@en ;
+    owl:differentFrom :rig .
+
+:rig a owl:NamedIndividual, :Lifecycle ;
+    skos:prefLabel "Rig lifecycle"@en ;
+    skos:definition "The lifecycle of the edge node itself, including periods when its devices are asleep."@en .
+
+:usesLifecycle a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "uses lifecycle"@en ;
+    skos:definition "Specifies which Sparkplug lifecycle applies to a txing type or rig type when using Sparkplug."@en ;
+    rdfs:domain [ a owl:Class ; owl:unionOf ( :TxingType :RigType ) ] ;
+    rdfs:range :Lifecycle .
+
+:Availability a owl:Class ;
+    skos:prefLabel "Lifecycle availability"@en ;
+    skos:definition "Whether a txing or rig is currently reachable, independently of its degree of readiness."@en .
+
+:reachable a owl:NamedIndividual, :Availability ;
+    skos:prefLabel "Reachable"@en ;
+    skos:definition "The txing or rig can receive supported commands, including while asleep."@en ;
+    owl:differentFrom :unavailable .
+
+:unavailable a owl:NamedIndividual, :Availability ;
+    skos:prefLabel "Unavailable"@en ;
+    skos:definition "The lifecycle provides no live session for commands or a current readiness level."@en .
+
+:MessageType a owl:Class ;
+    skos:prefLabel "Sparkplug report message type"@en ;
+    skos:definition "The message category that determines how to interpret the lifecycle and metrics of a Sparkplug report."@en .
+
+:messageType a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "report message type"@en ;
+    skos:definition "Identifies the kind of message from which a state was projected."@en ;
+    rdfs:domain :ReportedState ; rdfs:range :MessageType .
+
+:inLifecycle a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "in lifecycle"@en ;
+    skos:definition "Identifies the role whose lifecycle a report message type describes."@en ;
+    rdfs:domain :MessageType ; rdfs:range :Lifecycle .
+
+:indicates a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "indicates availability"@en ;
+    skos:definition "Gives the availability signalled by a valid message of this type in the current session. Death takes precedence over payload metrics."@en ;
+    rdfs:domain :MessageType ; rdfs:range :Availability .
+
+:DBIRTH a owl:NamedIndividual, :MessageType ;
+    skos:prefLabel "DBIRTH"@en ;
+    skos:definition "Device birth establishes a live device session and its initial metrics."@en ;
+    :inLifecycle :device ; :indicates :reachable .
+
+:DDATA a owl:NamedIndividual, :MessageType ;
+    skos:prefLabel "DDATA"@en ;
+    skos:definition "Device data updates reported metrics within an established device session."@en ;
+    :inLifecycle :device ; :indicates :reachable .
+
+:DDEATH a owl:NamedIndividual, :MessageType ;
+    skos:prefLabel "DDEATH"@en ;
+    skos:definition "Device death ends the live device session and leaves device metrics empty."@en ;
+    :inLifecycle :device ; :indicates :unavailable .
+
+:NBIRTH a owl:NamedIndividual, :MessageType ;
+    skos:prefLabel "NBIRTH"@en ;
+    skos:definition "Node birth establishes the rig's own live state, including commandable sleep."@en ;
+    :inLifecycle :rig ; :indicates :reachable .
+
+:NDATA a owl:NamedIndividual, :MessageType ;
+    skos:prefLabel "NDATA"@en ;
+    skos:definition "Node data updates reported metrics within an established rig session."@en ;
+    :inLifecycle :rig ; :indicates :reachable .
+
+:NDEATH a owl:NamedIndividual, :MessageType ;
+    skos:prefLabel "NDEATH"@en ;
+    skos:definition "Node death ends the rig session. A redcon metric of 4 in this payload carries no live readiness."@en ;
+    :inLifecycle :rig ; :indicates :unavailable .

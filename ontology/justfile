@@ -1,0 +1,23 @@
+set shell := ["sh", "-eu", "-c"]
+set quiet
+
+repo := source_directory() / ".."
+project := repo / "tools/ontology"
+export TMPDIR := repo / "tmp"
+export UV_CACHE_DIR := TMPDIR / "uv-ontology"
+
+# Validate the three checked-in modules against the txing rules.
+check:
+    mkdir -p "$TMPDIR"
+    uv run --locked --directory "{{project}}" python -m validate
+
+# Run the full suite, or one Turtle case relative to the repository root.
+test $case_path='':
+    #!/bin/sh
+    set -eu
+    mkdir -p "$TMPDIR"
+    if [ -n "$case_path" ]; then
+        uv run --locked --directory "{{project}}" python -m cases "$case_path"
+    else
+        uv run --locked --directory "{{project}}" python -m pytest -q
+    fi

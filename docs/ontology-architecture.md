@@ -15,9 +15,17 @@ question about the same system.
 
 | Module under `ontology/` | Imports | Questions it answers |
 | --- | --- | --- |
-| `core.ttl` | None | How do a Thing and its type differ? What are devices, rigs, lifecycle, availability, command intent, reported state and named shadows? |
+| `core.ttl` | None | How does a txing differ from its type, its coordinating rig and its optional AWS IoT Thing representation? What are lifecycle, availability, command intent, reported state and named shadows? |
 | `capabilities.ttl` | Core | Which capability kinds exist? How does a declaration relate to availability, dependencies, shadow ownership and presentation in Office? |
 | `redcon.ttl` | Core and capabilities | What does each readiness level mean? How do prerequisites, commands, transitions, reports and convergence relate? |
+
+Keep [ontology/](../ontology/) limited to Turtle files and its
+[justfile](../ontology/justfile). Only the top-level Turtle modules form
+the domain graph. Load `shapes/` for validation, `tests/cases/` for
+competency tests and optional `views/` for visualization separately.
+The [development tools](../tools/ontology/) read these sources in place.
+Keep Python code, dependencies, regression tests and standalone SPARQL
+queries with the tools. Write generated output outside `ontology/`.
 
 Use OWL 2 for axioms and SKOS for terminology. Resolve module IRIs locally.
 Keep links to [SAREF](https://saref.etsi.org/core/v4.1.1/) for compatible
@@ -28,7 +36,7 @@ Each public term has one owning module, a stable IRI under
 `https://txing.dev/ontology/`, an English preferred label and a definition.
 Use alternative labels for synonyms, scope notes for qualifications and
 source references for traceability. Preserve identifiers such as
-`https://txing.dev/ontology/redcon#R4` and
+`https://txing.dev/ontology/redcon#REDCON-4` and
 `https://txing.dev/ontology/capability/agent` across file reorganizations.
 Future guides can link to the owning Turtle file and quote the term IRI.
 This keeps the reference meaningful across line changes and label edits.
@@ -42,8 +50,28 @@ temporarily. It never maintains a second catalog or queries live AWS state.
 
 ## Distinctions the graph must preserve
 
-**Readiness.** The four distinct REDCON values retain the technical names,
-postures, public names and colors from the [operating posture table](../README.md#operating-posture).
+**Readiness.** REDCON stands for readiness condition. The four names
+`REDCON-1` through `REDCON-4` and their ordering follow
+[U.S. Army FM 71-1, Appendix E, Figure E-1](https://www.globalsecurity.org/military/library/policy/army/fm/71-1/711apxef.htm).
+The manual describes REDCON-1.5 as a variant. It is outside the txing
+enumeration. The [operating posture decision](../README.md#operating-posture)
+adopts the concept of readiness without claiming formal compliance or NATO
+standardization. A reported level describes current capabilities. It carries
+no estimate or guarantee of time to readiness. REDCON-3 can persist during
+normal operation, so a report alone cannot establish that a device is booting.
+
+Use the hyphenated name as the IRI fragment and as both the English
+`skos:prefLabel` and `rdfs:label`. For example, `red:REDCON-1` has the
+label `REDCON-1` and integer `red:code` 1. The [naming test](../ontology/tests/cases/redcon-names.ttl)
+checks all four mappings. Update any external queries using the former
+draft fragments `#R1` through `#R4` to the corresponding new IRIs.
+
+The same test checks the txing posture (`red:postureName`) for each code.
+The public name (`skos:altLabel`) and color (`red:color`) remain separate.
+For REDCON-1 the posture is Full readiness, the public name is Hot Rig
+and the color is Red. [Office](../office/src/sparkplug-model.ts) currently
+formats the same code as `REDCON 1`. The two spellings identify the same level.
+
 Lower numbers mean greater readiness. For live reports, targets 1 through 3
 are met by a reported code less than or equal to the target. Target 4
 requires exactly 4. A death message establishes unavailability even when
@@ -74,34 +102,62 @@ shadow content and [displayed state](components/office.md) separate.
 
 ## Validation and reasoning
 
-The proposed Just module uses an isolated Python 3.12+ project under
-`ontology/` with a tracked `uv` lockfile. Only development tooling consumes
-the graph. A fresh checkout needs no Java, database or device environment.
-Keep shapes, competency queries and test fixtures separate from the three
-domain modules.
+Run `just ontology::check` and `just ontology::test` from the repository root.
+Both use `uv run --locked` in the isolated [Python 3.12+ project](../tools/ontology/pyproject.toml).
+The first run installs dependencies from [uv.lock](../tools/ontology/uv.lock).
+Subsequent runs can use `UV_OFFLINE=1`. No Java, database, device environment
+or remote ontology lookup is required. Only development tooling consumes
+the graph.
 
 | Interface | Meaning of the result |
 | --- | --- |
 | `just ontology::check` | The local graph passes the documented validation rules. Invalid or unevaluated required checks return a nonzero status. |
-| `just ontology::test` | Regression fixtures exercise both valid cases and deliberate violations, including audit extraction failures. |
-| `just ontology::audit` | The report identifies agreement, discrepancies and gaps in coverage across working-tree sources. Discrepancies are advisory. Incomplete extraction or execution failure returns a nonzero status. |
-| `just ontology::reason` | A separate experiment reports global consistency and satisfiability of named classes, or states why a verdict was unavailable. |
+| `just ontology::test` | Run the [validator regressions](../tools/ontology/tests/test_validation.py), [saved competency cases](../ontology/tests/cases/) and [evaluator tests](../tools/ontology/tests/test_cases.py). Supply one repository-relative Turtle case path to run that case alone. |
+| `just ontology::audit` (planned) | The report identifies agreement, discrepancies and gaps in coverage across working-tree sources. Discrepancies are advisory. Incomplete extraction or execution failure returns a nonzero status. |
+| `just ontology::reason` (planned) | A separate experiment reports global consistency and satisfiability of named classes, or states why a verdict was unavailable. |
 
-RDFLib parses each module separately to retain ownership and diagnose
-broken references before merging. Validate the expected modules, imports,
-unique identifiers and annotations. Validate the shapes with Meta-SHACL
-and the merged graph with [pySHACL](https://github.com/RDFLib/pySHACL).
-Check expected targets explicitly so missing terms cannot yield an empty
-success. Use SPARQL competency tests for cross-term invariants such as
-the complete 16-pair target relation, including the seven positive pairs.
+### Required validation scope
 
-Bound the required logical checks to the documented forms of enumeration,
-disjointness, functional properties and cardinality restrictions used in
-the modules. Report unsupported logical forms. Reject catalog assertions
-even when they are syntactically valid RDF. Identify the module, term IRI
-where available, rule and explanation for each failure. Test a fifth level,
-duplicate codes, missing definitions, broken references, erroneous target
-pairs, missing validation targets and accidental device facts.
+The [module checker](../tools/ontology/vocabulary.py) parses each domain module
+separately with RDFLib. It checks the three ontology IRIs, local import
+map, namespace ownership, references visible through those imports and a
+single declaration kind per public IRI. Each preferred label and definition
+must be nonempty, language-tagged and unique per language, including English.
+Only fixed vocabulary individuals and their approved assertions are allowed.
+Catalog and operational instances fail even when the RDF is syntactically valid.
+
+The checker applies a bounded set of rules to **explicit assertions**.
+
+| Form | Required check |
+| --- | --- |
+| Enumeration and identity | `red:Level` is equivalent to an `owl:oneOf` list containing exactly `red:REDCON-1` through `red:REDCON-4`. Separate `owl:AllDifferent` lists cover the levels and all declared capability kinds. Check explicit `owl:differentFrom` pairs, including eligibility and verified execution. |
+| Class relationships | Follow named `rdfs:subClassOf` links and reject classes or values classified under both sides of a disjoint pair. Preserve the declared role, type, state and readiness distinctions. Check each shared domain or range union against either txing and rig or their types. |
+| Properties | Check explicit domain and range membership for vocabulary facts. Supported data ranges are integer, string and Boolean. Functional properties allow at most one asserted value per subject. Each REDCON IRI must carry its assigned integer code and matching English labels. |
+| Cardinality | Require the `owl:maxCardinality` restriction of one on `cap:shadow` for `cap:CapabilityBinding`. This checks the schema. Actual shadow mappings belong to the catalog audit. |
+
+[pySHACL](https://github.com/RDFLib/pySHACL) runs Meta-SHACL on the
+[shapes](../ontology/shapes/vocabulary.ttl) and SHACL Core on the merged
+graph with inference disabled. Required targets and property paths are
+checked independently. The shapes cover level metadata, message lifecycles
+and availability, Office presentation and evidence requirements. Death
+indicates unavailability. Agent execution needs distinct evidence of
+eligibility and a verified run. Simulation needs a fresh session.
+
+The [SPARQL query](../tools/ontology/queries/readiness.rq) returns one row per
+live report and target, with separate Booleans for target satisfaction and
+strict readiness order. The [validator](../tools/ontology/validate.py) checks all
+16 pairs, including the nine negative target cases. For REDCON-1 through
+REDCON-3 the reported code must be at most the target code. Only REDCON-4
+satisfies a REDCON-4 request.
+Every pair is tested by reversing its assertion in an isolated graph.
+
+Failures identify the source, rule, term IRI when available and reason.
+Unsupported logical forms, missing targets or reports, external query
+datasets, duplicate rows and incomplete results fail the check. A pass
+establishes conformance within this scope. It leaves full OWL DL consistency,
+possible unstated facts and agreement with runtime sources open.
+
+### Optional reasoning experiment
 
 The separate trial evaluates [pyHermiT](https://pypi.org/project/pyHermiT/)
 and [pyowl-core](https://pypi.org/project/pyowl-core/) as optional dependencies.
@@ -113,6 +169,159 @@ through inheritance. Distinguish unsupported input, timeouts and unknown
 results from success. Record platform, installation, elapsed time,
 diagnostic quality and added detections over the required checks. Keep
 the experiment independent even if a candidate cannot load the graph.
+
+## Test-driven ontology development
+
+Use test-driven development for changes to domain knowledge. Start with a
+competency question and an expected result drawn from an agreed requirement.
+Run the case against the current ontology. For new behavior, show that the
+test fails for the intended semantic reason, make the smallest authorized
+change, then rerun the case and the full suite. Keep passing cases that
+capture existing decisions. Parser errors and unsupported tests cannot
+establish the initial failure.
+
+### Standards and test artifacts
+
+Store reviewed cases with stable IRIs in Turtle under [ontology/tests/cases/](../ontology/tests/cases/).
+Keep premises, synthetic examples and expected results separate from the
+domain modules. Each case records the original wording, tested modules,
+formal question, relevant assumptions, semantics and expected outcome.
+Run cases locally with the locked Python tooling and isolate fixtures between
+cases. Reuse the same evaluator for interactive checks and regression tests.
+
+| Question | Formal test and evidence |
+| --- | --- |
+| What must follow, or what is possible? | Use the [W3C OWL 2 test vocabulary and case types](https://www.w3.org/TR/owl2-conformance/#Test_Cases) for entailment, non-entailment, consistency and inconsistency. Record the premises, conclusion or non-conclusion where applicable, and reasoning semantics. |
+| What answers does this graph contain? | Use [SPARQL 1.1](https://www.w3.org/TR/sparql11-query/) over an explicitly asserted or inferred graph. Compare `ASK` or `SELECT` results against [SPARQL Results JSON](https://www.w3.org/TR/sparql11-results-json/). |
+| Does the supplied graph meet a requirement? | Use [SHACL](https://www.w3.org/TR/shacl/) and check the validation report, including the expected focus node and constraint for violations. |
+
+Prefer W3C terms and result formats. Use the [OWLUnit vocabulary](https://github.com/luigi-asprino/owl-unit#competency-question-verification)
+only for competency-question metadata that connects prose to a query and its
+expected result, such as `hasCompetencyQuestion`, `hasSPARQLUnitTest` and
+`hasExpectedResult`. Document the supported subset. OWLUnit is a community
+convention. Its Java runner is outside the PoC. Reusing the W3C conformance
+suite's vocabulary for domain tests makes no claim of reasoner certification.
+
+### Running a case
+
+From the repository root, run one case or the complete suite.
+
+```sh
+just ontology::test ontology/tests/cases/managed.ttl
+just ontology::test
+```
+
+The [runner](../tools/ontology/cases.py) starts a separate local process per case
+with a 20-second limit. Both commands use the [same evaluator](../tools/ontology/competency.py).
+An expectation mismatch returns nonzero and includes the actual result.
+Errors and timeouts return nonzero without a verdict. Reproduction requires
+only the locked project and the local source files.
+
+Use the closest saved case as a template. Each file has one case IRI
+`https://txing.dev/ontology/tests/<filename without .ttl>`. Put the original
+question in `cq:hasCompetencyQuestion`, the interpretation and assumptions
+in `rdfs:comment`, and the tested ontology IRI in `dct:source`. The loader
+checks the three modules and selects the named one and its local imports.
+The question and comment have no effect on entailment.
+
+| Case type | Input, expectation and scope |
+| --- | --- |
+| [PositiveEntailmentTest](../ontology/tests/cases/managed.ttl) and [NegativeEntailmentTest](../ontology/tests/cases/sleep-open.ttl) | Use `t:premiseOntology` and one ground triple in `t:conclusionOntology` or `t:nonConclusionOntology`. The verdict distinguishes a derivation, a contradiction on adding that triple, and neither. A negative entailment test expects no derivation. |
+| [ConsistencyTest](../ontology/tests/cases/without-aws.ttl) and [InconsistencyTest](../ontology/tests/cases/distinct-shadows.ttl) | Add `t:premiseOntology` as a proposed witness after checking the baseline and optional background separately. Expect no detected contradiction or a detected conflict respectively. The AWS cases test both [an explicit representation](../ontology/tests/cases/with-aws.ttl) and an explicit zero maximum. |
+| [mf:QueryEvaluationTest](../ontology/tests/cases/agent-evidence.ttl) | Use `cq:hasSPARQLUnitTest` and `cq:hasExpectedResult` for local SELECT or [ASK](../ontology/tests/cases/sleep-ask.ttl). Compare Boolean answers or projected variables, IRI and literal bindings, and multiplicity. Row order matters with ORDER BY. Use `tc:Asserted` or `tc:RL`. Remote datasets and SERVICE are rejected. |
+| [sht:Validate](../ontology/tests/cases/shadow-graph.ttl) | Use `tc:Asserted`, inline Turtle in `tc:shapes` and an expected `sh:ValidationReport` in `mf:result`. The [graph evaluator](../tools/ontology/graph_cases.py) checks conformance and the exact multiset of focus node, path and constraint component. Use active class or individual targets and direct property paths with count, class, datatype or required-value constraints. Empty targets fail. |
+
+`t:` denotes the W3C test ontology, `cq:` the three OWLUnit metadata
+predicates above, and `tc:` the local `https://txing.dev/ontology/test#`
+extensions. `tc:regime` selects the graph. Optional `tc:given` contains
+background facts that must be consistent before any test, even an expected
+contradiction. The ontology fields and background use self-contained Turtle
+strings. This local convention reuses the W3C case types and generic input
+properties without claiming an OWL conformance-suite serialization.
+
+OWL cases require `t:semantics t:RDF-BASED` and `tc:regime tc:RL`. The
+evaluator uses [OWL RL/RDF rules](https://www.w3.org/TR/owl2-profiles/#Reasoning_in_OWL_2_RL_and_RDF_Graphs)
+through `owlrl`. Allow declared classes and object properties, named values,
+`urn:example:` individuals, equality and explicit inequality. A premise may
+also assert membership in a zero-maximum restriction on an object property.
+This keeps a proposed absence explicit under open-world semantics. The
+evaluator rejects unsupported fixture axioms and semantics. A rule closure
+can miss consequences outside this fragment. A consistency pass means the
+rules found no contradiction. Related axioms in the output provide context
+for review and do not constitute a complete proof trace.
+
+### Test-driven example
+
+The range of [core:manages](../ontology/core.ttl) independently specifies
+that a managed subject is a txing. In a disposable copy of
+[managed.ttl](../ontology/tests/cases/managed.ttl), use the reversed premise
+`<urn:example:subject> core:manages <urn:example:rig>`. The positive
+entailment test fails with `REFUTED` because the subject is now the managing
+rig. Change only that premise to
+`<urn:example:rig> core:manages <urn:example:subject>`. The same expectation
+passes with `ENTAILED`. The suite exercises both directions and keeps the
+corrected case. The domain ontology stays unchanged.
+
+### Checking a statement in prose
+
+Invoke the [shared skill](../.agents/skills/ontology/SKILL.md) explicitly
+from the repository root or a subdirectory.
+
+| Client | Example |
+| --- | --- |
+| Codex (Ontology check) | `$ontology Can a rig also be a txing?` |
+| Claude Code | `/ontology Can a rig also be a txing?` |
+
+[Codex](https://learn.chatgpt.com/docs/build-skills) reads the skill from
+`.agents/skills/ontology/`. [Claude Code](https://code.claude.com/docs/en/skills)
+loads the same directory through the `.claude/skills/ontology` symlink.
+The coding agent translates the statement and explains the result.
+The local evaluator determines the verdict.
+When the developer asks an open question, treat the claim as a hypothesis.
+Never derive a regression expectation from the observed result alone.
+
+1. Identify the term IRIs, quantifiers, negation and context. Resolve material
+   ambiguity with the developer, especially the difference between *can*,
+   *must* and *is recorded*. Show the interpretation and formal test.
+2. Check the baseline under the declared semantics. Use
+   `just ontology::test ontology/tests/cases/rig-txing.ttl` for this example.
+   The [case](../ontology/tests/cases/rig-txing.ttl) first establishes a rig
+   and then proposes the additional type. Together they assert
+
+   ```turtle
+   @prefix core: <https://txing.dev/ontology/core#> .
+   <urn:example:subject> a core:Rig, core:Txing .
+   ```
+
+3. Give the answer in plain language with the actual result, relevant IRIs,
+   supporting axioms or query bindings, source locations and a reproducible
+   case. Explain any limits of the selected engine. In this example OWL RL
+   detects a conflict only when both types are asserted together. The axiom
+   `core:Txing owl:disjointWith core:Rig` rules out a single individual being both.
+   The verdict is `INCONSISTENT`. The regression passes because it expected
+   that conflict. The answer to the possibility question is no.
+
+For a new interactive question use a temporary case under repository `tmp/`
+and provide its complete Turtle with the reproduction command. Leave tracked
+sources unchanged.
+Save a regression case when requested or as part of an authorized ontology
+change. A request to check a statement never authorizes changing the ontology
+to make the statement true.
+
+For a logical assertion, distinguish proof, refutation and an open question.
+Non-entailment alone does not establish the opposite. An empty query result
+only describes the queried graph. For example, the seven asserted REDCON
+target pairs allow an [exact table check](../ontology/tests/cases/targets.ttl).
+The absence of `red:REDCON-1 red:meetsTarget red:REDCON-4`
+alone cannot prove an OWL prohibition. Likewise, a test of the shadow limit
+must establish that the two proposed shadows are distinct. With two IRIs
+alone, [the maximum can force equality](../ontology/tests/cases/shadow-aliases.ttl).
+
+Report inconsistent premises, unsupported constructs, timeouts and incomplete
+reasoning separately from a logically undecided claim. A required test with
+no reliable verdict cannot pass. Keep the claim's truth separate from the
+test outcome. A regression test expecting inconsistency passes when the
+specified contradiction is detected.
 
 ## Review across sources
 
@@ -127,12 +336,13 @@ Report unreadable sections or changed formats as gaps in coverage.
 | [Root README](../README.md#operating-posture) | Technical calls, postures, public names and colors, accounting for declared aliases such as amber. |
 | [Docs index](README.md#current-named-shadow-capabilities) and [development guide](development.md#current-named-shadows) | Missing, unexpected or divergent device capability inventories against manifests. Keep town and rig entries outside the device comparison. |
 
-Root agent guidance routes ordinary work to the relevant modules.
-`ontology/AGENTS.md` governs term reuse, stable identifiers, scope,
-source evidence and regression tests for new constraints. An explicitly
-invoked repository skill, `$ontology-audit`, handles read-only semantic
-review. It combines the deterministic results with evidence from active
-guides, implementation and tests. Routine authoring needs no separate skill.
+[Root agent guidance](../AGENTS.md) directs ontology authors to the
+[knowledge boundary](#knowledge-boundary) for term reuse, stable identifiers
+and source evidence, and to [test-driven ontology development](#test-driven-ontology-development)
+for changes to domain rules. The planned
+`$ontology-audit` skill compares the ontology with active guides, implementation
+and tests. It can use the ontology skill for an individual formal claim.
+The developer decides how to resolve discrepancies across sources.
 
 Classify findings as contradictions, undocumented knowledge, missing
 concepts or relationships, ambiguous terminology or contextual exceptions.
@@ -148,7 +358,63 @@ and MAVLink as interchangeable.
 Evaluate the initial report on a recorded repository revision, including
 any working-tree differences. Preserve unresolved findings, coverage limits,
 reasoner evidence and a recommendation on terminology authority in the
-assessment Issue. Developers decide corrections separately. The PoC leaves
-existing domain guides, deployed behavior and configuration intact. It
-requires no deployment. Replacing duplicate definitions with references
-is the first follow-up after the vocabulary has been reviewed.
+assessment Issue. Developers decide corrections separately. The README
+records the agreed REDCON terminology. Replacing duplicate definitions
+in domain guides with ontology references remains a follow-up after
+vocabulary review. The advisory vocabulary leaves runtime behavior
+unchanged and requires no deployment.
+
+## Ontology visualization
+
+[Visualization](https://github.com/mparkachov/txing/issues/226) is the last
+item in the milestone, after the [adoption assessment](#adoption).
+Generate a read-only, static overview from the local domain modules. Readers
+start with a small map and follow a class or relationship to its definition,
+stable IRI, related terms and named values. For example, a reader can open
+Capability, choose Agent and compare execution eligibility with verified
+execution. They can select a reported REDCON level and see which requests
+it satisfies. Keep every public term accessible through an index,
+even when it is absent from the map.
+
+### Automatic overview
+
+The default view works with no presentation files. Derive the selection,
+captions, counts, layout and navigation from the graph using the same rules
+for every module. The initial selection rule is reproducible from the
+asserted vocabulary.
+
+1. Connect labeled, named classes through the declared domains and ranges
+   of object properties. Expand named alternatives in `owl:unionOf`.
+   These arrows describe the schema. They imply no assignments to devices.
+2. Rank classes by the number of distinct neighboring classes in either
+   direction. Ignore self-links and count repeated neighbors once. Take
+   the first four by descending score, breaking ties by ascending IRI.
+3. For each selected class without explicitly typed named individuals,
+   add its direct incoming classes for context. Show the relationships
+   between the resulting classes and count named values from the graph.
+
+Use the vocabulary's labels and definitions. Regeneration after a domain
+change must require no edits to a diagram, list of featured terms or
+per-term page template. The ranking is a presentation choice. A prominent
+class carries no extra authority in the domain.
+
+### Optional presentation annotations
+
+Keep both declarations and assignments under `ontology/views/`.
+`vocabulary.ttl` declares any view-specific annotation properties.
+`overview.ttl` can reference existing domain IRIs to suggest an entry
+point, inclusion, initial expansion or display order. Prefer existing
+terms such as [`sh:order`](https://www.w3.org/TR/shacl/#order) where
+applicable. Explicit hints override only the specified display choices.
+All other choices retain their automatic defaults.
+
+Only the generator reads the selected view alongside the domain graph.
+Domain modules never import views. SKOS labels, definitions, scope notes
+and facts about how Office represents capabilities stay in the domain
+modules. Validate view references and hint values separately and report
+the offending file and term. Changing or removing a view must leave
+domain validation, competency results, reasoning and audit facts unchanged.
+
+The generated pages are disposable output. They require no editor, database
+or live ontology service. Publishing them on the [public website](components/www.md)
+is a separate deployment decision.

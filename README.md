@@ -39,37 +39,41 @@ The action link is for live work: richer telemetry, video, operator control, and
 
 ## Operating posture
 
-This README uses military readiness shorthand for the technical posture and plain-language names with a little wasteland flavor for the public voice. `REDCON 4` is the only essential posture in the concept. Higher levels are optional. A simple weather station may live entirely at `REDCON 4`, surfacing only to emit tiny reports over the watch link. Systems with richer local and remote behavior can extend upward through the rest of the ladder.
+**REDCON** stands for **readiness condition**. A reported level tells you what a device or rig can do right now.
 
-| Device state | Technical call | UI color | Public name | Meaning |
+`txing` borrows the four principal levels from [U.S. Army FM 71-1, Appendix E, Figure E-1](https://www.globalsecurity.org/military/library/policy/army/fm/71-1/711apxef.htm). The relationship is conceptual. In both systems, a lower number means greater readiness, from maintaining a basic watch at `REDCON-4` to full operation at `REDCON-1`. In `txing`, the device or rig type determines which capabilities each level requires. Using these terms implies neither a military purpose nor formal compliance with the manual.
+
+**REDCON deliberately excludes time to readiness.** A reported level gives no estimate or guarantee of when a higher level will be reached. A device may never need or support one. For example, a weather station can spend its entire service life at `REDCON-4`, sending small reports over the watch link. Every `txing` supports this minimum posture. Higher levels are optional.
+
+| Operating posture | Technical call | UI color | Public name | Meaning |
 | --- | --- | --- | --- | --- |
-| Sleep state | `REDCON 4` | Green | `Cold Camp` | The device is conserving power. Only the watch layer is truly on watch, and the device can still be reached through the watch link. |
-| Booting | `REDCON 3` | Yellow | `Torch-Up` | The action layer has been called up. Power is flowing and services are starting, but the device is still climbing out of its cold posture. |
-| On watch | `REDCON 2` | Orange / Amber | `Ember Watch` | Local power and local processing are available. The device can observe, decide, buffer, and operate locally, but the high-bandwidth remote link is not necessarily up. |
-| Ready | `REDCON 1` | Red | `Hot Rig` | The device is fully up, the action link is up, and the rig is ready for live interaction, streaming, or cloud-assisted work. |
+| Minimum readiness | `REDCON-4` | Green | `Cold Camp` | The device conserves power while the watch link remains available for commands and small reports. |
+| Reduced readiness | `REDCON-3` | Yellow | `Torch-Up` | The action layer has power. Services needed for local control may be unavailable. |
+| Operational readiness | `REDCON-2` | Orange / Amber | `Ember Watch` | Local processing and control are available. Full remote interaction may be unavailable. |
+| Full readiness | `REDCON-1` | Red | `Hot Rig` | The action link and services needed for live interaction or full rig operation are ready. |
 
-This repository's lifecycle contract is:
+Booting is a transition. A device can report `REDCON-3` while starting up or remain at that level during normal operation. The report alone does not tell you which is happening.
+
+For the [`unit` device](./devices/unit/manifest.toml), the [Sparkplug lifecycle contract](./docs/sparkplug-lifecycle.md#current-redcon-semantics) maps reported capabilities to these postures.
 
 | Sparkplug device projection | Public state | Meaning |
 | --- | --- | --- |
 | `topic.messageType = DDEATH` | Unavailable | The rig currently has no confirmed commandable watch-link session. Device metrics are unavailable in this state, so `redcon` is not defined. |
-| `topic.messageType in {DBIRTH, DDATA}` and `payload.metrics.redcon = 4` | Sleep state / `Cold Camp` | The device is still alive and born, parked in the sleep state, and reachable through a confirmed BLE GATT session. |
-| `topic.messageType in {DBIRTH, DDATA}` and `payload.metrics.redcon = 3` | Booting / `Torch-Up` | BLE GATT is confirmed commandable, the MCU is in the wakeup state, and MCP is not yet available. |
-| `topic.messageType in {DBIRTH, DDATA}` and `payload.metrics.redcon = 2` | On watch / `Ember Watch` | BLE GATT is confirmed commandable, the MCU is in the wakeup state, MCP is available, and retained video status is not yet ready. |
-| `topic.messageType in {DBIRTH, DDATA}` and `payload.metrics.redcon = 1` | Ready / `Hot Rig` | BLE GATT is confirmed commandable, the MCU is in the wakeup state, MCP is available, and retained video status is ready. |
+| `topic.messageType in {DBIRTH, DDATA}` and `payload.metrics.redcon = 4` | Minimum readiness / `Cold Camp` | The sleeping device remains reachable through a confirmed BLE GATT session. |
+| `topic.messageType in {DBIRTH, DDATA}` and `payload.metrics.redcon = 3` | Reduced readiness / `Torch-Up` | BLE GATT is confirmed commandable, the MCU is in the wakeup state, and MCP is unavailable. |
+| `topic.messageType in {DBIRTH, DDATA}` and `payload.metrics.redcon = 2` | Operational readiness / `Ember Watch` | BLE GATT is confirmed commandable, the MCU is in the wakeup state, MCP is available, and retained video status is not ready. |
+| `topic.messageType in {DBIRTH, DDATA}` and `payload.metrics.redcon = 1` | Full readiness / `Hot Rig` | BLE GATT is confirmed commandable, the MCU is in the wakeup state, MCP is available, and retained video status is ready. |
 
-The born/dead rule is exact:
+For `unit`, the rig determines availability from the watch link.
 
 - device is born iff the rig currently considers `capability.ble=true`
 - device is dead iff the rig currently considers `capability.ble=false`
 - `capability.ble=true` means the rig has established GATT, can read REDCON state, and expects REDCON command writes to work
 - advertisement-only evidence updates BLE identity and can trigger connection attempts, but it does not make the device born
 
-This mapping is intentionally derived from reported state, not desired state. It answers "how far up is the rig right now?" rather than "what was requested?".
+A request expresses the desired posture. Only reported evidence establishes the current one.
 
 ## Why this shape exists
-
-The military analogy here is about posture, not purpose. A `txing` device is not necessarily a military device. The useful idea is readiness discipline: conserve, observe, stay reachable, and escalate only when needed.
 
 The point is to let a physical device live cheaply in the world most of the time, while still being able to pull stronger capability close when needed. That stronger capability might be local processing on the device, operator tooling, cloud orchestration, or other remote services. The device does not need to pay for all of that all of the time.
 
