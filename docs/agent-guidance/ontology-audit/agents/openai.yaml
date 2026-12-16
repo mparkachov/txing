@@ -1,0 +1,6 @@
+interface:
+  display_name: "Ontology audit"
+  short_description: "Compare txing terms with code, tests and guides"
+  default_prompt: "Use $ontology-audit to review txing terminology against current code, manifests, tests and guides. Report discrepancies and decisions without making changes."
+policy:
+  allow_implicit_invocation: false

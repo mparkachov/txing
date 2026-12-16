@@ -31,7 +31,7 @@ __pycache__/
 /tmp/*
 !/tmp/.gitkeep
 
-# Keep Claude settings private and share only the ontology skill link.
+# Keep Claude settings private and share only the ontology skill links.
 .claude/
 !/.claude/
 /.claude/*
@@ -39,3 +39,5 @@ __pycache__/
 /.claude/skills/*
 !/.claude/skills/ontology
 /.claude/skills/ontology/
+!/.claude/skills/ontology-audit
+/.claude/skills/ontology-audit/

@@ -367,22 +367,38 @@ immaterial. The comparison excludes `town` and the [rig types](../shared/aws/pyt
 `raspi`, `cloud` and `local`. Update the readers and their regression cases
 when these formats or the rig inventory change.
 
-[Root agent guidance](../AGENTS.md) directs ontology authors to the
-[knowledge boundary](#knowledge-boundary) for term reuse, stable identifiers
-and source evidence, and to [test-driven ontology development](#test-driven-ontology-development)
-for changes to domain rules. The planned
-`$ontology-audit` skill compares the ontology with active guides, implementation
-and tests. It can use the ontology skill for an individual formal claim.
-The developer decides how to resolve discrepancies across sources.
+### Agent guidance and semantic review
 
-Classify findings as contradictions, undocumented knowledge, missing
-concepts or relationships, ambiguous terminology or contextual exceptions.
-For each, give the term IRI or nearest relevant term, evidence at specific
-locations, scope, explanation and decision for the developer. Include
-unreviewed areas. For example, check the recovery wording in the
-[rig guide](components/rig.md) against [TBot prerequisites](../devices/tbot/manifest.toml)
-and the [MAVLink contract](contracts/board-mavlink.md) before treating MCP
-and MAVLink as interchangeable.
+[Root agent guidance](../AGENTS.md) routes ordinary work anywhere in the
+repository to the relevant modules. It links both Turtle and tooling edits
+to the same [authoring instructions](../tools/ontology/AGENTS.md), preserving
+the Turtle and Justfile layout. Existing contracts govern behavior.
+
+Explicitly invoke [Ontology audit](agent-guidance/ontology-audit/SKILL.md)
+for a read-only semantic review. Use the [ontology check](#checking-a-statement-in-prose)
+for a formal test of a single claim.
+
+| Client | Example |
+| --- | --- |
+| Codex | `$ontology-audit Compare TBot recovery prerequisites and the evidence Office uses to show a running agent.` |
+| Claude Code | `/ontology-audit Compare TBot recovery prerequisites and the evidence Office uses to show a running agent.` |
+
+The [Codex](https://learn.chatgpt.com/docs/build-skills) registration at
+`.agents/skills/ontology-audit` and the [Claude Code](https://code.claude.com/docs/en/skills)
+registration at `.claude/skills/ontology-audit` both link to
+`docs/agent-guidance/ontology-audit/`. Maintain the workflow there.
+Keep `allow_implicit_invocation: false` in the Codex metadata and
+`disable-model-invocation: true` in the skill frontmatter for Claude Code.
+
+The review runs both local checks and traces claims through current
+implementation, tests, manifests, contracts and guides. It reports structured
+findings alongside semantic discrepancies, agreements and coverage gaps in
+chat. For example, compare the [rig guide](components/rig.md) with
+[TBot prerequisites](../devices/tbot/manifest.toml) and the
+[MAVLink contract](contracts/board-mavlink.md). Trace the
+[agent evidence](contracts/agent-shadow.md#device-and-office-boundaries)
+from the eligibility report through the Office badge. The developer decides
+whether any source should change. The review leaves files and trackers alone.
 
 ## Adoption
 

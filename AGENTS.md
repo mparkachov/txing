@@ -8,12 +8,20 @@ Keep it short: durable technical details live in focused docs and subproject
 
 - Follow `POLICY.md` for execution policy, ambiguity handling, escalation,
   approval gates, milestone discipline, and completion behavior.
-- When a user invokes `$ontology` in Codex or `/ontology` in Claude Code,
-  follow [the ontology skill](.agents/skills/ontology/SKILL.md)
-  and run its Just commands from the repository root.
+- Across the repository, consult [core](ontology/core.ttl) for txings, types,
+  rigs, lifecycle, commands and shadows, [capabilities](ontology/capabilities.ttl)
+  for declarations, availability and Office evidence, and
+  [REDCON](ontology/redcon.ttl) for readiness and transitions when working
+  with those concepts. These terms are advisory. Follow existing contracts
+  and surface disagreements with term IRIs and source locations for a developer.
 - Before editing `ontology/` or `tools/ontology/`, read the
-  [ontology architecture](docs/ontology-architecture.md) for term ownership,
-  file placement and test-driven changes.
+  [authoring guide](tools/ontology/AGENTS.md) and
+  [ontology architecture](docs/ontology-architecture.md).
+- Only on explicit invocation, use [`$ontology`](.agents/skills/ontology/SKILL.md)
+  (`/ontology` in Claude Code) for a formal claim or
+  [`$ontology-audit`](docs/agent-guidance/ontology-audit/SKILL.md)
+  (`/ontology-audit` in Claude Code) for a read-only comparison across sources.
+  Run Just commands from the repo root.
 - For live troubleshooting and manual operator work, follow [Interactive work
   in chat](POLICY.md#interactive-work-in-chat). Give the next action directly in
   chat and use the user's result to choose the next step.
