@@ -102,8 +102,8 @@ shadow content and [displayed state](components/office.md) separate.
 
 ## Validation and reasoning
 
-Run `just ontology::check` and `just ontology::test` from the repository root.
-Both use `uv run --locked` in the isolated [Python 3.12+ project](../tools/ontology/pyproject.toml).
+Run `just ontology::check`, `just ontology::test` and `just ontology::audit` from the repository root.
+All three use `uv run --locked` in the isolated [Python 3.12+ project](../tools/ontology/pyproject.toml).
 The first run installs dependencies from [uv.lock](../tools/ontology/uv.lock).
 Subsequent runs can use `UV_OFFLINE=1`. No Java, database, device environment
 or remote ontology lookup is required. Only development tooling consumes
@@ -112,8 +112,8 @@ the graph.
 | Interface | Meaning of the result |
 | --- | --- |
 | `just ontology::check` | The local graph passes the documented validation rules. Invalid or unevaluated required checks return a nonzero status. |
-| `just ontology::test` | Run the [validator regressions](../tools/ontology/tests/test_validation.py), [saved competency cases](../ontology/tests/cases/) and [evaluator tests](../tools/ontology/tests/test_cases.py). Supply one repository-relative Turtle case path to run that case alone. |
-| `just ontology::audit` (planned) | The report identifies agreement, discrepancies and gaps in coverage across working-tree sources. Discrepancies are advisory. Incomplete extraction or execution failure returns a nonzero status. |
+| `just ontology::test` | Run the [validator regressions](../tools/ontology/tests/test_validation.py), [saved competency cases](../ontology/tests/cases/), [evaluator tests](../tools/ontology/tests/test_cases.py) and [audit regressions](../tools/ontology/tests/test_audit.py). Supply one repository-relative Turtle case path to run that case alone. |
+| `just ontology::audit` | [Compare structured claims](#review-across-sources) in the working tree. Discrepancies are advisory. Incomplete extraction or execution failure returns a nonzero status. |
 | `just ontology::reason` (planned) | A separate experiment reports global consistency and satisfiability of named classes, or states why a verdict was unavailable. |
 
 ### Required validation scope
@@ -325,9 +325,10 @@ specified contradiction is detected.
 
 ## Review across sources
 
-The deterministic audit compares structured facts from the working tree.
-Report a stable finding ID, affected term, source locations and both claims.
-Report unreadable sections or changed formats as gaps in coverage.
+Run `just ontology::audit` to compare the working tree, including uncommitted
+edits. The [audit](../tools/ontology/audit.py) reads local files into memory.
+It leaves the sources unchanged and writes no instance catalog. Run
+`just ontology::check` separately for the full vocabulary checks.
 
 | Source | Comparison |
 | --- | --- |
@@ -335,6 +336,36 @@ Report unreadable sections or changed formats as gaps in coverage.
 | [Office descriptors](../office/src/sparkplug-model.ts) | Level codes, public names and colors. |
 | [Root README](../README.md#operating-posture) | Technical calls, postures, public names and colors, accounting for declared aliases such as amber. |
 | [Docs index](README.md#current-named-shadow-capabilities) and [development guide](development.md#current-named-shadows) | Missing, unexpected or divergent device capability inventories against manifests. Keep town and rig entries outside the device comparison. |
+
+The report lists coverage followed by findings. For example,
+`inventory.missing.index.virtual-quad` means the docs index omits a device
+with a manifest. Each ID uses the comparison and its subject, so line moves
+leave the ID intact. Each finding gives the term IRI, both claims and their
+locations. Markdown and TypeScript use line numbers. A suffix such as
+`manifest.toml#redcon_rules.2` selects a TOML key. A missing row points to
+the section heading or table header.
+
+| Result | Exit | Interpretation |
+| --- | --- | --- |
+| `CLEAN` | 0 | All covered comparisons agree. |
+| `ADVISORY` | 0 | Extraction succeeded. Review the differences and decide which source, if any, to change. |
+| `INCOMPLETE` | 2 | A required source or field could not be evaluated. Review the diagnostics and rerun after restoring coverage. Independent findings may still be available. |
+
+The [source readers](../tools/ontology/audit_sources.py) support the current
+`devices/*/manifest.toml` layout with explicit command levels and report
+rules. Capability prerequisites must occur in that device's declarations.
+Optional metric rules use REDCON codes and opaque metric names. The audit
+checks shadow names and the existence of schema and default files within the
+repository. JSON contents and runtime behavior are outside its scope.
+
+Office's literal `redconDescriptors` record uses `postureName` for the
+English public name (`skos:altLabel`). The README table separately names
+the technical call (`skos:prefLabel`) and posture (`red:postureName`).
+Each color shown must match `red:color` or a declared `red:colorAlias`.
+The guides use one bullet list per linked section. Capability order is
+immaterial. The comparison excludes `town` and the [rig types](../shared/aws/python/src/aws/type_catalog.py)
+`raspi`, `cloud` and `local`. Update the readers and their regression cases
+when these formats or the rig inventory change.
 
 [Root agent guidance](../AGENTS.md) directs ontology authors to the
 [knowledge boundary](#knowledge-boundary) for term reuse, stable identifiers

@@ -11,6 +11,11 @@ check:
     mkdir -p "$TMPDIR"
     uv run --locked --directory "{{project}}" python -m validate
 
+# Compare the working tree's structured claims with the local vocabulary.
+audit:
+    mkdir -p "$TMPDIR"
+    uv run --locked --directory "{{project}}" python -m audit
+
 # Run the full suite, or one Turtle case relative to the repository root.
 test $case_path='':
     #!/bin/sh
