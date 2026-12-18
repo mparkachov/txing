@@ -1,0 +1,13 @@
+@prefix : <urn:trial:> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+:shadow a owl:ObjectProperty .
+:Binding a owl:Class ;
+    rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :shadow ;
+                      owl:maxCardinality "1"^^xsd:nonNegativeInteger ] .
+:Candidate a owl:Class ;
+    rdfs:subClassOf :Binding,
+        [ a owl:Restriction ; owl:onProperty :shadow ;
+          owl:minCardinality "2"^^xsd:nonNegativeInteger ] .

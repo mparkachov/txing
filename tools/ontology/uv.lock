@@ -12,6 +12,15 @@ wheels = [
 ]
 
 [[package]]
+name = "execnet"
+version = "2.1.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/bf/89/780e11f9588d9e7128a3f87788354c7946a9cbb1401ad38a48c4db9a4f07/execnet-2.1.2.tar.gz", hash = "sha256:63d83bfdd9a23e35b9c6a3261412324f964c2ec8dcd8d3c6916ee9373e0befcd", size = 166622, upload-time = "2025-11-12T09:56:37.75Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ab/84/02fc1827e8cdded4aa65baef11296a9bbe595c474f0d6d758af082d849fd/execnet-2.1.2-py3-none-any.whl", hash = "sha256:67fba928dd5a544b783f6056f449e5e3931a5c378b128bc18501f7ea79e296ec", size = 40708, upload-time = "2025-11-12T09:56:36.333Z" },
+]
+
+[[package]]
 name = "html5rdf"
 version = "1.2.1"
 source = { registry = "https://pypi.org/simple" }
@@ -81,6 +90,35 @@ wheels = [
 ]
 
 [[package]]
+name = "pyhermit"
+version = "0.2.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyowl-core" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/f7/7c/9491c95f857ebcd95ead0230e97e1d7fd11e4844e23d87c997d52329b6ba/pyhermit-0.2.3.tar.gz", hash = "sha256:78240fe5c5beb02fd5c73d51a6ceecc7ffb4aa0d33cc9833120769f8f88be7f5", size = 1349782, upload-time = "2026-10-06T22:35:04.601Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e7/82/fad97b133bccd0ca9deb58246d70b7ea0569e2464d334ee04fe1431487bb/pyhermit-0.2.3-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:158c36b4b4ec6c7ca1afe01ad98fa26fe09d1d4de85f3785ea5c1c9e7ad97eb0", size = 4267639, upload-time = "2026-10-06T22:34:47.991Z" },
+    { url = "https://files.pythonhosted.org/packages/e1/75/a513744efc52cddb6adb4e2379cf9c62cceb8915632f59ff214024f758a5/pyhermit-0.2.3-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:d7c93495d9746d2882f71c3e8fa3a865b0f964035299f3bfcb73629926723a59", size = 3775202, upload-time = "2026-10-06T22:34:50.144Z" },
+    { url = "https://files.pythonhosted.org/packages/e5/ec/e7468c40f69d290cff1f82b00dbe789acab61707391777049c678e15fdc6/pyhermit-0.2.3-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:81a722d0530d2540348c92f7e5ee293795be7d900259b134c66cf1823bb0a297", size = 3849700, upload-time = "2026-10-06T22:34:51.992Z" },
+    { url = "https://files.pythonhosted.org/packages/c2/61/1016f451b1204dd5ac8c7a309300b739be33687d0c923187b5bb662a55b0/pyhermit-0.2.3-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:55beb0c6dd59aff70779329ccfb62a16c38a93d7074c33c3c301d9b4ecd60359", size = 4315069, upload-time = "2026-10-06T22:34:54.154Z" },
+    { url = "https://files.pythonhosted.org/packages/aa/54/e03f6258a3172f00963cc28cef0185650035278ad39e7105e32a6978e474/pyhermit-0.2.3-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:7990b480747253aa892dcbaa33e38bf8717b62c04c58d76cee42f3c0136139d7", size = 3914964, upload-time = "2026-10-06T22:34:55.888Z" },
+    { url = "https://files.pythonhosted.org/packages/55/4d/3623b2f8362670a8303c512aaccb9235a10b160018b97bb2b2270f1598f1/pyhermit-0.2.3-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:0b85c4f491b51832d0b26d18a61a0cf1b9b25cf20e23d5d164cf0143b7347db5", size = 4403073, upload-time = "2026-10-06T22:34:57.928Z" },
+    { url = "https://files.pythonhosted.org/packages/15/ad/e6ad9f7601fd1ea588c1983db3563cab7257ba206d0e13bc392a63e5d1de/pyhermit-0.2.3-cp310-abi3-win_amd64.whl", hash = "sha256:3760c50f6cb5b84a96a0fac80db25a2cf5f7a73248910131089c87fa60d98bf1", size = 4308014, upload-time = "2026-10-06T22:34:59.604Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/f1/4aae67ec05098490bb8b44354eba0c679c84e79fe903d5fc4acf9c3a2af1/pyhermit-0.2.3-cp310-abi3-win_arm64.whl", hash = "sha256:04b44d7372ef01c1e3bd16a82e87a2d6a285bf5a7c638e652280149e3fa46f88", size = 3889575, upload-time = "2026-10-06T22:35:01.391Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/3a/5547081b574cef23a69ecd3a0818baaf59e45f0c9a5d4a31e44adc5c72d5/pyhermit-0.2.3-py3-none-any.whl", hash = "sha256:368a5d4368a4a8d2711db6d162e89e2e41a1e30e40382641d1840748645eff02", size = 420514, upload-time = "2026-10-06T22:35:03.055Z" },
+]
+
+[[package]]
+name = "pyowl-core"
+version = "0.2.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/91/4b/e19c79391089427fedffe8bdb64e807314c2241b54333dfb8ba04fd33229/pyowl_core-0.2.1.tar.gz", hash = "sha256:52ad4a47fa413dce3d348eb9fc996913cb489818380231d317ca9db632cd7d8c", size = 2928261, upload-time = "2026-09-20T05:12:55.922Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/83/16/07315106c940de469a9585584db7e203272e49d936d45b3a66f49bacb7f4/pyowl_core-0.2.1-py3-none-any.whl", hash = "sha256:f29a2c17864efb727a0571ea505221fd90a875b3b7bc231bf438627a3338eb92", size = 471812, upload-time = "2026-09-20T05:12:54.172Z" },
+]
+
+[[package]]
 name = "pyparsing"
 version = "3.3.4"
 source = { registry = "https://pypi.org/simple" }
@@ -121,6 +159,20 @@ wheels = [
 ]
 
 [[package]]
+name = "pytest-xdist"
+version = "3.9.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "execnet" },
+    { name = "pluggy" },
+    { name = "pytest" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c4/b3/4ffa3bf16345aa32a161d0cc68de837fb9a01824e37d855d6bedbe5ee57c/pytest_xdist-3.9.0.tar.gz", hash = "sha256:be6fc4abb8221993f209b7b10ff02a00c98c42b14cf891b917bd56910ac2d1c8", size = 95780, upload-time = "2026-12-11T10:54:03.92Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/65/9e/9993bf7c539a34201a31328348358bab41816f938a448eb59f25b31a2f73/pytest_xdist-3.9.0-py3-none-any.whl", hash = "sha256:e382b84c0dbd00d6183b03ca2e10a1f39778e0fadc9f36a50096417bbb577186", size = 48406, upload-time = "2026-12-11T10:54:02.553Z" },
+]
+
+[[package]]
 name = "rdflib"
 version = "7.6.0"
 source = { registry = "https://pypi.org/simple" }
@@ -149,7 +201,10 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "pyhermit" },
+    { name = "pyowl-core" },
     { name = "pytest" },
+    { name = "pytest-xdist" },
 ]
 
 [package.metadata]
@@ -160,7 +215,12 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=8.3,<10" }]
+dev = [
+    { name = "pyhermit", specifier = "==0.2.3" },
+    { name = "pyowl-core", specifier = "==0.2.1" },
+    { name = "pytest", specifier = ">=8.3,<10" },
+    { name = "pytest-xdist", specifier = ">=3.9,<4" },
+]
 
 [[package]]
 name = "wcwidth"

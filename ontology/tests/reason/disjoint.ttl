@@ -1,0 +1,8 @@
+@prefix : <urn:trial:> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+:Txing a owl:Class ; owl:disjointWith :Rig .
+:Rig a owl:Class .
+:Device a owl:Class ; rdfs:subClassOf :Txing .
+:Candidate a owl:Class ; rdfs:subClassOf :Device, :Rig .

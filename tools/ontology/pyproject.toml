@@ -10,7 +10,13 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8.3,<10"]
+dev = [
+    "pytest>=8.3,<10",
+    "pytest-xdist>=3.9,<4",
+    "pyhermit==0.2.3",
+    "pyowl-core==0.2.1",
+]
 
 [tool.pytest.ini_options]
+addopts = "-n 4 --dist=loadgroup"
 testpaths = ["tests"]

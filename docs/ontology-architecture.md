@@ -22,7 +22,8 @@ question about the same system.
 Keep [ontology/](../ontology/) limited to Turtle files and its
 [justfile](../ontology/justfile). Only the top-level Turtle modules form
 the domain graph. Load `shapes/` for validation, `tests/cases/` for
-competency tests and optional `views/` for visualization separately.
+competency tests, `tests/reason/` for isolated OWL DL controls and optional
+`views/` for visualization separately.
 The [development tools](../tools/ontology/) read these sources in place.
 Keep Python code, dependencies, regression tests and standalone SPARQL
 queries with the tools. Write generated output outside `ontology/`.
@@ -112,9 +113,12 @@ the graph.
 | Interface | Meaning of the result |
 | --- | --- |
 | `just ontology::check` | The local graph passes the documented validation rules. Invalid or unevaluated required checks return a nonzero status. |
-| `just ontology::test` | Run the [validator regressions](../tools/ontology/tests/test_validation.py), [saved competency cases](../ontology/tests/cases/), [evaluator tests](../tools/ontology/tests/test_cases.py) and [audit regressions](../tools/ontology/tests/test_audit.py). Supply one repository-relative Turtle case path to run that case alone. |
+| `just ontology::test` | Run [OWL DL checks on the working tree](#owl-dl-tests), [validator regressions](../tools/ontology/tests/test_validation.py), [saved competency cases](../ontology/tests/cases/), [evaluator tests](../tools/ontology/tests/test_cases.py) and [audit regressions](../tools/ontology/tests/test_audit.py). Supply one repository-relative Turtle case path to run that case alone. |
 | `just ontology::audit` | [Compare structured claims](#review-across-sources) in the working tree. Discrepancies are advisory. Incomplete extraction or execution failure returns a nonzero status. |
-| `just ontology::reason` (planned) | A separate experiment reports global consistency and satisfiability of named classes, or states why a verdict was unavailable. |
+
+The full suite uses four pytest workers. The OWL DL controls and the test
+of the working-tree modules share one worker so the controls run only once.
+Running a single Turtle case bypasses pytest.
 
 ### Required validation scope
 
@@ -157,18 +161,48 @@ datasets, duplicate rows and incomplete results fail the check. A pass
 establishes conformance within this scope. It leaves full OWL DL consistency,
 possible unstated facts and agreement with runtime sources open.
 
-### Optional reasoning experiment
+### OWL DL tests
 
-The separate trial evaluates [pyHermiT](https://pypi.org/project/pyHermiT/)
-and [pyowl-core](https://pypi.org/project/pyowl-core/) as optional dependencies.
-Exercise the real modules and controlled contradictions. For example, a
-subclass requiring two distinct shadows while inheriting a maximum of one
-can be empty in an otherwise consistent ontology. Compare this with a
-fixture asserting a member of that subclass. Include indirect disjointness
-through inheritance. Distinguish unsupported input, timeouts and unknown
-results from success. Record platform, installation, elapsed time,
-diagnostic quality and added detections over the required checks. Keep
-the experiment independent even if a candidate cannot load the graph.
+The full `just ontology::test` suite checks the three working-tree modules
+together under [OWL 2 Direct Semantics](https://www.w3.org/TR/owl2-direct-semantics/#Inference_Problems).
+[pyHermiT](https://pypi.org/project/pyHermiT/) and
+[pyowl-core](https://pypi.org/project/pyowl-core/) are required test
+dependencies. A missing package fails the suite. Bounded validation, audit
+and single-case runs use the base dependencies and retain their own semantics.
+
+The [tests](../tools/ontology/tests/test_reason.py) check five controls in
+fresh processes. The [cardinality fixture](../ontology/tests/reason/cardinality.ttl)
+requires two shadows on a subclass that inherits a maximum of one.
+The [disjointness fixture](../ontology/tests/reason/disjoint.ttl) inherits
+two incompatible types. In both cases the subclass must be empty, which
+allows a consistent ontology until a witness asserts membership. A positive
+control lowers the minimum to one and keeps the witness. The working-tree
+test requires all five results to match their expected verdicts and class IRIs.
+
+The suite fails if the modules are globally inconsistent or if any declared
+named class is unsatisfiable. The worker checks global consistency first.
+For a consistent ontology it queries each named class and reports the IRIs
+of impossible classes. A failed control, unsupported input, incomplete mapping,
+reasoner warning, unknown answer or 20-second per-process timeout fails the
+suite without a reliable verdict.
+
+The [worker](../tools/ontology/dl.py) uses the local loader to check and merge
+imports. It removes ontology headers and known descriptive annotations,
+then supplies the remaining RDF as a single offline Turtle document.
+It checks complete triple consumption and compares pyowl-core's axiom set
+with an independent translation of the RDFLib graph. The translation covers
+the module forms above plus unqualified minimum and maximum object cardinality
+and class assertions for the controls. Extending this fragment requires a
+coverage test. pyowl-core 0.2.1 reports `OWL2DL_CLOSURE_VALIDATION_PENDING`
+even for a single document. The worker includes this notice in the test output.
+The local import map and supported datatypes are checked separately.
+The tests do not certify general OWL 2 DL profile conformance.
+
+[Issue #223](https://github.com/mparkachov/txing/issues/223) records the
+evaluation and decision to include reasoning in the full suite. For example,
+excluding a type shared by all members of an enumeration can make a subclass
+impossible even when the bounded checker passes. To reproduce the suite on
+the portable backend, set `PYHERMIT_BACKEND=python` before running it.
 
 ## Test-driven ontology development
 
