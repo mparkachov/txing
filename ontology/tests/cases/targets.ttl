@@ -7,24 +7,24 @@
 <https://txing.dev/ontology/tests/targets> a mf:QueryEvaluationTest ;
     cq:hasCompetencyQuestion "Which live report and target pairs are explicitly recorded?" ;
     rdfs:comment "Check the exact table. A live report meets targets 1 to 3 at an equal or lower numeric code. Only REDCON-4 meets the REDCON-4 target." ;
-    dct:source <https://txing.dev/ontology/redcon> ;
+    dct:source <https://txing.dev/ontology> ;
     tc:regime tc:Asserted ;
     cq:hasSPARQLUnitTest """
-        PREFIX red: <https://txing.dev/ontology/redcon#>
-        SELECT ?report ?target WHERE { ?report red:meetsTarget ?target }
+        PREFIX redcon: <https://txing.dev/ontology/redcon/>
+        SELECT ?report ?target WHERE { ?report redcon:meetsTarget ?target }
         ORDER BY ?report ?target
     """ ;
     cq:hasExpectedResult """
         {
             "head": {"vars": ["report","target"]},
             "results": {"bindings": [
-                {"report":{"type":"uri","value":"https://txing.dev/ontology/redcon#REDCON-1"},"target":{"type":"uri","value":"https://txing.dev/ontology/redcon#REDCON-1"}},
-                {"report":{"type":"uri","value":"https://txing.dev/ontology/redcon#REDCON-1"},"target":{"type":"uri","value":"https://txing.dev/ontology/redcon#REDCON-2"}},
-                {"report":{"type":"uri","value":"https://txing.dev/ontology/redcon#REDCON-1"},"target":{"type":"uri","value":"https://txing.dev/ontology/redcon#REDCON-3"}},
-                {"report":{"type":"uri","value":"https://txing.dev/ontology/redcon#REDCON-2"},"target":{"type":"uri","value":"https://txing.dev/ontology/redcon#REDCON-2"}},
-                {"report":{"type":"uri","value":"https://txing.dev/ontology/redcon#REDCON-2"},"target":{"type":"uri","value":"https://txing.dev/ontology/redcon#REDCON-3"}},
-                {"report":{"type":"uri","value":"https://txing.dev/ontology/redcon#REDCON-3"},"target":{"type":"uri","value":"https://txing.dev/ontology/redcon#REDCON-3"}},
-                {"report":{"type":"uri","value":"https://txing.dev/ontology/redcon#REDCON-4"},"target":{"type":"uri","value":"https://txing.dev/ontology/redcon#REDCON-4"}}
+                {"report":{"type":"uri","value":"https://txing.dev/ontology/redcon/REDCON-1"},"target":{"type":"uri","value":"https://txing.dev/ontology/redcon/REDCON-1"}},
+                {"report":{"type":"uri","value":"https://txing.dev/ontology/redcon/REDCON-1"},"target":{"type":"uri","value":"https://txing.dev/ontology/redcon/REDCON-2"}},
+                {"report":{"type":"uri","value":"https://txing.dev/ontology/redcon/REDCON-1"},"target":{"type":"uri","value":"https://txing.dev/ontology/redcon/REDCON-3"}},
+                {"report":{"type":"uri","value":"https://txing.dev/ontology/redcon/REDCON-2"},"target":{"type":"uri","value":"https://txing.dev/ontology/redcon/REDCON-2"}},
+                {"report":{"type":"uri","value":"https://txing.dev/ontology/redcon/REDCON-2"},"target":{"type":"uri","value":"https://txing.dev/ontology/redcon/REDCON-3"}},
+                {"report":{"type":"uri","value":"https://txing.dev/ontology/redcon/REDCON-3"},"target":{"type":"uri","value":"https://txing.dev/ontology/redcon/REDCON-3"}},
+                {"report":{"type":"uri","value":"https://txing.dev/ontology/redcon/REDCON-4"},"target":{"type":"uri","value":"https://txing.dev/ontology/redcon/REDCON-4"}}
             ]}
         }
     """ .

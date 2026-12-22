@@ -5,7 +5,7 @@ from pathlib import Path
 
 import audit_sources as sources
 from paths import REPO
-from vocabulary import CAP, RED
+from vocabulary import CAP, RED, TXING
 
 OFFICE = "office/src/sparkplug-model.ts"
 INVENTORIES = {
@@ -47,9 +47,9 @@ def compare_manifest(report, path, manifest, capabilities, levels):
           f"commands {sorted(manifest.commands)}, reports {sorted(manifest.rules)}, "
           f"metric rules {sorted(manifest.metrics)}")
     if declared - capabilities:
-        report.finding(f"manifest.capability.{device}", CAP.Capability,
+        report.finding(f"manifest.capability.{device}", TXING.Capability,
                        f"{file}#capabilities unknown {sorted(declared - capabilities)}",
-                       f"ontology/capabilities.ttl#Capability kinds {sorted(capabilities)}")
+                       f"ontology/capability.ttl kinds of txing:Capability {sorted(capabilities)}")
     for rule, key, codes, term in [
         ("command", "redcon_command_levels", manifest.commands, RED.commandableLevel),
         ("report", "redcon_rules", manifest.rules, RED.Level),
@@ -58,7 +58,7 @@ def compare_manifest(report, path, manifest, capabilities, levels):
         if set(codes) - levels.keys():
             report.finding(f"manifest.{rule}.{device}", term,
                            f"{file}#{key} codes {sorted(codes)}",
-                           f"ontology/redcon.ttl#Level codes {sorted(levels)}")
+                           f"ontology/redcon.ttl redcon:Level codes {sorted(levels)}")
     for code, required in sorted(manifest.rules.items()):
         if required - declared:
             report.finding(f"manifest.prerequisite.{device}.{code}", RED.requires,
@@ -68,7 +68,7 @@ def compare_manifest(report, path, manifest, capabilities, levels):
     if declared != manifest.shadows.keys():
         report.finding(f"manifest.shadow.{device}", CAP.shadow,
                        f"{file}#shadows mapped {sorted(manifest.shadows)}",
-                       f"{file}#capabilities declared {sorted(declared)} (ontology/capabilities.ttl#shadow)")
+                       f"{file}#capabilities declared {sorted(declared)} (ontology/capability.ttl capability:shadow)")
     for name, contract in sorted(manifest.shadows.items()):
         for key in ("schema", "default"):
             value = contract.get(key)
@@ -78,13 +78,13 @@ def compare_manifest(report, path, manifest, capabilities, levels):
                     continue
             report.finding(f"manifest.shadow.{device}.{name}.{key}", CAP.shadow,
                            f"{file}#shadows.{name}.{key} missing or invalid file {value!r}",
-                           f"ontology/capabilities.ttl#shadow catalog requires a local {key} file")
+                           f"ontology/capability.ttl capability:shadow catalog requires a local {key} file")
 
 
 def compare_codes(report, key, location, codes, levels):
     if set(codes) != levels.keys():
         report.finding(key, RED.Level, f"{location} codes {sorted(codes)}",
-                       f"ontology/redcon.ttl#Level codes {sorted(levels)}")
+                       f"ontology/redcon.ttl redcon:Level codes {sorted(levels)}")
 
 
 def compare_levels(report, source, path, line, rows, levels):
@@ -95,7 +95,7 @@ def compare_levels(report, source, path, line, rows, levels):
         row, expected = rows[code], levels[code]
         location = f"{path}:{row.line}"
         term = RED[f"REDCON-{code}"]
-        reference = f"ontology/redcon.ttl#{term.removeprefix(RED)}"
+        reference = f"ontology/redcon.ttl redcon:{term.removeprefix(RED)}"
         for field in ("call", "posture", "public"):
             actual = getattr(row, field)
             value = getattr(expected, field)

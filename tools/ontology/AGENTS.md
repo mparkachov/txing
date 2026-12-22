@@ -6,7 +6,7 @@ for module ownership, imports and file placement.
 
 ## Preserve meaning and identity
 
-- Search all three modules for existing IRIs, labels, aliases and nearby
+- Search the [five modules](../../ontology/AGENTS.md#find-a-definition) for existing IRIs, labels, aliases and nearby
   relationships before adding a term. Reuse an existing IRI for the same
   meaning. Give a genuinely different concept its own IRI and definition.
 - Keep each public IRI in its owning namespace. A wording change preserves
@@ -16,7 +16,7 @@ for module ownership, imports and file placement.
 - Supply English `skos:prefLabel` and `skos:definition`. Use `skos:altLabel`
   for synonyms and `skos:scopeNote` for context. Cite the applicable contract
   or evidence with `dcterms:source`. In future guides, link the owning Turtle
-  file and quote the full IRI, for example [agent](../../ontology/capabilities.ttl)
+  file and quote the full IRI, for example [agent](../../ontology/capability.ttl)
   (`https://txing.dev/ontology/capability/agent`). Avoid line-based term links.
 - Check scope against current contracts, implementations, tests and manifests.
   Keep shared rules and fixed vocabulary values in the domain. Leave concrete

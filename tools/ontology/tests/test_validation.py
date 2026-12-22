@@ -5,7 +5,7 @@ import shutil
 import socket
 
 import pytest
-from rdflib import Graph
+from rdflib import Graph, URIRef
 
 import validate
 from paths import ONTOLOGY, TOOLS
@@ -46,41 +46,61 @@ def rejected(project, capsys, file, rule, detail, *, tools=TOOLS):
 def test_vocabulary(project, capsys):
     assert validate.main(project) == 0
     out = capsys.readouterr()
-    assert "16" in out.out and "bounded" in out.out and "OWL DL" in out.out
+    assert "5 local modules" in out.out and "16" in out.out and "bounded" in out.out and "OWL DL" in out.out
     assert not out.err
 
 
+@pytest.mark.parametrize(("prefix", "local", "namespace"), [
+    ("txing", "Txing", ""),
+    ("aws", "IoTThing", "aws/"),
+    ("capability", "agent", "capability/"),
+    ("lifecycle", "NDEATH", "lifecycle/"),
+    ("redcon", "REDCON-2", "redcon/"),
+])
+def test_module_discovery(project, prefix, local, namespace):
+    _, owners = load(project)
+    iri = URIRef(f"https://txing.dev/ontology/{namespace}{local}")
+    assert owners[iri] == f"{prefix}.ttl"
+    lines = (project / owners[iri]).read_text().splitlines()
+    assert sum(line.startswith(f"{prefix}:{local} a ") for line in lines) == 1
+
+
 @pytest.mark.parametrize(("file", "old", "new", "rule", "detail"), [
-    ("core.ttl", ":Txing a owl:Class", ":Txing a [", "parse", "Turtle"),
-    ("redcon.ttl", "<core.ttl>", "<https://example.invalid/core>", "imports", "core.ttl"),
-    ("capabilities.ttl", "owl:imports <core.ttl> ;", "", "imports", "core.ttl"),
-    ("core.ttl", "ontology/core>", "ontology/other>", "module", "ontology/core"),
-    ("redcon.ttl", "core:CommandIntent", "core:Unknown", "reference", "Unknown"),
-    ("redcon.ttl", ":meetsTarget :REDCON-4", ":meetTarget :REDCON-4", "reference", "meetTarget"),
-    ("core.ttl", 'skos:prefLabel "txing"@en', 'skos:prefLabel " "@en', "annotation", "Txing"),
-    ("core.ttl", 'skos:definition "A field device', 'skos:scopeNote "A field device', "annotation", "Txing"),
-    ("core.ttl", ":Txing a owl:Class", ":Txing a owl:Class, owl:ObjectProperty", "identity", "Txing"),
-    ("core.ttl", ":Txing a owl:Class", ":Txing a owl:Class .\n:Txing a owl:Class", "identity", "Txing"),
-    ("redcon.ttl", ":code 2", ":code 1", "code", "REDCON-2"),
-    ("redcon.ttl", ":code 4", ":code 4, 3", "functional", "REDCON-4"),
+    ("txing.ttl", "txing:Txing a owl:Class", "txing:Txing a [", "parse", "Turtle"),
+    ("txing.ttl", "<aws.ttl>", "<https://example.invalid/aws>", "imports", "aws.ttl"),
+    ("txing.ttl", "<capability.ttl>, ", "", "imports", "capability.ttl"),
+    ("txing.ttl", "ontology> a owl:Ontology", "ontology/other> a owl:Ontology", "module", "ontology"),
+    ("txing.ttl", "txing:watchLink txing:actionLink", "txing:watchLink txing:watchLink", "enumeration", "LinkRole"),
+    ("txing.ttl", "owl:hasValue txing:watchLink", "owl:hasValue txing:actionLink", "restriction", "watchLink"),
+    ("aws.ttl", "owl:someValuesFrom aws:HostingEnvironment", "owl:someValuesFrom aws:Account", "restriction", "HostedRuntime"),
+    ("aws.ttl", ", owl:InverseFunctionalProperty", "", "functional", "townAccount"),
+    ("lifecycle.ttl", "txing:MessageType", "txing:Missing", "reference", "Missing"),
+    ("redcon.ttl", "txing:CommandIntent", "txing:Unknown", "reference", "Unknown"),
+    ("redcon.ttl", "redcon:meetsTarget redcon:REDCON-4", "redcon:meetTarget redcon:REDCON-4", "reference", "meetTarget"),
+    ("txing.ttl", 'skos:prefLabel "txing"@en', 'skos:prefLabel " "@en', "annotation", "Txing"),
+    ("txing.ttl", 'skos:definition "A field device', 'skos:scopeNote "A field device', "annotation", "Txing"),
+    ("txing.ttl", "txing:Txing a owl:Class", "txing:Txing a owl:Class, owl:ObjectProperty", "identity", "Txing"),
+    ("txing.ttl", "txing:Txing a owl:Class", "txing:Txing a owl:Class .\ntxing:Txing a owl:Class", "identity", "Txing"),
+    ("redcon.ttl", "redcon:code 2", "redcon:code 1", "code", "REDCON-2"),
+    ("redcon.ttl", "redcon:code 4", "redcon:code 4, 3", "functional", "REDCON-4"),
     ("redcon.ttl", 'skos:prefLabel "REDCON-1"@en', 'skos:prefLabel "Ready"@en', "label", "REDCON-1"),
     ("redcon.ttl", 'rdfs:label "REDCON-2"@en', 'rdfs:label "REDCON 2"@en', "label", "REDCON-2"),
-    ("redcon.ttl", ':postureName "Reduced readiness"', ':postureName ""', "shacl", "REDCON-3"),
-    ("redcon.ttl", ":code a owl:DatatypeProperty, owl:FunctionalProperty",
-     ":code a owl:DatatypeProperty", "functional", "code"),
-    ("redcon.ttl", ":REDCON-1 :REDCON-2 :REDCON-3 :REDCON-4",
-     ":REDCON-1 :REDCON-2 :REDCON-3 :REDCON-3", "enumeration", "Level"),
-    ("redcon.ttl", "owl:distinctMembers ( :REDCON-1 :REDCON-2 :REDCON-3 :REDCON-4 )",
-     "owl:distinctMembers ( :REDCON-1 :REDCON-2 :REDCON-3 )", "distinct", "Level"),
-    ("core.ttl", "owl:unionOf ( :Txing :Rig )", "owl:unionOf ( :Txing :Txing )", "union", "representedBy"),
-    ("core.ttl", "rdfs:subClassOf :Txing .", "rdfs:subClassOf :Txing, :Rig .", "disjoint", "Device"),
-    ("capabilities.ttl", 'owl:maxCardinality "1"', 'owl:maxCardinality "2"', "cardinality", "shadow"),
-    ("capabilities.ttl", "owl:maxCardinality", "owl:minCardinality", "unsupported", "minCardinality"),
-    ("redcon.ttl", ":meetsTarget :REDCON-1, :REDCON-2, :REDCON-3",
-     ":meetsTarget :REDCON-1, :REDCON-2, :REDCON-3, :REDCON-4", "target", "REDCON-1"),
-    ("redcon.ttl", ":meetsTarget :REDCON-4 .", ":meetsTarget :REDCON-3 .", "target", "REDCON-4"),
-    ("redcon.ttl", ":moreReadyThan :REDCON-4 ;", ":moreReadyThan :REDCON-2 ;", "order", "REDCON-3"),
-    ("redcon.ttl", ':color "Red"', ':color ""', "shacl", "REDCON-1"),
+    ("redcon.ttl", 'redcon:postureName "Reduced readiness"', 'redcon:postureName ""', "shacl", "REDCON-3"),
+    ("redcon.ttl", "redcon:code a owl:DatatypeProperty, owl:FunctionalProperty",
+     "redcon:code a owl:DatatypeProperty", "functional", "code"),
+    ("redcon.ttl", "redcon:REDCON-1 redcon:REDCON-2 redcon:REDCON-3 redcon:REDCON-4",
+     "redcon:REDCON-1 redcon:REDCON-2 redcon:REDCON-3 redcon:REDCON-3", "enumeration", "Level"),
+    ("redcon.ttl", "redcon:REDCON-3 redcon:REDCON-4\n)", "redcon:REDCON-3\n)", "distinct", "Level"),
+    ("txing.ttl", "txing:Town txing:Rig txing:Txing )", "txing:Town txing:Rig )", "union", "representedBy"),
+    ("txing.ttl", "rdfs:subClassOf txing:Txing .", "rdfs:subClassOf txing:Txing, txing:Rig .", "disjoint", "Device"),
+    ("capability.ttl", 'owl:maxCardinality "1"', 'owl:maxCardinality "2"', "cardinality", "shadow"),
+    ("capability.ttl", 'owl:minCardinality "1"', 'owl:minCardinality "0"', "cardinality", "shadow"),
+    ("capability.ttl", "owl:maxCardinality", "owl:qualifiedCardinality", "unsupported", "qualifiedCardinality"),
+    ("redcon.ttl", "redcon:meetsTarget redcon:REDCON-1, redcon:REDCON-2, redcon:REDCON-3",
+     "redcon:meetsTarget redcon:REDCON-1, redcon:REDCON-2, redcon:REDCON-3, redcon:REDCON-4", "target", "REDCON-1"),
+    ("redcon.ttl", "redcon:meetsTarget redcon:REDCON-4 .", "redcon:meetsTarget redcon:REDCON-3 .", "target", "REDCON-4"),
+    ("redcon.ttl", "redcon:moreReadyThan redcon:REDCON-4 ;", "redcon:moreReadyThan redcon:REDCON-2 ;", "order", "REDCON-3"),
+    ("redcon.ttl", 'redcon:color "Red"', 'redcon:color ""', "shacl", "REDCON-1"),
 ])
 def test_bad_edit(project, capsys, file, old, new, rule, detail):
     edit(project / file, old, new)
@@ -88,22 +108,24 @@ def test_bad_edit(project, capsys, file, old, new, rule, detail):
 
 
 @pytest.mark.parametrize(("file", "extra", "rule", "detail"), [
-    ("redcon.ttl", ':REDCON-5 a owl:NamedIndividual, :Level ; :code 5 ; '
+    ("redcon.ttl", 'redcon:REDCON-5 a owl:NamedIndividual, redcon:Level ; redcon:code 5 ; '
      'skos:prefLabel "Other"@en ; skos:definition "Another level"@en .', "enumeration", "REDCON-5"),
-    ("redcon.ttl", ':REDCON-1.5 a owl:NamedIndividual, :Level ; '
+    ("redcon.ttl", 'redcon:REDCON-1.5 a owl:NamedIndividual, redcon:Level ; '
      'skos:prefLabel "REDCON-1.5"@en ; skos:definition "Intermediate variant"@en .',
      "enumeration", "REDCON-1.5"),
-    ("redcon.ttl", "core:Txing a owl:Class .", "ownership", "Txing"),
-    ("redcon.ttl", ":Level owl:complementOf core:Availability .", "unsupported", "complementOf"),
-    ("core.ttl", ":Txing owl:equivalentClass :Device .", "unsupported", "Txing"),
-    ("core.ttl", ":Txing a owl:DeprecatedClass .", "unsupported", "DeprecatedClass"),
-    ("core.ttl", ":Device rdfs:subClassOf <https://txing.dev/ontology/redcon#Transition> .",
-     "imports", "Transition"),
-    ("core.ttl", ':Txing skos:definition "A second definition"@EN .', "annotation", "Txing"),
-    ("core.ttl", ":unit a :TxingType .", "catalog", "unit"),
-    ("core.ttl", "[] a :Rig .", "catalog", "Rig"),
-    ("redcon.ttl", "[] a :LevelRule ; :level :REDCON-4 .", "catalog", "LevelRule"),
-    ("capabilities.ttl", "cap:power cap:dependsOn cap:ble .", "catalog", "dependsOn"),
+    ("redcon.ttl", "txing:Txing a owl:Class .", "ownership", "Txing"),
+    ("redcon.ttl", "redcon:Level owl:complementOf txing:Availability .", "unsupported", "complementOf"),
+    ("txing.ttl", "txing:Txing owl:equivalentClass txing:Device .", "unsupported", "Txing"),
+    ("txing.ttl", "txing:Txing a owl:DeprecatedClass .", "unsupported", "DeprecatedClass"),
+    ("txing.ttl", "redcon:Extra a owl:Class .", "ownership", "Extra"),
+    ("txing.ttl", "txing:stray a owl:NamedIndividual, txing:Capability .", "ownership", "stray"),
+    ("txing.ttl", "txing:Office lifecycle:projects lifecycle:rig .", "functional", "projects"),
+    ("aws.ttl", "<https://txing.dev/ontology/aws> owl:imports <txing.ttl> .", "imports", "aws"),
+    ("txing.ttl", 'txing:Txing skos:definition "A second definition"@EN .', "annotation", "Txing"),
+    ("txing.ttl", "txing:unit a txing:TxingType .", "catalog", "unit"),
+    ("txing.ttl", "[] a txing:Rig .", "catalog", "Rig"),
+    ("redcon.ttl", "[] a redcon:LevelRule ; redcon:ruleLevel redcon:REDCON-4 .", "catalog", "LevelRule"),
+    ("capability.ttl", "capability:power capability:dependsOn capability:ble .", "catalog", "dependsOn"),
 ])
 def test_bad_addition(project, capsys, file, extra, rule, detail):
     with (project / file).open("a") as out:
@@ -112,8 +134,8 @@ def test_bad_addition(project, capsys, file, extra, rule, detail):
 
 
 def test_missing_module(project, capsys):
-    (project / "core.ttl").unlink()
-    rejected(project, capsys, "core.ttl", "module", "missing")
+    (project / "txing.ttl").unlink()
+    rejected(project, capsys, "txing.ttl", "module", "missing")
 
 
 def test_empty_graph(project, capsys):
@@ -122,14 +144,14 @@ def test_empty_graph(project, capsys):
 
 
 def test_valid_edit(project, capsys):
-    edit(project / "core.ttl", '"txing"@en', '"txing"@en, "txing"@de')
+    edit(project / "txing.ttl", '"txing"@en', '"txing"@en, "txing"@de')
     assert validate.main(project) == 0
 
 
 @pytest.mark.parametrize(("old", "new", "rule"), [
     ("sh:minCount 1", 'sh:minCount "one"', "meta-shacl"),
-    ("sh:targetClass red:Level", "sh:targetClass red:Transition", "targets"),
-    ("sh:targetClass red:Level", "sh:deactivated true", "targets"),
+    ("sh:targetClass redcon:Level", "sh:targetClass redcon:Transition", "targets"),
+    ("sh:targetClass redcon:Level", "sh:deactivated true", "targets"),
     ("sh:minCount 1", "sh:minCounnt 1", "unsupported"),
 ])
 def test_invalid_shapes(project, capsys, old, new, rule):
@@ -140,6 +162,21 @@ def test_invalid_shapes(project, capsys, old, new, rule):
 def test_empty_shapes(project, capsys):
     (project / "shapes/vocabulary.ttl").write_text("")
     rejected(project, capsys, "vocabulary.ttl", "targets", "shapes")
+
+
+@pytest.mark.parametrize(("old", "new", "rule"), [
+    ("sh:targetClass capability:Binding", "sh:targetClass txing:Txing", "targets"),
+    ("sh:path capability:shadow ;", "sh:path capability:kind ;", "targets"),
+    ("sh:path capability:shadow ;\n        sh:minCount 1", "sh:path capability:shadow ;\n        sh:minCount 0", "shacl"),
+    ("sh:path capability:shadow ;\n        sh:minCount 1 ; sh:maxCount 1",
+     "sh:path capability:shadow ;\n        sh:minCount 1 ; sh:maxCount 2", "shacl"),
+    ("sh:minCount 1", 'sh:minCount "one"', "meta-shacl"),
+    ("FILTER (STR(?kind)", "FILTER (false) FILTER (STR(?kind)", "shacl"),
+    ("SELECT $this ?kind ?value WHERE", "SELECT $this ?kind ?value FROM <https://example.invalid/> WHERE", "query"),
+])
+def test_binding_shapes(project, capsys, old, new, rule):
+    edit(project / "shapes/capability.ttl", old, new)
+    rejected(project, capsys, "shapes/capability.ttl", rule, "shapes")
 
 
 @pytest.mark.parametrize("query", ["SELECT * WHERE { FILTER (1 = 0) }", "not a query"])
@@ -154,22 +191,22 @@ def test_unexpected_module(project, capsys):
 
 
 @pytest.mark.parametrize(("file", "old", "new", "rule", "detail"), [
-    ("core.ttl", "owl:disjointWith :TxingType, :Rig", "owl:disjointWith :TxingType", "disjoint", "Rig"),
-    ("core.ttl", ":inLifecycle :rig ; :indicates :unavailable",
-     ":inLifecycle :rig ; :indicates :reachable", "shacl", "NDEATH"),
-    ("capabilities.ttl", "owl:unionOf ( core:TxingType core:RigType )",
-     "owl:unionOf ( core:Txing core:Rig )", "union", "declares"),
-    ("capabilities.ttl", "owl:onProperty cap:shadow", "owl:onProperty cap:kind", "cardinality", "shadow"),
-    ("capabilities.ttl", "rdfs:range core:NamedShadow", "rdfs:range cap:Capability", "cardinality", "NamedShadow"),
-    ("redcon.ttl", "saref:targets :REDCON", 'saref:targets "REDCON"', "range", "DCMD.redcon"),
-    ("capabilities.ttl", "owl:differentFrom cap:verifiedExecution .",
+    ("txing.ttl", "owl:disjointWith txing:TxingType, txing:Rig", "owl:disjointWith txing:TxingType", "disjoint", "Rig"),
+    ("lifecycle.ttl", "lifecycle:rig ;\n    lifecycle:indicates lifecycle:unavailable",
+     "lifecycle:rig ;\n    lifecycle:indicates lifecycle:reachable", "shacl", "NDEATH"),
+    ("capability.ttl", "owl:unionOf ( txing:TxingType txing:RigType )",
+     "owl:unionOf ( txing:Txing txing:Rig )", "union", "declares"),
+    ("capability.ttl", "owl:onProperty capability:shadow", "owl:onProperty capability:kind", "cardinality", "shadow"),
+    ("capability.ttl", "rdfs:range aws:NamedShadow", "rdfs:range txing:Capability", "cardinality", "NamedShadow"),
+    ("redcon.ttl", "saref:targets txing:REDCON", 'saref:targets "REDCON"', "range", "DCMD.redcon"),
+    ("capability.ttl", "owl:differentFrom capability:verifiedExecution .",
      "skos:altLabel \"Eligible\"@en .", "distinct", "verifiedExecution"),
-    ("capabilities.ttl", "cap:evidenceFrom cap:agent", "cap:evidenceFrom cap:sparkplug",
+    ("capability.ttl", "capability:evidenceFrom capability:agent", "capability:evidenceFrom capability:sparkplug",
      "shacl", "verifiedExecution"),
-    ("capabilities.ttl", "cap:requiresEvidence cap:executionEligibility, cap:verifiedExecution",
-     "cap:requiresEvidence cap:executionEligibility", "shacl", "agent"),
-    ("redcon.ttl", "saref:isValueOfState :REDCON", "saref:isValueOfState :REDCON-1", "shacl", "REDCON-4"),
-    ("redcon.ttl", "rdfs:range :Level .", "rdfs:range core:Txing .", "range", "moreReadyThan"),
+    ("capability.ttl", "capability:requiresEvidence capability:executionEligibility, capability:verifiedExecution",
+     "capability:requiresEvidence capability:executionEligibility", "shacl", "agent"),
+    ("redcon.ttl", "saref:isValueOfState txing:REDCON", "saref:isValueOfState redcon:REDCON-1", "shacl", "REDCON-4"),
+    ("redcon.ttl", "rdfs:range redcon:Level .", "rdfs:range txing:Txing .", "range", "moreReadyThan"),
     ("redcon.ttl", "owl:equivalentClass", "owl:equivalentProperty", "unsupported", "equivalentProperty"),
 ])
 def test_domain_contract(project, capsys, file, old, new, rule, detail):
@@ -197,8 +234,8 @@ def test_each_live_target_pair(project, report, target):
 
 
 def test_missing_required_constraint(project, capsys):
-    edit(project / "shapes/vocabulary.ttl", "sh:path cap:requiresEvidence ; sh:minCount 1",
-         "sh:path cap:requiresEvidence")
+    edit(project / "shapes/vocabulary.ttl", "sh:path capability:requiresEvidence ; sh:minCount 1",
+         "sh:path capability:requiresEvidence")
     rejected(project, capsys, "vocabulary.ttl", "targets", "requiresEvidence")
 
 

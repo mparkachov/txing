@@ -1,0 +1,114 @@
+@prefix txing:      <https://txing.dev/ontology/> .
+@prefix capability: <https://txing.dev/ontology/capability/> .
+@prefix lifecycle:  <https://txing.dev/ontology/lifecycle/> .
+@prefix dcterms:    <http://purl.org/dc/terms/> .
+@prefix owl:        <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs:       <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix skos:       <http://www.w3.org/2004/02/skos/core#> .
+
+<https://txing.dev/ontology/lifecycle> a owl:Ontology ;
+    skos:prefLabel "txing lifecycle"@en ;
+    skos:definition "Sparkplug roles, session availability and report message types for txings and rigs."@en ;
+    dcterms:source <../docs/sparkplug-lifecycle.md> .
+
+# Sparkplug roles and availability
+
+lifecycle:device a owl:NamedIndividual, txing:Lifecycle ;
+    skos:prefLabel "Device lifecycle"@en ;
+    skos:definition "The lifecycle of a managed device under its edge node."@en ;
+    lifecycle:projectionCapability capability:sparkplug ;
+    owl:differentFrom lifecycle:rig .
+
+lifecycle:rig a owl:NamedIndividual, txing:Lifecycle ;
+    skos:prefLabel "Rig lifecycle"@en ;
+    skos:definition "The lifecycle of the edge node itself, including periods when its devices are asleep."@en ;
+    lifecycle:projectionCapability capability:sparkplug .
+
+lifecycle:usesLifecycle a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "uses lifecycle"@en ;
+    skos:definition "Specifies which Sparkplug lifecycle applies to a txing type or rig type when using Sparkplug."@en ;
+    rdfs:domain [ a owl:Class ; owl:unionOf ( txing:TxingType txing:RigType ) ] ;
+    rdfs:range txing:Lifecycle .
+
+lifecycle:reachable a owl:NamedIndividual, txing:Availability ;
+    skos:prefLabel "Reachable"@en ;
+    skos:definition "The txing or rig can receive supported commands, including while asleep."@en ;
+    owl:differentFrom lifecycle:unavailable .
+
+lifecycle:unavailable a owl:NamedIndividual, txing:Availability ;
+    skos:prefLabel "Unavailable"@en ;
+    skos:definition "The lifecycle provides no live session for commands or a current readiness level."@en .
+
+# Operational projection of rig and device reports
+
+lifecycle:projects a owl:ObjectProperty, owl:InverseFunctionalProperty ;
+    skos:prefLabel "projects lifecycle reports"@en ;
+    skos:definition "Identifies a lifecycle for which a component is the sole writer of the operational shadow projection. The projection preserves topic identity and reported metrics from Sparkplug reports."@en ;
+    skos:scopeNote "Birth and death replace the projected metrics with those of the report. Data updates merge changed metrics. Commands and enrollment defaults are outside this projection."@en ;
+    dcterms:source <../docs/sparkplug-lifecycle.md#shadow-projection-model>, <../witness/internal/witness/witness.go> ;
+    rdfs:domain txing:SystemComponent ; rdfs:range txing:Lifecycle .
+
+lifecycle:readsProjection a owl:ObjectProperty ;
+    skos:prefLabel "reads lifecycle projection"@en ;
+    skos:definition "Identifies a lifecycle whose projected reports a component reads to interpret availability, readiness and capability evidence."@en ;
+    dcterms:source <../docs/components/office.md#current-transport-split> ;
+    rdfs:domain txing:SystemComponent ; rdfs:range txing:Lifecycle .
+
+lifecycle:projectionCapability a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "lifecycle projection capability"@en ;
+    skos:definition "Identifies the capability whose binding on each rig or managed txing supplies the named shadow for this lifecycle's projection."@en ;
+    dcterms:source <../docs/sparkplug-lifecycle.md#shadow-projection-model> ;
+    rdfs:domain txing:Lifecycle ; rdfs:range txing:Capability .
+
+# Report message kinds describe the lifecycle independently of any delivery.
+
+lifecycle:messageType a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "report message type"@en ;
+    skos:definition "Identifies the kind of message from which a state was projected."@en ;
+    rdfs:domain txing:ReportedState ; rdfs:range txing:MessageType .
+
+lifecycle:inLifecycle a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "in lifecycle"@en ;
+    skos:definition "Identifies the role whose lifecycle a report message type describes."@en ;
+    rdfs:domain txing:MessageType ; rdfs:range txing:Lifecycle .
+
+lifecycle:indicates a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "indicates availability"@en ;
+    skos:definition "Gives the availability signalled by a valid message of this type in the current session. Death takes precedence over payload metrics."@en ;
+    rdfs:domain txing:MessageType ; rdfs:range txing:Availability .
+
+lifecycle:DBIRTH a owl:NamedIndividual, txing:MessageType ;
+    skos:prefLabel "DBIRTH"@en ;
+    skos:definition "Device birth establishes a live device session and its initial metrics."@en ;
+    lifecycle:inLifecycle lifecycle:device ;
+    lifecycle:indicates lifecycle:reachable .
+
+lifecycle:DDATA a owl:NamedIndividual, txing:MessageType ;
+    skos:prefLabel "DDATA"@en ;
+    skos:definition "Device data updates reported metrics within an established device session."@en ;
+    lifecycle:inLifecycle lifecycle:device ;
+    lifecycle:indicates lifecycle:reachable .
+
+lifecycle:DDEATH a owl:NamedIndividual, txing:MessageType ;
+    skos:prefLabel "DDEATH"@en ;
+    skos:definition "Device death ends the live device session and leaves device metrics empty."@en ;
+    lifecycle:inLifecycle lifecycle:device ;
+    lifecycle:indicates lifecycle:unavailable .
+
+lifecycle:NBIRTH a owl:NamedIndividual, txing:MessageType ;
+    skos:prefLabel "NBIRTH"@en ;
+    skos:definition "Node birth establishes the rig's own live state, including commandable sleep."@en ;
+    lifecycle:inLifecycle lifecycle:rig ;
+    lifecycle:indicates lifecycle:reachable .
+
+lifecycle:NDATA a owl:NamedIndividual, txing:MessageType ;
+    skos:prefLabel "NDATA"@en ;
+    skos:definition "Node data updates reported metrics within an established rig session."@en ;
+    lifecycle:inLifecycle lifecycle:rig ;
+    lifecycle:indicates lifecycle:reachable .
+
+lifecycle:NDEATH a owl:NamedIndividual, txing:MessageType ;
+    skos:prefLabel "NDEATH"@en ;
+    skos:definition "Node death ends the rig session. A redcon metric of 4 in this payload carries no live readiness."@en ;
+    lifecycle:inLifecycle lifecycle:rig ;
+    lifecycle:indicates lifecycle:unavailable .

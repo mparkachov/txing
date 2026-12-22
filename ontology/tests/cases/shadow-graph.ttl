@@ -9,19 +9,19 @@
 <https://txing.dev/ontology/tests/shadow-graph> a sht:Validate ;
     cq:hasCompetencyQuestion "Does one binding with two shadow IRIs conform to a maximum count of one?" ;
     rdfs:comment "Count distinct RDF terms in this graph without any sameAs merging. Expect a violation at the binding." ;
-    dct:source <https://txing.dev/ontology/capabilities> ;
+    dct:source <https://txing.dev/ontology> ;
     tc:regime tc:Asserted ;
     tc:given """
-        @prefix cap: <https://txing.dev/ontology/capability/> .
-        <urn:example:binding> a cap:CapabilityBinding ;
-            cap:shadow <urn:example:a>, <urn:example:b> .
+        @prefix capability: <https://txing.dev/ontology/capability/> .
+        <urn:example:binding> a capability:Binding ;
+            capability:shadow <urn:example:a>, <urn:example:b> .
     """ ;
     tc:shapes """
         @prefix sh: <http://www.w3.org/ns/shacl#> .
-        @prefix cap: <https://txing.dev/ontology/capability/> .
+        @prefix capability: <https://txing.dev/ontology/capability/> .
         <urn:example:shape> a sh:NodeShape ;
-            sh:targetClass cap:CapabilityBinding ;
-            sh:property [ sh:path cap:shadow ; sh:maxCount 1 ] .
+            sh:targetClass capability:Binding ;
+            sh:property [ sh:path capability:shadow ; sh:maxCount 1 ] .
     """ ;
     mf:result [
         a sh:ValidationReport ; sh:conforms false ;

@@ -7,13 +7,13 @@
 <https://txing.dev/ontology/tests/distinct-shadows> a t:InconsistencyTest ;
     cq:hasCompetencyQuestion "Can one binding own two explicitly distinct shadows?" ;
     rdfs:comment "Start with two names on one binding and assert that they denote different individuals." ;
-    dct:source <https://txing.dev/ontology/capabilities> ;
+    dct:source <https://txing.dev/ontology> ;
     tc:regime tc:RL ;
     t:semantics t:RDF-BASED ;
     tc:given """
-        @prefix cap: <https://txing.dev/ontology/capability/> .
-        <urn:example:binding> a cap:CapabilityBinding ;
-            cap:shadow <urn:example:a>, <urn:example:b> .
+        @prefix capability: <https://txing.dev/ontology/capability/> .
+        <urn:example:binding> a capability:Binding ;
+            capability:shadow <urn:example:a>, <urn:example:b> .
     """ ;
     t:premiseOntology """
         @prefix owl: <http://www.w3.org/2002/07/owl#> .

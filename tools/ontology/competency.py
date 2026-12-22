@@ -10,7 +10,7 @@ from rdflib.namespace import DCTERMS, OWL, RDF, RDFS, SH, XSD
 
 from graph_cases import one, query_test, shape_test
 from paths import ONTOLOGY
-from vocabulary import BASE, MODULES, Invalid, Profile, load, parse
+from vocabulary import BASE, ENTRY, MODULE_IRIS, MODULES, Invalid, Profile, load, parse
 
 TEST = Namespace("http://www.w3.org/2007/OWL/testOntology#")
 CQ = Namespace("https://w3id.org/OWLunit/ontology/")
@@ -32,18 +32,11 @@ def string(graph, subject, predicate):
 
 
 def baseline(source):
-    modules = {URIRef(BASE + name): name for name in MODULES}
-    if source not in modules:
-        raise Invalid(f"unsupported module {source}")
+    if source != MODULE_IRIS[ENTRY]:
+        raise Invalid(f"unsupported module {source}. Use the complete vocabulary {MODULE_IRIS[ENTRY]}")
     full, owners = load(ONTOLOGY)
     Profile(full, owners).check()
-    entry = modules[source]
-    files = [name + ".ttl" for name in (*MODULES[entry][1], entry)]
-    graph = Graph()
-    for triple in full:
-        if owners[triple[0]] in files:
-            graph.add(triple)
-    return graph, files
+    return full, [name + ".ttl" for name in MODULES]
 
 
 def fixture(data, base, *, conclusion=False):
@@ -108,9 +101,11 @@ def related_axioms(base, facts):
                     classes.add(value)
                     lines.add(f"{prop} {relation} {value}")
         for restriction in base.subjects(OWL.onProperty, prop):
-            for owner in base.subjects(RDFS.subClassOf, restriction):
-                limit = base.value(restriction, OWL.maxCardinality)
-                lines.add(f"{owner} {OWL.maxCardinality} {limit} on {prop}")
+            for owner, relation in base.subject_predicates(restriction):
+                if relation in (RDFS.subClassOf, OWL.equivalentClass):
+                    for facet, value in base.predicate_objects(restriction):
+                        if facet not in (RDF.type, OWL.onProperty):
+                            lines.add(f"{owner} {facet} {value} on {prop}")
     for cls in classes:
         for parent in base.objects(cls, RDFS.subClassOf):
             if isinstance(parent, URIRef):

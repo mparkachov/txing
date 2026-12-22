@@ -1,0 +1,39 @@
+@prefix txing:      <https://txing.dev/ontology/> .
+@prefix aws:        <https://txing.dev/ontology/aws/> .
+@prefix capability: <https://txing.dev/ontology/capability/> .
+@prefix shape:      <https://txing.dev/ontology/shapes/> .
+@prefix sh:         <http://www.w3.org/ns/shacl#> .
+@prefix xsd:        <http://www.w3.org/2001/XMLSchema#> .
+
+# Validate bindings supplied alongside the vocabulary. The capability IRI
+# already carries the catalog key, so no second list of names is needed.
+shape:CapabilityBinding a sh:NodeShape ;
+    sh:targetClass capability:Binding ;
+    sh:targetSubjectsOf capability:kind, capability:shadow, capability:boundTo ;
+    sh:property [
+        sh:path capability:kind ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:nodeKind sh:IRI ; sh:class txing:Capability
+    ] ;
+    sh:property [
+        sh:path capability:shadow ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:class aws:NamedShadow
+    ] ;
+    sh:property [
+        sh:path ( capability:shadow aws:shadowName ) ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:datatype xsd:string ; sh:minLength 1
+    ] ;
+    sh:sparql [
+        sh:message "The AWS shadow name '{?value}' must match the case-sensitive catalog key of {?kind}."@en ;
+        sh:select """
+            PREFIX capability: <https://txing.dev/ontology/capability/>
+            PREFIX aws: <https://txing.dev/ontology/aws/>
+            SELECT $this ?kind ?value WHERE {
+                $this capability:kind ?kind ;
+                      capability:shadow/aws:shadowName ?value .
+                FILTER (STR(?kind) != CONCAT(STR(capability:), STR(?value)))
+            }
+        """
+    ] .

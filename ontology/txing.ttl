@@ -1,0 +1,283 @@
+@prefix txing:      <https://txing.dev/ontology/> .
+@prefix aws:        <https://txing.dev/ontology/aws/> .
+@prefix capability: <https://txing.dev/ontology/capability/> .
+@prefix lifecycle:  <https://txing.dev/ontology/lifecycle/> .
+@prefix redcon:     <https://txing.dev/ontology/redcon/> .
+@prefix dcterms:    <http://purl.org/dc/terms/> .
+@prefix owl:        <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs:       <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix saref:      <https://saref.etsi.org/core/> .
+@prefix skos:       <http://www.w3.org/2004/02/skos/core#> .
+
+# Load this file and follow its relative imports for the complete vocabulary.
+<https://txing.dev/ontology> a owl:Ontology ;
+    owl:imports <aws.ttl>, <capability.ttl>, <lifecycle.ttl>, <redcon.ttl> ;
+    skos:prefLabel "txing ontology"@en ;
+    skos:definition "Advisory vocabulary for towns, rigs, txings, watch and action links, Office, Witness, platform infrastructure, runtime hosting, capabilities, lifecycle, readiness, commands and reported state."@en ;
+    dcterms:source <../README.md#core-idea>, <../README.md#hierarchy>, <../docs/sparkplug-lifecycle.md> ;
+    rdfs:seeAlso <../docs/ontology-architecture.md>, <https://saref.etsi.org/core/v4.1.1/> .
+
+# Declare the external vocabulary used by the modules without importing remote graphs.
+skos:prefLabel a owl:AnnotationProperty .
+skos:altLabel a owl:AnnotationProperty .
+skos:definition a owl:AnnotationProperty .
+skos:scopeNote a owl:AnnotationProperty .
+dcterms:source a owl:AnnotationProperty .
+saref:State a owl:Class .
+saref:StateValue a owl:Class .
+saref:Command a owl:Class .
+saref:isValueOfState a owl:ObjectProperty .
+saref:targets a owl:ObjectProperty .
+
+# A txing and its type
+
+txing:Txing a owl:Class ;
+    skos:prefLabel "txing"@en ;
+    skos:definition "A field device designed to stay reachable over a watch link while conserving power. A txing with an action link can bring up a higher-capacity connection on demand for live work."@en ;
+    skos:scopeNote "A txing may be physical or virtual. Its identity is independent of the communication protocol, coordinator and cloud provider."@en ;
+    dcterms:source <../README.md#core-idea>, <../README.md#the-two-links> ;
+    owl:disjointWith txing:TxingType, txing:Rig ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty txing:supportsLinkRole ;
+        owl:hasValue txing:watchLink
+    ] .
+
+txing:TxingType a owl:Class ;
+    skos:prefLabel "txing type"@en ;
+    skos:definition "A category of txings that share a capability declaration and readiness policy."@en ;
+    skos:altLabel "Device type"@en .
+
+txing:ofType a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "has txing type"@en ;
+    skos:definition "Identifies the type that describes a txing's supported capabilities and readiness policy."@en ;
+    rdfs:domain txing:Txing ; rdfs:range txing:TxingType .
+
+# Watch and action links
+
+txing:LinkRole a owl:Class ;
+    skos:prefLabel "Link role"@en ;
+    skos:definition "The purpose a communication path serves in a txing design. The watch link keeps the device reachable at minimal cost. The action link carries live work on demand."@en ;
+    skos:scopeNote "A layer performs work and a link carries communication for that work. The two roles can share hardware and are independent of the choice of transport."@en ;
+    dcterms:source <../README.md#core-idea>, <../README.md#the-two-links> ;
+    owl:disjointWith txing:Capability, txing:Availability ;
+    owl:equivalentClass [
+        a owl:Class ;
+        owl:oneOf ( txing:watchLink txing:actionLink )
+    ] .
+
+txing:watchLink a owl:NamedIndividual, txing:LinkRole ;
+    skos:prefLabel "Watch link"@en ;
+    skos:definition "The low-power communication path that keeps a sleeping txing reachable for commands, including wake requests where supported, and carries small, delay-tolerant reports."@en ;
+    skos:scopeNote "A watch link can operate intermittently. A weather station can spend its entire life at REDCON-4 sending small measurements over this link alone."@en ;
+    dcterms:source <../README.md#the-two-links>, <../README.md#operating-posture>, <../docs/contracts/unit-device-contracts.md#power-terminology> ;
+    owl:differentFrom txing:actionLink .
+
+txing:actionLink a owl:NamedIndividual, txing:LinkRole ;
+    skos:prefLabel "Action link"@en ;
+    skos:definition "The optional communication path a txing brings up on demand for work that needs higher bandwidth or lower latency, such as live video, interactive control or remote processing."@en ;
+    skos:scopeNote "Wi-Fi is one implementation. Powering the action layer at REDCON-3 alone gives no evidence that the action link is ready for live work."@en ;
+    dcterms:source <../README.md#the-two-links>, <../README.md#operating-posture> .
+
+txing:supportsLinkRole a owl:ObjectProperty ;
+    skos:prefLabel "supports link role"@en ;
+    skos:definition "Identifies a communication role a txing implements by design. Every txing supports the watch link. A txing may also support the action link."@en ;
+    skos:scopeNote "Support persists while a link is idle or unreachable. A live report supplies evidence of current readiness."@en ;
+    dcterms:source <../README.md#the-two-links>, <../README.md#operating-posture> ;
+    rdfs:domain txing:Txing ; rdfs:range txing:LinkRole .
+
+# Management and coordination
+
+txing:Town a owl:Class ;
+    skos:prefLabel "Town"@en ;
+    skos:definition "The top-level management namespace that groups rigs. Each rig coordinates the txings it manages within the town."@en ;
+    skos:scopeNote "A town has its own AWS account. Its identifier serves as the Sparkplug group ID. The system assumes AWS is available at this level and assigns the town REDCON-1 regardless of the readiness of its rigs."@en ;
+    dcterms:source <../README.md#hierarchy>, <../docs/sparkplug-lifecycle.md#status> ;
+    owl:disjointWith txing:Rig, txing:Txing, txing:ReportedState, txing:CommandIntent ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty aws:townAccount ;
+        owl:someValuesFrom aws:Account
+    ], [
+        a owl:Restriction ;
+        owl:onProperty redcon:fixedLevel ;
+        owl:hasValue redcon:REDCON-1
+    ] .
+
+txing:containsRig a owl:ObjectProperty ;
+    skos:prefLabel "contains rig"@en ;
+    skos:definition "Relates a town to a rig within its management namespace."@en ;
+    skos:scopeNote "A town can be empty or contain multiple rigs. Each rig manages its own txings through txing:manages."@en ;
+    dcterms:source <../docs/aws.md#bring-up-order>, <../shared/aws/python/src/aws_admin/enlist_txing.py> ;
+    rdfs:domain txing:Town ; rdfs:range txing:Rig .
+
+txing:Rig a owl:Class ;
+    skos:prefLabel "Rig"@en ;
+    skos:definition "A coordinator that manages txings and has its own lifecycle independent of theirs."@en ;
+    skos:scopeNote "In the Sparkplug implementation a rig acts as an edge node."@en .
+
+txing:RigType a owl:Class ;
+    skos:prefLabel "Rig type"@en ;
+    skos:definition "A category of rigs that share a capability declaration and readiness policy."@en ;
+    owl:disjointWith txing:TxingType .
+
+txing:rigType a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "has rig type"@en ;
+    skos:definition "Identifies the type that describes a rig's own capabilities and readiness policy."@en ;
+    rdfs:domain txing:Rig ; rdfs:range txing:RigType .
+
+txing:manages a owl:ObjectProperty ;
+    skos:prefLabel "manages txing"@en ;
+    skos:definition "Relates a rig to a txing whose lifecycle it coordinates."@en ;
+    rdfs:domain txing:Rig ; rdfs:range txing:Txing .
+
+# The AWS dependency belongs to installations of this project's system.
+
+txing:Installation a owl:Class ;
+    skos:prefLabel "txing system installation"@en ;
+    skos:definition "A deployment of the txing system implemented in this repository for end-to-end operation of rigs and txings."@en ;
+    skos:scopeNote "Every installation requires shared AWS platform infrastructure. An installation must be deployable without any resources dedicated to AWS-hosted rig or txing runtimes."@en ;
+    dcterms:source <../docs/aws.md#bring-up-order>, <https://github.com/mparkachov/txing/issues/230> ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty txing:requiresInfrastructure ;
+        owl:someValuesFrom aws:PlatformInfrastructure
+    ] .
+
+txing:PlatformInfrastructure a owl:Class ;
+    skos:prefLabel "Platform infrastructure"@en ;
+    skos:definition "The shared services that support registration, communication, command delivery and state reporting across an installation."@en .
+
+txing:requiresInfrastructure a owl:ObjectProperty ;
+    skos:prefLabel "requires infrastructure"@en ;
+    skos:definition "Identifies the shared platform infrastructure an installation depends on for end-to-end operation."@en ;
+    rdfs:domain txing:Installation ; rdfs:range txing:PlatformInfrastructure .
+
+# Office and Witness
+
+txing:SystemComponent a owl:Class ;
+    skos:prefLabel "System component"@en ;
+    skos:definition "A named part of the txing system with a defined responsibility across installations."@en ;
+    skos:scopeNote "A component retains its identity across software releases, running processes and user sessions."@en ;
+    dcterms:source <../README.md#sample-implementation-in-this-repo> ;
+    owl:disjointWith txing:Town, txing:Rig, txing:Txing, txing:Capability .
+
+txing:Office a owl:NamedIndividual, txing:SystemComponent ;
+    skos:prefLabel "Office"@en ;
+    skos:definition "The operator and administration application for browsing towns, rigs and txings, inspecting reported readiness and capabilities, and issuing commands."@en ;
+    skos:scopeNote "Office reads named shadows and sends REDCON requests through Sparkplug. Pending commands and viewer connections give no evidence of achieved readiness. A death report disables readiness commands until the next birth."@en ;
+    dcterms:source <../docs/components/office.md#current-transport-split>, <../office/src/sparkplug-model.ts>, <../office/src/capability-state.ts> ;
+    lifecycle:readsProjection lifecycle:rig, lifecycle:device ;
+    redcon:publishesCommand redcon:NCMD.redcon, redcon:DCMD.redcon ;
+    capability:usesPresentation capability:indicator, capability:badge ;
+    owl:differentFrom txing:Witness .
+
+txing:Witness a owl:NamedIndividual, txing:SystemComponent ;
+    skos:prefLabel "Witness"@en ;
+    skos:definition "The platform component that projects Sparkplug reports for rigs and managed txings into the reported state of each subject's sparkplug named shadow."@en ;
+    skos:scopeNote "An AWS IoT rule delivers reports to Witness, currently an AWS Lambda function. The lifecycle publisher supplies the state. Enrollment initializes shadows and supplies the town's static readiness separately."@en ;
+    skos:scopeNote "Witness can independently stop an overdue cloud agent after verifying its assignment. The agent controller owns launch and writes the agent shadow."@en ;
+    dcterms:source <../docs/components/witness.md#responsibilities>, <../docs/components/witness.md#agent-shutdown-watch>, <../docs/sparkplug-lifecycle.md#authority-and-ownership> ;
+    lifecycle:projects lifecycle:rig, lifecycle:device .
+
+# Runtime deployment, execution location and registry representation are independent.
+
+txing:Runtime a owl:Class ;
+    skos:prefLabel "Rig or txing runtime"@en ;
+    skos:definition "Software that implements the behavior of a rig or txing."@en ;
+    skos:scopeNote "A runtime can be deployed before any individual rig or txing is enrolled."@en .
+
+txing:hasRuntime a owl:ObjectProperty ;
+    skos:prefLabel "has runtime"@en ;
+    skos:definition "Links a rig or txing to the software that implements its behavior."@en ;
+    rdfs:domain [ a owl:Class ; owl:unionOf ( txing:Txing txing:Rig ) ] ;
+    rdfs:range txing:Runtime .
+
+txing:deploysRuntime a owl:ObjectProperty ;
+    skos:prefLabel "deploys runtime"@en ;
+    skos:definition "Identifies a rig or txing runtime for which an installation provisions execution resources."@en ;
+    skos:scopeNote "A stopped runtime remains deployed while its resources are provisioned."@en ;
+    rdfs:domain txing:Installation ; rdfs:range txing:Runtime .
+
+txing:HostingEnvironment a owl:Class ;
+    skos:prefLabel "Hosting environment"@en ;
+    skos:definition "An environment that provides computing resources for a rig or txing runtime, such as a local computer or a cloud service."@en .
+
+txing:hostedOn a owl:ObjectProperty ;
+    skos:prefLabel "hosted on"@en ;
+    skos:definition "Identifies the environment where a rig or txing runtime executes."@en ;
+    rdfs:domain txing:Runtime ; rdfs:range txing:HostingEnvironment .
+
+# Optional technical representations
+
+txing:TechnicalRepresentation a owl:Class ;
+    skos:prefLabel "Technical representation"@en ;
+    skos:definition "A record or other object that stands for an entity within a particular system."@en ;
+    skos:scopeNote "A town, rig or txing retains its identity when its representation changes or is removed."@en ;
+    dcterms:source <../README.md#core-idea> ;
+    owl:disjointWith txing:Town, txing:Rig, txing:Txing .
+
+txing:representedBy a owl:ObjectProperty ;
+    skos:prefLabel "represented by"@en ;
+    skos:definition "Links a town, rig or txing to a technical representation of it in a particular system."@en ;
+    skos:scopeNote "A txing or rig can have no representation or use representations in several systems."@en ;
+    rdfs:domain [ a owl:Class ; owl:unionOf ( txing:Town txing:Rig txing:Txing ) ] ;
+    rdfs:range txing:TechnicalRepresentation .
+
+# Commands and reports
+
+txing:CommandIntent a owl:Class ;
+    skos:prefLabel "Command intent"@en ;
+    skos:definition "A request for a txing or rig to reach a desired state. Acceptance alone gives no evidence that the state has been reached."@en ;
+    owl:disjointWith txing:ReportedState .
+
+txing:invokes a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "invokes command"@en ;
+    skos:definition "Identifies the command used to express an intent."@en ;
+    rdfs:domain txing:CommandIntent ; rdfs:range saref:Command .
+
+txing:ReportedState a owl:Class ;
+    skos:prefLabel "Reported state"@en ;
+    skos:definition "A description of a txing or rig based on published evidence interpreted in the context of its lifecycle."@en ;
+    skos:scopeNote "Witness projects Sparkplug reports into the sparkplug named shadow. Office checks the message type before using projected metrics."@en ;
+    rdfs:seeAlso txing:Witness, txing:Office .
+
+txing:subject a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "subject"@en ;
+    skos:definition "Identifies the txing or rig addressed by an intent or described by a report."@en ;
+    rdfs:range [ a owl:Class ; owl:unionOf ( txing:Txing txing:Rig ) ] .
+
+# Sparkplug lifecycle and availability
+
+txing:Device a owl:Class ;
+    skos:prefLabel "Sparkplug device"@en ;
+    skos:definition "A txing participating in the Sparkplug device lifecycle under a rig."@en ;
+    rdfs:subClassOf txing:Txing .
+
+txing:Lifecycle a owl:Class ;
+    skos:prefLabel "Sparkplug lifecycle"@en ;
+    skos:definition "The conventions for establishing availability, updating state, issuing commands and ending a session for a role."@en .
+
+txing:Availability a owl:Class ;
+    skos:prefLabel "Lifecycle availability"@en ;
+    skos:definition "Whether a txing or rig is currently reachable, independently of its degree of readiness."@en .
+
+txing:MessageType a owl:Class ;
+    skos:prefLabel "Sparkplug report message type"@en ;
+    skos:definition "The message category that determines how to interpret the lifecycle and metrics of a Sparkplug report."@en .
+
+# Capability
+
+txing:Capability a owl:Class ;
+    skos:prefLabel "Capability"@en ;
+    skos:definition "A function or data domain that a txing or rig can support and report as available."@en ;
+    skos:scopeNote "The final segment of each capability IRI is its case-sensitive catalog key. Each binding of that capability has exactly one AWS IoT named shadow with this key as its name. The same key is the suffix in capability.<key>."@en ;
+    owl:disjointWith capability:Binding .
+
+# REDCON
+
+txing:REDCON a owl:NamedIndividual, saref:State ;
+    skos:prefLabel "REDCON"@en ;
+    skos:altLabel "Readiness condition"@en ;
+    skos:definition "The readiness state of a town, rig or txing. Towns have a fixed level. Live evidence determines the reported level of a rig or txing."@en ;
+    skos:scopeNote "Every txing supports minimum readiness. Higher levels depend on its type. A report carries no estimate or guarantee of time to readiness. A rig or txing death ends its availability and leaves its readiness undefined."@en .

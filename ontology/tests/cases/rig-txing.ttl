@@ -7,14 +7,14 @@
 <https://txing.dev/ontology/tests/rig-txing> a t:InconsistencyTest ;
     cq:hasCompetencyQuestion "Can a single individual be both a rig and a txing?" ;
     rdfs:comment "Assume a rig. Attempt to classify the same individual as a txing. One conflict refutes that possibility." ;
-    dct:source <https://txing.dev/ontology/core> ;
+    dct:source <https://txing.dev/ontology> ;
     tc:regime tc:RL ;
     t:semantics t:RDF-BASED ;
     tc:given """
-        @prefix core: <https://txing.dev/ontology/core#> .
-        <urn:example:subject> a core:Rig .
+        @prefix txing: <https://txing.dev/ontology/> .
+        <urn:example:subject> a txing:Rig .
     """ ;
     t:premiseOntology """
-        @prefix core: <https://txing.dev/ontology/core#> .
-        <urn:example:subject> a core:Txing .
+        @prefix txing: <https://txing.dev/ontology/> .
+        <urn:example:subject> a txing:Txing .
     """ .

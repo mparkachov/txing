@@ -7,14 +7,14 @@
 <https://txing.dev/ontology/tests/sleep-open> a t:NegativeEntailmentTest ;
     cq:hasCompetencyQuestion "Does REDCON-1 meeting the sleep target follow logically?" ;
     rdfs:comment "Test the REDCON-1 to REDCON-4 relation under open-world rules. Absence from the asserted table alone cannot prohibit it." ;
-    dct:source <https://txing.dev/ontology/redcon> ;
+    dct:source <https://txing.dev/ontology> ;
     tc:regime tc:RL ;
     t:semantics t:RDF-BASED ;
     t:premiseOntology """
-        @prefix red: <https://txing.dev/ontology/redcon#> .
-        red:REDCON-1 a red:Level .
+        @prefix redcon: <https://txing.dev/ontology/redcon/> .
+        redcon:REDCON-1 a redcon:Level .
     """ ;
     t:nonConclusionOntology """
-        @prefix red: <https://txing.dev/ontology/redcon#> .
-        red:REDCON-1 red:meetsTarget red:REDCON-4 .
+        @prefix redcon: <https://txing.dev/ontology/redcon/> .
+        redcon:REDCON-1 redcon:meetsTarget redcon:REDCON-4 .
     """ .

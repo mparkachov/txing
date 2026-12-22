@@ -7,11 +7,11 @@
 <https://txing.dev/ontology/tests/sleep-ask> a mf:QueryEvaluationTest ;
     cq:hasCompetencyQuestion "Is REDCON-1 recorded as meeting REDCON-4?" ;
     rdfs:comment "Ask only about the asserted graph. A false answer does not prove a logical prohibition." ;
-    dct:source <https://txing.dev/ontology/redcon> ;
+    dct:source <https://txing.dev/ontology> ;
     tc:regime tc:Asserted ;
     cq:hasSPARQLUnitTest """
-        PREFIX red: <https://txing.dev/ontology/redcon#>
-        ASK { red:REDCON-1 red:meetsTarget red:REDCON-4 }
+        PREFIX redcon: <https://txing.dev/ontology/redcon/>
+        ASK { redcon:REDCON-1 redcon:meetsTarget redcon:REDCON-4 }
     """ ;
     cq:hasExpectedResult """
         {"head": {}, "boolean": false}

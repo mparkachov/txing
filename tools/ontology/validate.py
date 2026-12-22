@@ -1,34 +1,38 @@
 """Run local txing vocabulary checks. No external ontology resolution."""
 
+from collections import Counter
 from itertools import product
 import sys
 
 import pyshacl
-from rdflib import Graph, Literal, Namespace
+from rdflib import Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, RDFS, SH, SKOS, XSD
 from rdflib.plugins.sparql import prepareQuery
 from rdflib.plugins.sparql.algebra import traverse
 
 from paths import ONTOLOGY, TOOLS
-from vocabulary import BASE, CAP, CORE, LEVELS, RED, SAREF, Invalid, Profile, fail, load, parse
+from vocabulary import (
+    AWS, BASE, CAP, LEVELS, LIFECYCLE, MODULES, RED, SAREF, TXING, Invalid, Profile, fail, load, parse,
+)
 
 SHAPES = "shapes/vocabulary.ttl"
+BINDINGS = "shapes/capability.ttl"
 QUERY = "queries/readiness.rq"
-SHAPE = Namespace(BASE + "shapes#")
+SHAPE = Namespace(BASE + "shapes/")
 # This inventory is independent of the shapes graph. Removing a target or a
 # required property shape must fail even when the remaining graph conforms.
 CLASS_TARGETS = {
     SHAPE.Level: (RED.Level, {RED.code, RED.postureName, RED.color, RDFS.label,
                               SKOS.altLabel, SAREF.isValueOfState}),
-    SHAPE.Capability: (CAP.Capability, {CAP.presentedAs, CAP.requiresEvidence}),
+    SHAPE.Capability: (TXING.Capability, {CAP.presentedAs, CAP.requiresEvidence}),
     SHAPE.Evidence: (CAP.EvidenceKind, {CAP.evidenceFrom}),
-    SHAPE.Message: (CORE.MessageType, {CORE.inLifecycle, CORE.indicates}),
+    SHAPE.Message: (TXING.MessageType, {LIFECYCLE.inLifecycle, LIFECYCLE.indicates}),
 }
 NODE_TARGETS = {
-    SHAPE.DeviceLifecycle: ({CORE.DBIRTH, CORE.DDATA, CORE.DDEATH}, CORE.inLifecycle),
-    SHAPE.RigLifecycle: ({CORE.NBIRTH, CORE.NDATA, CORE.NDEATH}, CORE.inLifecycle),
-    SHAPE.Live: ({CORE.DBIRTH, CORE.DDATA, CORE.NBIRTH, CORE.NDATA}, CORE.indicates),
-    SHAPE.Death: ({CORE.DDEATH, CORE.NDEATH}, CORE.indicates),
+    SHAPE.DeviceLifecycle: ({LIFECYCLE.DBIRTH, LIFECYCLE.DDATA, LIFECYCLE.DDEATH}, LIFECYCLE.inLifecycle),
+    SHAPE.RigLifecycle: ({LIFECYCLE.NBIRTH, LIFECYCLE.NDATA, LIFECYCLE.NDEATH}, LIFECYCLE.inLifecycle),
+    SHAPE.Live: ({LIFECYCLE.DBIRTH, LIFECYCLE.DDATA, LIFECYCLE.NBIRTH, LIFECYCLE.NDATA}, LIFECYCLE.indicates),
+    SHAPE.Death: ({LIFECYCLE.DDEATH, LIFECYCLE.NDEATH}, LIFECYCLE.indicates),
     SHAPE.Agent: ({CAP.agent}, CAP.requiresEvidence),
     SHAPE.Simulation: ({CAP.simulation}, CAP.requiresEvidence),
     SHAPE.Sparkplug: ({CAP.sparkplug}, CAP.requiresEvidence),
@@ -65,7 +69,7 @@ def check_targets(graph, shapes):
         for prop in props:
             path = shapes.value(prop, SH.path)
             if path == SAREF.isValueOfState:
-                if (prop, SH.hasValue, RED.REDCON) not in shapes:
+                if (prop, SH.hasValue, TXING.REDCON) not in shapes:
                     fail(SHAPES, "targets", node, f"expected {path} constraint for REDCON")
             elif (prop, SH.minCount, None) not in shapes or (prop, SH.minCount, Literal(0)) in shapes:
                 fail(SHAPES, "targets", node, f"missing positive minCount on {path}")
@@ -81,20 +85,25 @@ def check_targets(graph, shapes):
             fail(SHAPES, "targets", node, f"expected {count} hasValue constraints on {path}")
 
 
-def check_shapes(root, graph, owners):
-    shapes = parse(root / SHAPES, SHAPES)
-    check_targets(graph, shapes)
+def validate_shapes(graph, shapes, source):
     try:
         ok, report, _ = pyshacl.validate(
             graph, shacl_graph=shapes, meta_shacl=True, inference="none",
             do_owl_imports=False, advanced=False, js=False,
         )
     except Exception as error:
-        fail(SHAPES, "meta-shacl", None, f"could not validate shapes: {error}")
+        fail(source, "meta-shacl", None, f"could not validate shapes: {error}")
     if not isinstance(report, Graph) or not any(
         (node, SH.conforms, Literal(ok)) in report for node in report.subjects(RDF.type, SH.ValidationReport)
     ):
-        fail(SHAPES, "shacl", None, "missing or inconsistent validation report")
+        fail(source, "shacl", None, "missing or inconsistent validation report")
+    return ok, report
+
+
+def check_shapes(root, graph, owners):
+    shapes = parse(root / SHAPES, SHAPES)
+    check_targets(graph, shapes)
+    ok, report = validate_shapes(graph, shapes, SHAPES)
     if not ok:
         violations = []
         for result in report.subjects(RDF.type, SH.ValidationResult):
@@ -108,6 +117,52 @@ def check_shapes(root, graph, owners):
 def local_only(node, source=QUERY):
     if getattr(node, "name", None) in {"ServiceGraphPattern", "DatasetClause"}:
         fail(source, "query", None, "only the local ontology graph may be queried")
+
+
+def check_binding_shapes(root, graph):
+    """Exercise the binding shape without persisting instances in the vocabulary."""
+    shapes = parse(root / BINDINGS, BINDINGS)
+    node = SHAPE.CapabilityBinding
+    paths = {shapes.value(prop, SH.path) for prop in shapes.objects(node, SH.property)}
+    if (set(shapes.subjects(RDF.type, SH.NodeShape)) != {node}
+            or set(shapes.objects(node, SH.targetClass)) != {CAP.Binding}
+            or set(shapes.objects(node, SH.targetSubjectsOf)) != {CAP.kind, CAP.shadow, CAP.boundTo}
+            or not {CAP.kind, CAP.shadow} <= paths or (None, SH.deactivated, None) in shapes):
+        fail(BINDINGS, "targets", node, "expected active capability binding targets and paths")
+    queries = list(shapes.objects(None, SH.select))
+    if len(queries) != 1 or (None, SH.ask, None) in shapes:
+        fail(BINDINGS, "query", node, "expected one local SELECT constraint")
+    try:
+        query = prepareQuery(str(queries[0]))
+        traverse(query.algebra, visitPre=lambda part: local_only(part, BINDINGS))
+    except Invalid:
+        raise
+    except Exception as error:
+        fail(BINDINGS, "query", node, f"invalid shadow name constraint: {error}")
+
+    # Keep the vocabulary free of bindings. Exercise the shape on a copy
+    # with a valid binding and three independent violations.
+    sample = Namespace("urn:example:binding:")
+    data = Graph() + graph
+    for binding, names in [(sample.valid, ["agent"]), (sample.mismatch, ["Agent"]),
+                           (sample.missing, []), (sample.multiple, ["agent", "agent"])]:
+        data.add((binding, RDF.type, CAP.Binding))
+        data.add((binding, CAP.kind, CAP.agent))
+        for i, name in enumerate(names):
+            shadow = URIRef(f"{binding}:shadow:{i}")
+            data.add((binding, CAP.shadow, shadow))
+            data.add((shadow, RDF.type, AWS.NamedShadow))
+            data.add((shadow, AWS.shadowName, Literal(name)))
+    ok, report = validate_shapes(data, shapes, BINDINGS)
+    violations = Counter((report.value(r, SH.focusNode), report.value(r, SH.sourceConstraintComponent))
+                         for r in report.subjects(RDF.type, SH.ValidationResult))
+    expected = Counter({
+        (sample.mismatch, SH.SPARQLConstraintComponent): 1,
+        (sample.missing, SH.MinCountConstraintComponent): 2,  # shadow and shadow name
+        (sample.multiple, SH.MaxCountConstraintComponent): 1,
+    })
+    if ok or violations != expected:
+        fail(BINDINGS, "shacl", node, f"missing {expected - violations}, unexpected {violations - expected}")
 
 
 def check_readiness(tools, graph):
@@ -152,10 +207,11 @@ def main(root=ONTOLOGY, *, tools=TOOLS):
         Profile(graph, owners).check()
         check_shapes(root, graph, owners)
         check_readiness(tools, graph)
+        check_binding_shapes(root, graph)
     except Invalid as error:
         print(error, file=sys.stderr)
         return 1
-    print("PASS: 3 local modules, bounded OWL checks, Meta-SHACL, SHACL and "
+    print(f"PASS: {len(MODULES)} local modules, bounded OWL checks, Meta-SHACL, SHACL and "
           "16 REDCON pairs. Full OWL DL consistency is outside this check.")
     return 0
 

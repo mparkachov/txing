@@ -8,7 +8,7 @@ from pathlib import Path
 from rdflib import Literal
 from rdflib.namespace import RDF, SKOS
 
-from vocabulary import CAP, LEVELS, RED, Profile, load
+from vocabulary import CAP, LEVELS, RED, TXING, Profile, load
 
 
 @dataclass
@@ -23,9 +23,9 @@ class Level:
 def vocabulary(directory: Path):
     graph, owners = load(directory)
     Profile(graph, owners).check()
-    capabilities = {str(term).removeprefix(CAP) for term in graph.subjects(RDF.type, CAP.Capability)}
+    capabilities = {str(term).removeprefix(CAP) for term in graph.subjects(RDF.type, TXING.Capability)}
     if not capabilities:
-        raise ValueError("capabilities.ttl has no capability kinds")
+        raise ValueError("capability.ttl has no capability kinds")
 
     def single(term, prop):
         values = list(graph.objects(term, prop))

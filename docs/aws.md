@@ -14,9 +14,13 @@ package can provide v1 and does not meet the v2 requirement.
 
 ## Native AWS Config
 
+The current txing implementation assumes **one town per AWS account**. To
+deploy another town, select a different AWS account before bringing up its
+infrastructure.
+
 AWS account, credentials, selected profile, and region come from native AWS CLI
-configuration. Verify the operator shell can resolve both before running stack
-recipes:
+configuration. Before running stack recipes, verify the region and confirm
+that the caller's account ID matches the intended town.
 
 ```bash
 aws configure get region
@@ -164,7 +168,9 @@ CloudFormation-managed under `/txing` as leaf parameters such as
 
 `just aws::deploy-town <town-name>` idempotently creates or updates only the
 town thing with ThingType `town` and its `sparkplug` shadow. It prints the
-generated town thing ID.
+generated town thing ID. Enrollment looks up towns by name and does not
+enforce the one-town limit. Reuse the same name on subsequent runs to avoid
+registering a second town in the account.
 
 `just aws::deploy-rig <town-id> <rig-type> <rig-name>` idempotently creates or
 updates only the rig thing with ThingType `raspi` or `cloud` plus the rig

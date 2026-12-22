@@ -146,33 +146,33 @@ def test_enumerated_class_can_be_impossible_even_when_validation_passes(project)
     module = project / "redcon.ttl"
     with module.open("a") as out:
         for n in range(1, 5):
-            print(f":REDCON-{n} a saref:State .", file=out)
+            print(f"redcon:REDCON-{n} a saref:State .", file=out)
         print('''
-:OtherLevel a owl:Class ; rdfs:subClassOf :Level ; owl:disjointWith saref:State ;
+redcon:OtherLevel a owl:Class ; rdfs:subClassOf redcon:Level ; owl:disjointWith saref:State ;
     skos:prefLabel "Other level"@en ; skos:definition "A level outside State."@en .
 ''', file=out)
     assert validate.main(project) == 0
     assert run("modules", project) == f"CONSISTENT, UNSATISFIABLE {RED.OtherLevel}"
 
     # Leave one possible member. Nothing else about the subclass changes.
-    module.write_text(module.read_text().replace(":REDCON-4 a saref:State .", ""))
+    module.write_text(module.read_text().replace("redcon:REDCON-4 a saref:State .", ""))
     assert validate.main(project) == 0
     assert run("modules", project) == "CONSISTENT"
 
 
 @pytest.mark.parametrize(("extra", "message"), [
-    (":Txing owl:complementOf :Rig .", "unsupported"),
-    (":Txing owl:imports <https://example.invalid/> .", "imports"),
-    (":Txing a [", "invalid Turtle"),
+    ("txing:Txing owl:complementOf txing:Rig .", "unsupported"),
+    ("txing:Txing owl:imports <https://example.invalid/> .", "imports"),
+    ("txing:Txing a [", "invalid Turtle"),
 ])
 def test_domain_failures(project, extra, message):
-    with (project / "core.ttl").open("a") as out:
+    with (project / "txing.ttl").open("a") as out:
         print(extra, file=out)
     with pytest.raises(Invalid, match=message):
         run("modules", project)
 
 
 def test_globally_inconsistent_modules(project):
-    with (project / "core.ttl").open("a") as out:
-        print(":device a :Txing, :Rig .", file=out)
+    with (project / "txing.ttl").open("a") as out:
+        print("txing:Office a txing:Txing, txing:Rig .", file=out)
     assert run("modules", project) == "INCONSISTENT"

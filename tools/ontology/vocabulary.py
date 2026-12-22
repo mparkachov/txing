@@ -6,15 +6,21 @@ from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import DCTERMS, OWL, RDF, RDFS, SKOS, XSD
 
 BASE = "https://txing.dev/ontology/"
-CORE = Namespace(BASE + "core#")
+TXING = Namespace(BASE)
+AWS = Namespace(BASE + "aws/")
 CAP = Namespace(BASE + "capability/")
-RED = Namespace(BASE + "redcon#")
+LIFECYCLE = Namespace(BASE + "lifecycle/")
+RED = Namespace(BASE + "redcon/")
 SAREF = Namespace("https://saref.etsi.org/core/")
+ENTRY = "txing"
 MODULES = {
-    "core": (CORE, ()),
-    "capabilities": (CAP, ("core",)),
-    "redcon": (RED, ("core", "capabilities")),
+    ENTRY: TXING,
+    "aws": AWS,
+    "capability": CAP,
+    "lifecycle": LIFECYCLE,
+    "redcon": RED,
 }
+MODULE_IRIS = {name: URIRef(ns.rstrip("/")) for name, ns in MODULES.items()}
 LEVELS = {RED[f"REDCON-{i}"]: i for i in range(1, 5)}
 PROPERTIES = {OWL.ObjectProperty, OWL.DatatypeProperty}
 KINDS = PROPERTIES | {OWL.Ontology, OWL.Class, OWL.NamedIndividual}
@@ -26,11 +32,12 @@ AXIOMS = {
     OWL.DatatypeProperty: {RDFS.domain, RDFS.range},
 }
 UNIONS = {
-    (CORE.representedBy, RDFS.domain): {CORE.Txing, CORE.Rig},
-    (CORE.subject, RDFS.range): {CORE.Txing, CORE.Rig},
-    (CAP.boundTo, RDFS.range): {CORE.Txing, CORE.Rig},
-    **{(prop, RDFS.domain): {CORE.TxingType, CORE.RigType}
-       for prop in (CORE.usesLifecycle, CAP.declares, RED.commandableLevel, RED.rule, RED.transition)},
+    (TXING.representedBy, RDFS.domain): {TXING.Town, TXING.Rig, TXING.Txing},
+    (TXING.hasRuntime, RDFS.domain): {TXING.Txing, TXING.Rig},
+    (TXING.subject, RDFS.range): {TXING.Txing, TXING.Rig},
+    (CAP.boundTo, RDFS.range): {TXING.Txing, TXING.Rig},
+    **{(prop, RDFS.domain): {TXING.TxingType, TXING.RigType}
+       for prop in (LIFECYCLE.usesLifecycle, CAP.declares, RED.commandableLevel, RED.rule, RED.transition)},
 }
 EXTERNAL = {
     **dict.fromkeys(NOTES, OWL.AnnotationProperty),
@@ -40,14 +47,31 @@ EXTERNAL = {
 # Only controlled values belong in the domain graph. Operational individuals
 # and assertions belong in manifests, runtime reports or isolated test data.
 VALUE_CLASSES = {
-    CORE.Lifecycle, CORE.Availability, CORE.MessageType, CAP.Capability,
+    TXING.Lifecycle, TXING.Availability, TXING.MessageType, TXING.Capability, TXING.LinkRole, TXING.SystemComponent,
     CAP.OfficePresentation, CAP.EvidenceKind, RED.Level, SAREF.Command, SAREF.State,
 }
 VALUE_PROPERTIES = {
-    CORE.inLifecycle, CORE.indicates, CAP.presentedAs, CAP.requiresEvidence,
+    LIFECYCLE.projects, LIFECYCLE.readsProjection, LIFECYCLE.projectionCapability,
+    CAP.usesPresentation, CAP.providesLinkRole, RED.requiresTxingLink, RED.publishesCommand,
+    LIFECYCLE.inLifecycle, LIFECYCLE.indicates, CAP.presentedAs, CAP.requiresEvidence,
     CAP.evidenceFrom, RED.code, RED.postureName, RED.color, RED.colorAlias, RED.meetsTarget,
     RED.moreReadyThan, RED.commandFor, SAREF.isValueOfState, SAREF.targets,
 }
+INVERSE_FUNCTIONAL = {AWS.townAccount, LIFECYCLE.projects}
+ENUMERATIONS = {RED.Level: set(LEVELS), TXING.LinkRole: {TXING.watchLink, TXING.actionLink}}
+ONE = Literal(1, datatype=XSD.nonNegativeInteger)
+# Closed list of supported anonymous restrictions. Both the class relationship
+# and the restriction must match, so an unsupported axiom cannot be skipped.
+RESTRICTIONS = {
+    (CAP.Binding, RDFS.subClassOf, CAP.shadow, OWL.minCardinality): ONE,
+    (CAP.Binding, RDFS.subClassOf, CAP.shadow, OWL.maxCardinality): ONE,
+    (TXING.Txing, RDFS.subClassOf, TXING.supportsLinkRole, OWL.hasValue): TXING.watchLink,
+    (TXING.Town, RDFS.subClassOf, AWS.townAccount, OWL.someValuesFrom): AWS.Account,
+    (TXING.Town, RDFS.subClassOf, RED.fixedLevel, OWL.hasValue): RED["REDCON-1"],
+    (TXING.Installation, RDFS.subClassOf, TXING.requiresInfrastructure, OWL.someValuesFrom): AWS.PlatformInfrastructure,
+    (AWS.HostedRuntime, OWL.equivalentClass, TXING.hostedOn, OWL.someValuesFrom): AWS.HostingEnvironment,
+}
+FACETS = {key[3] for key in RESTRICTIONS}
 
 
 class Invalid(ValueError):
@@ -85,15 +109,14 @@ def parse(path: Path, source: str) -> Graph:
 def load(root: Path):
     graph = Graph()
     owners = {}
-    visible = {}
     for path in sorted(root.glob("*.ttl")):
         if path.stem not in MODULES:
             fail(path.name, "module", None, "unexpected module outside the local import map")
-    for name, (namespace, imports) in MODULES.items():
+    for name, namespace in MODULES.items():
         file = f"{name}.ttl"
-        visible[file] = {file} | {f"{dep}.ttl" for dep in imports}
         module = parse(root / file, file)
-        iri = URIRef(BASE + name)
+        iri = MODULE_IRIS[name]
+        imports = [dep for dep in MODULES if dep != ENTRY] if name == ENTRY else []
         expected = {(iri, URIRef((root / f"{dep}.ttl").as_uri())) for dep in imports}
         if set(module.subjects(RDF.type, OWL.Ontology)) != {iri}:
             fail(file, "module", iri, "expected exactly this ontology declaration")
@@ -102,24 +125,29 @@ def load(root: Path):
             fail(file, "imports", iri, f"expected local imports: {names}")
 
         for s in set(module.subjects()):
-            if isinstance(s, URIRef) and s != iri and not s.startswith(namespace):
-                if name != "core" or s not in EXTERNAL:
-                    fail(file, "ownership", s, f"declare terms only under {namespace}")
+            if isinstance(s, URIRef) and s != iri and not (name == ENTRY and s in EXTERNAL):
+                # The root namespace is also the prefix of every domain IRI.
+                local = s.removeprefix(namespace)
+                if (not s.startswith(namespace) or not local or any(c in local for c in "/#?")
+                        or s in MODULE_IRIS.values()):
+                    fail(file, "ownership", s, f"declare terms directly under {namespace}")
+            if s in owners:
+                fail(file, "ownership", s, f"already defined in {owners[s]}")
             owners[s] = file
         graph += module
 
     for term, kind in EXTERNAL.items():
         if set(graph.predicate_objects(term)) != {(RDF.type, kind)}:
-            fail("core.ttl", "reference", term, f"expected external declaration as {kind}")
+            fail("txing.ttl", "reference", term, f"expected external declaration as {kind}")
 
+    # All four imports contribute to one vocabulary. A leaf may refer to a
+    # sibling or the root without importing it back.
     for s, p, o in graph:
         for ref in (p, o):
             if not isinstance(ref, URIRef) or not ref.startswith(BASE):
                 continue
             if ref not in owners:
                 fail(owners[s], "reference", s, f"undefined term {ref}")
-            if owners[ref] not in visible[owners[s]]:
-                fail(owners[s], "imports", s, f"{ref} belongs to unimported module {owners[ref]}")
     return graph, owners
 
 
@@ -151,7 +179,8 @@ class Profile:
                 continue
             types = set(self.g.objects(s, RDF.type))
             for t in types:
-                if t not in KINDS | VALUE_CLASSES | {OWL.Restriction, OWL.AllDifferent, OWL.FunctionalProperty}:
+                if t not in KINDS | VALUE_CLASSES | {OWL.Restriction, OWL.AllDifferent,
+                                                     OWL.FunctionalProperty, OWL.InverseFunctionalProperty}:
                     rule = "catalog" if t in self.owners else "unsupported"
                     self.error(s, rule, f"unexpected type {t}")
             if isinstance(s, BNode):
@@ -163,8 +192,16 @@ class Profile:
             if kind == OWL.NamedIndividual:
                 if not types & VALUE_CLASSES or types - VALUE_CLASSES - {kind}:
                     self.error(s, "catalog", "expected a controlled vocabulary value")
-            elif types - {kind} - ({OWL.FunctionalProperty} if kind in PROPERTIES else set()):
-                self.error(s, "identity", "incompatible declaration types")
+                if TXING.Capability in types and not s.startswith(CAP):
+                    self.error(s, "ownership", f"declare capability keys under {CAP}")
+            else:
+                allowed = {kind}
+                if kind in PROPERTIES:
+                    allowed.add(OWL.FunctionalProperty)
+                if kind == OWL.ObjectProperty:
+                    allowed.add(OWL.InverseFunctionalProperty)
+                if types - allowed:
+                    self.error(s, "identity", "incompatible declaration types")
             for prop in (SKOS.prefLabel, SKOS.definition):
                 labels = list(self.g.objects(s, prop))
                 langs = {v.language.lower() for v in labels if isinstance(v, Literal) and v.language and v.strip()}
@@ -174,8 +211,8 @@ class Profile:
     def statements(self):
         for s, p, o in self.g:
             if isinstance(s, BNode):
-                if p not in {RDF.type, RDF.first, RDF.rest, OWL.oneOf, OWL.unionOf,
-                             OWL.distinctMembers, OWL.onProperty, OWL.maxCardinality}:
+                if p not in FACETS | {RDF.type, RDF.first, RDF.rest, OWL.oneOf, OWL.unionOf,
+                                      OWL.distinctMembers, OWL.onProperty}:
                     rule = "catalog" if p in self.owners else "unsupported"
                     self.error(s, rule, f"unexpected anonymous assertion {p}")
                 continue
@@ -187,8 +224,8 @@ class Profile:
                 if self.kinds[p] == OWL.ObjectProperty and self.kinds.get(o) != OWL.NamedIndividual:
                     self.error(s, "range", f"expected a named individual for {p}, got {o}")
                 continue
-            if p == OWL.equivalentClass and s != RED.Level:
-                self.error(s, "unsupported", "equivalentClass is supported only for the REDCON enumeration")
+            if p == OWL.equivalentClass and s not in ENUMERATIONS and s != AWS.HostedRuntime:
+                self.error(s, "unsupported", "unsupported equivalent class")
             if p not in AXIOMS.get(self.kinds[s], set()):
                 self.error(s, "unsupported", f"unsupported predicate {p} for {self.kinds[s]}")
 
@@ -216,59 +253,80 @@ class Profile:
         return values
 
     def enumerations(self):
-        levels = set(self.g.subjects(RDF.type, RED.Level))
-        if levels != set(LEVELS):
-            fail("redcon.ttl", "enumeration", RED.Level,
-                 f"expected exactly REDCON-1 through REDCON-4, difference: {sorted(levels ^ set(LEVELS))}")
-        equivalents = list(self.g.objects(RED.Level, OWL.equivalentClass))
-        if len(equivalents) != 1:
-            self.error(RED.Level, "enumeration", "expected exactly one equivalentClass enumeration")
-        if self.members(RED.Level, equivalents[0], OWL.oneOf, "enumeration") != levels:
-            self.error(RED.Level, "enumeration", "oneOf must contain exactly the four levels")
+        for cls, required in ENUMERATIONS.items():
+            actual = set(self.g.subjects(RDF.type, cls))
+            if actual != required:
+                self.error(cls, "enumeration", f"unexpected or missing values: {sorted(actual ^ required)}")
+            equivalents = list(self.g.objects(cls, OWL.equivalentClass))
+            if len(equivalents) != 1:
+                self.error(cls, "enumeration", "expected exactly one equivalentClass enumeration")
+            if self.members(cls, equivalents[0], OWL.oneOf, "enumeration") != required:
+                self.error(cls, "enumeration", f"oneOf must contain exactly {sorted(required)}")
 
-        expected = {RED.Level: levels, CAP.Capability: set(self.g.subjects(RDF.type, CAP.Capability))}
+        expected = {RED.Level: set(LEVELS), TXING.Capability: set(self.g.subjects(RDF.type, TXING.Capability))}
         for node in self.g.subjects(RDF.type, OWL.AllDifferent):
-            owner = RED.Level if self.owners[node] == "redcon.ttl" else CAP.Capability
+            owner = RED.Level if self.owners[node] == "redcon.ttl" else TXING.Capability
             values = self.members(owner, node, OWL.distinctMembers, "distinct")
             if len(values) < 2 or values != expected.pop(owner, None):
                 self.error(owner, "distinct", "AllDifferent must list all and only the declared values")
         for missing in expected:
             self.error(missing, "distinct", "missing AllDifferent declaration")
 
+    def restrictions(self):
+        remaining = RESTRICTIONS.copy()
+        for relation in (RDFS.subClassOf, OWL.equivalentClass):
+            for cls, expr in self.g.subject_objects(relation):
+                if relation == OWL.equivalentClass and cls in ENUMERATIONS:
+                    continue
+                if isinstance(expr, URIRef) and relation == RDFS.subClassOf:
+                    if self.kinds.get(expr) != OWL.Class:
+                        self.error(cls, "reference", f"invalid superclass {expr}")
+                    continue
+                rule = "cardinality" if cls == CAP.Binding else "restriction"
+                facets = set(self.g.predicates(expr)) & FACETS
+                if len(facets) != 1 or (expr, RDF.type, OWL.Restriction) not in self.g:
+                    self.error(cls, rule, "expected one supported OWL restriction")
+                facet = facets.pop()
+                self.structure(cls, expr, {RDF.type, OWL.onProperty, facet}, rule)
+                prop = self.g.value(expr, OWL.onProperty)
+                value = self.g.value(expr, facet)
+                expected = remaining.pop((cls, relation, prop, facet), None)
+                if expected is None:
+                    supported = sorted({p for c, _, p, _ in RESTRICTIONS if c == cls})
+                    self.error(cls, rule, f"unexpected or repeated {facet} on {prop}, supported properties: {supported}")
+                if self.kinds.get(prop) != OWL.ObjectProperty or value != expected:
+                    self.error(cls, rule, f"expected {facet} {expected} on object property {prop}, found {value}")
+        for (cls, relation, prop, facet), value in remaining.items():
+            rule = "cardinality" if cls == CAP.Binding else "restriction"
+            self.error(cls, rule, f"missing {relation} restriction {facet} {value} on {prop}")
+
     def classes(self):
         g = self.g
         if (self.kinds.get(CAP.shadow) != OWL.ObjectProperty
-                or (CAP.shadow, RDFS.domain, CAP.CapabilityBinding) not in g
-                or (CAP.shadow, RDFS.range, CORE.NamedShadow) not in g):
-            fail("capabilities.ttl", "cardinality", CAP.shadow,
-                 "expected an object property from cap:CapabilityBinding to core:NamedShadow")
-        for child, parent in g.subject_objects(RDFS.subClassOf):
-            if isinstance(parent, BNode):
-                self.structure(child, parent, {RDF.type, OWL.onProperty, OWL.maxCardinality}, "cardinality")
-                if (child != CAP.CapabilityBinding or (parent, RDF.type, OWL.Restriction) not in g
-                        or g.value(parent, OWL.onProperty) != CAP.shadow
-                        or g.value(parent, OWL.maxCardinality) != Literal(1, datatype=XSD.nonNegativeInteger)):
-                    self.error(child, "cardinality", "only the maximum of one cap:shadow per binding is supported")
-            elif self.kinds.get(parent) != OWL.Class:
-                self.error(child, "reference", f"invalid superclass {parent}")
-        if not any(isinstance(v, BNode) for v in g.objects(CAP.CapabilityBinding, RDFS.subClassOf)):
-            fail("capabilities.ttl", "cardinality", CAP.CapabilityBinding, "missing maximum of one cap:shadow")
+                or (CAP.shadow, RDFS.domain, CAP.Binding) not in g
+                or (CAP.shadow, RDFS.range, AWS.NamedShadow) not in g):
+            fail("capability.ttl", "cardinality", CAP.shadow,
+                 "expected an object property from capability:Binding to aws:NamedShadow")
+        self.restrictions()
+        if (AWS.IoTThing, RDFS.subClassOf, TXING.TechnicalRepresentation) not in g:
+            self.error(AWS.IoTThing, "reference", "expected a subclass of txing:TechnicalRepresentation")
         for s, o in g.subject_objects(OWL.differentFrom):
             if s == o or self.kinds.get(o) != OWL.NamedIndividual:
                 self.error(s, "distinct", f"differentFrom requires a different named individual, got {o}")
         for a, b in (
-            (CORE.device, CORE.rig), (CORE.reachable, CORE.unavailable),
+            (LIFECYCLE.device, LIFECYCLE.rig), (LIFECYCLE.reachable, LIFECYCLE.unavailable),
+            (TXING.watchLink, TXING.actionLink), (TXING.Office, TXING.Witness),
             (CAP.indicator, CAP.badge), (CAP.executionEligibility, CAP.verifiedExecution),
         ):
             if (a, OWL.differentFrom, b) not in g and (b, OWL.differentFrom, a) not in g:
                 self.error(a, "distinct", f"missing differentFrom {b}")
         pairs = set(g.subject_objects(OWL.disjointWith))
         for a, b in (
-            (CORE.Txing, CORE.Rig), (CORE.Txing, CORE.TxingType),
-            (CORE.RigType, CORE.TxingType), (CORE.AwsIoTThing, CORE.Txing),
-            (CORE.AwsIoTThing, CORE.Rig), (CORE.CommandIntent, CORE.ReportedState),
-            (CAP.Capability, CAP.CapabilityBinding), (RED.Level, CORE.MessageType),
-            (RED.Level, CORE.Availability),
+            (TXING.Txing, TXING.Rig), (TXING.Txing, TXING.TxingType),
+            (TXING.RigType, TXING.TxingType), (TXING.TechnicalRepresentation, TXING.Txing),
+            (TXING.TechnicalRepresentation, TXING.Rig), (TXING.CommandIntent, TXING.ReportedState),
+            (TXING.Capability, CAP.Binding), (RED.Level, TXING.MessageType),
+            (RED.Level, TXING.Availability),
         ):
             if (a, b) not in pairs and (b, a) not in pairs:
                 self.error(a, "disjoint", f"missing disjointness with {b}")
@@ -291,7 +349,7 @@ class Profile:
                 continue
             for predicate in (RDFS.domain, RDFS.range):
                 values = list(g.objects(prop, predicate))
-                if predicate == RDFS.domain and prop == CORE.subject and not values:
+                if predicate == RDFS.domain and prop == TXING.subject and not values:
                     continue
                 if len(values) != 1:
                     self.error(prop, "reference", f"expected one {predicate}")
@@ -310,8 +368,17 @@ class Profile:
                     self.error(prop, "reference", f"expected class for {predicate}, got {value}")
 
             functional = (prop, RDF.type, OWL.FunctionalProperty) in g
-            if prop == RED.code and not functional:
-                self.error(prop, "functional", "REDCON code must be a functional property")
+            if prop in {RED.code, RED.fixedLevel, AWS.townAccount, LIFECYCLE.projectionCapability} and not functional:
+                self.error(prop, "functional", "expected a functional property")
+            inverse = (prop, RDF.type, OWL.InverseFunctionalProperty) in g
+            if inverse != (prop in INVERSE_FUNCTIONAL):
+                self.error(prop, "functional", f"expected inverse functionality = {prop in INVERSE_FUNCTIONAL}")
+            if inverse:
+                for obj in set(g.objects(None, prop)):
+                    subjects = sorted(set(g.subjects(prop, obj)))
+                    if len(subjects) > 1:
+                        names = ", ".join(f"{s} ({self.owners[s]})" for s in subjects)
+                        self.error(prop, "functional", f"multiple asserted owners of {obj}: {names}")
             for s in set(g.subjects(prop)):
                 objects = set(g.objects(s, prop))
                 if functional and len(objects) > 1:

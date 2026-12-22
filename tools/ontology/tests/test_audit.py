@@ -142,14 +142,22 @@ def test_current_vocabulary_and_stable_finding_identity(tree, capsys):
     second = run(tree, capsys)
     for report in (first, second):
         for key in ("office", "readme"):
-            assert f"[{key}.public.1] https://txing.dev/ontology/redcon#REDCON-1" in report
+            assert f"[{key}.public.1] https://txing.dev/ontology/redcon/REDCON-1" in report
         assert "New name" in report and "Hot Rig" in report
     assert f"{OFFICE}:2 " in first and f"{OFFICE}:4 " in second
 
 
+def test_capability_class_and_keys_have_different_owners(tree, capsys):
+    change(tree, MANIFEST, '"simulation"]', '"invented"]')
+    report = run(tree, capsys)
+    assert "[manifest.capability.virtual-quad] https://txing.dev/ontology/Capability" in report
+    assert "ontology/capability.ttl" in report
+    assert "ontology/capabilities.ttl" not in report
+
+
 def test_english_labels_and_new_color_alias(tree, capsys):
     change(tree, "ontology/redcon.ttl", '"Hot Rig"@en', '"Hot Rig"@en, "Chaud"@fr')
-    change(tree, "ontology/redcon.ttl", ':color "Red"', ':color "Red" ; :colorAlias "Scarlet"')
+    change(tree, "ontology/redcon.ttl", 'redcon:color "Red"', 'redcon:color "Red" ; redcon:colorAlias "Scarlet"')
     change(tree, OFFICE, "'Red'", "'Scarlet'")
     assert "CLEAN" in run(tree, capsys)
 
@@ -170,8 +178,12 @@ def test_english_labels_and_new_color_alias(tree, capsys):
     (INDEX, "Named-Shadow Capabilities", "Capabilities"),
     (INDEX, "`town`", "`virtual-quad`"),
     (GUIDE, "- `virtual-quad`:", "* virtual-quad ="),
-    ("ontology/redcon.ttl", ':color "Red"', ':color "Red" , "Pink"'),
-    ("ontology/redcon.ttl", ":code 2", ":code 1"),
+    ("ontology/redcon.ttl", 'redcon:color "Red"', 'redcon:color "Red" , "Pink"'),
+    ("ontology/redcon.ttl", "redcon:code 2", "redcon:code 1"),
+    ("ontology/txing.ttl", "<lifecycle.ttl>, ", ""),
+    ("ontology/aws.ttl", "txing:TechnicalRepresentation", "txing:Undefined"),
+    ("ontology/capability.ttl", "aws:NamedShadow", "aws:UnknownShadow"),
+    ("ontology/lifecycle.ttl", "capability:sparkplug", "capability:missing"),
 ])
 def test_incomplete(tree, capsys, name, old, new):
     change(tree, name, old, new)

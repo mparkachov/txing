@@ -7,13 +7,13 @@
 <https://txing.dev/ontology/tests/shadow-aliases> a t:PositiveEntailmentTest ;
     cq:hasCompetencyQuestion "What follows if one binding has two shadow names?" ;
     rdfs:comment "Two IRIs may name the same shadow. A maximum of one forces equality when both names are used on this binding." ;
-    dct:source <https://txing.dev/ontology/capabilities> ;
+    dct:source <https://txing.dev/ontology> ;
     tc:regime tc:RL ;
     t:semantics t:RDF-BASED ;
     t:premiseOntology """
-        @prefix cap: <https://txing.dev/ontology/capability/> .
-        <urn:example:binding> a cap:CapabilityBinding ;
-            cap:shadow <urn:example:a>, <urn:example:b> .
+        @prefix capability: <https://txing.dev/ontology/capability/> .
+        <urn:example:binding> a capability:Binding ;
+            capability:shadow <urn:example:a>, <urn:example:b> .
     """ ;
     t:conclusionOntology """
         @prefix owl: <http://www.w3.org/2002/07/owl#> .

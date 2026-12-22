@@ -1,0 +1,253 @@
+@prefix txing:      <https://txing.dev/ontology/> .
+@prefix aws:        <https://txing.dev/ontology/aws/> .
+@prefix capability: <https://txing.dev/ontology/capability/> .
+@prefix dcterms:    <http://purl.org/dc/terms/> .
+@prefix owl:        <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs:       <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix skos:       <http://www.w3.org/2004/02/skos/core#> .
+@prefix xsd:        <http://www.w3.org/2001/XMLSchema#> .
+
+<https://txing.dev/ontology/capability> a owl:Ontology ;
+    skos:prefLabel "txing capability"@en ;
+    skos:definition "Advisory vocabulary for what a txing or rig supports, what it reports and what Office can show."@en ;
+    dcterms:source <../docs/sparkplug-lifecycle.md>, <../docs/components/office.md> .
+
+# Types declare capabilities. Each binding belongs to a particular txing or rig.
+
+capability:declares a owl:ObjectProperty ;
+    skos:prefLabel "declares capability"@en ;
+    skos:definition "Records support for a capability at the type level. A declaration gives no guarantee of current availability or participation in readiness selection."@en ;
+    rdfs:domain [ a owl:Class ; owl:unionOf ( txing:TxingType txing:RigType ) ] ;
+    rdfs:range txing:Capability .
+
+capability:providesLinkRole a owl:ObjectProperty ;
+    skos:prefLabel "provides link role"@en ;
+    skos:definition "Identifies a communication role that a connectivity capability can provide for a txing."@en ;
+    skos:scopeNote "A link can also use a transport with no dedicated capability key. Live video uses the action link, while the video capability describes the service carried over it."@en ;
+    dcterms:source <../README.md#the-two-links>, <../devices/mac/README.md> ;
+    rdfs:domain txing:Capability ; rdfs:range txing:LinkRole .
+
+capability:Binding a owl:Class ;
+    skos:prefLabel "Capability binding"@en ;
+    skos:definition "The association of one txing or rig with one capability kind declared by its type and exactly one AWS IoT named shadow for that capability."@en ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty capability:shadow ;
+        owl:minCardinality "1"^^xsd:nonNegativeInteger
+    ], [
+        a owl:Restriction ;
+        owl:onProperty capability:shadow ;
+        owl:maxCardinality "1"^^xsd:nonNegativeInteger
+    ] .
+
+capability:boundTo a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "bound to"@en ;
+    skos:definition "Identifies the txing or rig that provides the capability in this binding."@en ;
+    rdfs:domain capability:Binding ;
+    rdfs:range [ a owl:Class ; owl:unionOf ( txing:Txing txing:Rig ) ] .
+
+capability:kind a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "capability kind"@en ;
+    skos:definition "Identifies the shared capability represented by a binding."@en ;
+    rdfs:domain capability:Binding ; rdfs:range txing:Capability .
+
+capability:shadow a owl:ObjectProperty ;
+    skos:prefLabel "corresponding named shadow"@en ;
+    skos:definition "Links each binding to the AWS IoT named shadow on the Thing representing its owner. The aws:shadowName must exactly match the catalog key of the binding's capability:kind."@en ;
+    skos:scopeNote "For example, every binding of capability:power has a shadow named power, even when power is unavailable. The device catalog also requires a schema and a default payload for each shadow."@en ;
+    dcterms:source <../shared/aws/python/src/aws/device_catalog.py>, <../shared/aws/python/src/aws_admin/enlist_txing.py> ;
+    rdfs:seeAlso <shapes/capability.ttl> ;
+    rdfs:domain capability:Binding ; rdfs:range aws:NamedShadow .
+
+capability:dependsOn a owl:ObjectProperty ;
+    skos:prefLabel "depends on capability"@en ;
+    skos:definition "Links a capability binding to another binding whose availability is a prerequisite for its own."@en ;
+    skos:scopeNote "A dependency can vary by owner and controller. It does not impose a universal order on capability kinds."@en ;
+    rdfs:domain capability:Binding ; rdfs:range capability:Binding .
+
+# A report is an observation about a binding. Many reports can describe it over time.
+
+capability:AvailabilityReport a owl:Class ;
+    skos:prefLabel "Capability availability report"@en ;
+    skos:definition "A reported capability.<key> Boolean for one binding in a live Sparkplug session."@en ;
+    rdfs:subClassOf txing:ReportedState .
+
+capability:forBinding a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "reports on binding"@en ;
+    skos:definition "Identifies the capability binding whose availability was sampled."@en ;
+    rdfs:domain capability:AvailabilityReport ; rdfs:range capability:Binding .
+
+capability:available a owl:DatatypeProperty, owl:FunctionalProperty ;
+    skos:prefLabel "reported available"@en ;
+    skos:definition "The explicit Boolean value of the availability metric at the time of the report."@en ;
+    skos:scopeNote "A missing or invalid metric leaves availability unverified. An explicit false reports inactivity."@en ;
+    rdfs:domain capability:AvailabilityReport ; rdfs:range xsd:boolean .
+
+# Office interprets evidence. These are categories of evidence and presentation,
+# independent of any particular report, running process or UI session.
+
+capability:OfficePresentation a owl:Class ;
+    skos:prefLabel "Office capability presentation"@en ;
+    skos:definition "The visual representation Office uses for a declared capability."@en ;
+    dcterms:source <../docs/components/office.md>, <../office/src/capability-state.ts> .
+
+capability:usesPresentation a owl:ObjectProperty ;
+    skos:prefLabel "uses capability presentation"@en ;
+    skos:definition "Identifies a visual representation a component uses to show declared capabilities based on the evidence required for each kind."@en ;
+    dcterms:source <../docs/components/office.md#current-transport-split> ;
+    rdfs:domain txing:SystemComponent ; rdfs:range capability:OfficePresentation .
+
+capability:indicator a owl:NamedIndividual, capability:OfficePresentation ;
+    skos:prefLabel "REDCON indicator"@en ;
+    skos:definition "The shared display of lifecycle availability and current readiness. It is gray when the txing or rig is unavailable."@en ;
+    owl:differentFrom capability:badge .
+
+capability:badge a owl:NamedIndividual, capability:OfficePresentation ;
+    skos:prefLabel "Capability badge"@en ;
+    skos:definition "The Office status display for an individual declared capability, derived from the evidence that applies to that kind."@en .
+
+capability:presentedAs a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "presented in Office as"@en ;
+    skos:definition "Identifies the Office representation of this capability kind."@en ;
+    rdfs:domain txing:Capability ; rdfs:range capability:OfficePresentation .
+
+capability:EvidenceKind a owl:Class ;
+    skos:prefLabel "Kind of evidence"@en ;
+    skos:definition "A category of evidence Office evaluates when interpreting a capability."@en .
+
+capability:requiresEvidence a owl:ObjectProperty ;
+    skos:prefLabel "requires evidence in Office"@en ;
+    skos:definition "Identifies evidence required for a positive indication in Office. All listed requirements apply within a live lifecycle."@en ;
+    rdfs:domain txing:Capability ; rdfs:range capability:EvidenceKind .
+
+capability:evidenceFrom a owl:ObjectProperty ;
+    skos:prefLabel "evidence from capability shadow"@en ;
+    skos:definition "Identifies the capability whose named shadow Office reads for this kind of evidence about the same txing or rig."@en ;
+    rdfs:domain capability:EvidenceKind ; rdfs:range txing:Capability .
+
+capability:liveReadiness a owl:NamedIndividual, capability:EvidenceKind ;
+    skos:prefLabel "Live readiness evidence"@en ;
+    capability:evidenceFrom capability:sparkplug ;
+    skos:definition "A valid readiness value in a live Sparkplug projection after checking its message type."@en .
+
+capability:reportedAvailability a owl:NamedIndividual, capability:EvidenceKind ;
+    skos:prefLabel "Positive availability report"@en ;
+    capability:evidenceFrom capability:sparkplug ;
+    skos:definition "The current Sparkplug projection reports true for this capability."@en .
+
+capability:executionEligibility a owl:NamedIndividual, capability:EvidenceKind ;
+    skos:prefLabel "Agent execution eligibility"@en ;
+    capability:evidenceFrom capability:sparkplug ;
+    skos:definition "The agent capability is declared and the current Sparkplug projection reports capability.agent=true based on device readiness."@en ;
+    skos:scopeNote "Eligibility permits activation. An explicit false revokes it, and missing evidence cannot establish it."@en ;
+    owl:differentFrom capability:verifiedExecution .
+
+capability:verifiedExecution a owl:NamedIndividual, capability:EvidenceKind ;
+    skos:prefLabel "Verified agent execution"@en ;
+    capability:evidenceFrom capability:agent ;
+    skos:definition "The agent shadow identifies a running assignment with current lifecycle verification and an unexpired activation deadline."@en ;
+    skos:scopeNote "For simulated execution the corresponding simulator session must also be current."@en ;
+    dcterms:source <../docs/contracts/agent-shadow.md#device-and-office-boundaries> .
+
+capability:freshSession a owl:NamedIndividual, capability:EvidenceKind ;
+    skos:prefLabel "Fresh simulation session"@en ;
+    capability:evidenceFrom capability:simulation ;
+    skos:definition "The simulation shadow identifies the matching session and its validity deadline has not passed."@en .
+
+# Capability kinds. The set can grow independently of the four REDCON levels.
+
+capability:sparkplug a owl:NamedIndividual, txing:Capability ;
+    skos:prefLabel "Sparkplug availability"@en ;
+    skos:definition "The lifecycle channel through which a txing or rig reports readiness and capability availability and receives commands."@en ;
+    capability:presentedAs capability:indicator ;
+    capability:requiresEvidence capability:liveReadiness .
+
+capability:ble a owl:NamedIndividual, txing:Capability ;
+    skos:prefLabel "BLE connectivity"@en ;
+    skos:definition "A confirmed Bluetooth Low Energy GATT session supporting device state reads and commands. Advertisements alone establish only discovery."@en ;
+    dcterms:source <../README.md#operating-posture> ;
+    capability:providesLinkRole txing:watchLink ;
+    capability:presentedAs capability:badge ;
+    capability:requiresEvidence capability:reportedAvailability .
+
+capability:thread a owl:NamedIndividual, txing:Capability ;
+    skos:prefLabel "Thread connectivity"@en ;
+    skos:definition "Validated device communication over CoAP on a Thread network."@en ;
+    dcterms:source <../devices/tbot/README.md> ;
+    capability:providesLinkRole txing:watchLink ;
+    capability:presentedAs capability:badge ;
+    capability:requiresEvidence capability:reportedAvailability .
+
+capability:sqs a owl:NamedIndividual, txing:Capability ;
+    skos:prefLabel "SQS watch link"@en ;
+    skos:definition "Delivery of queued work to a cloud runtime through Amazon SQS."@en ;
+    dcterms:source <../devices/cloud-mcu/README.md> ;
+    capability:providesLinkRole txing:watchLink ;
+    capability:presentedAs capability:badge ;
+    capability:requiresEvidence capability:reportedAvailability .
+
+capability:power a owl:NamedIndividual, txing:Capability ;
+    skos:prefLabel "Power"@en ;
+    skos:definition "The power function exposed by a device, such as a switched supply or battery telemetry."@en ;
+    skos:scopeNote "The meaning of active power depends on the function. Power availability alone cannot determine readiness."@en ;
+    capability:presentedAs capability:badge ;
+    capability:requiresEvidence capability:reportedAvailability .
+
+capability:board a owl:NamedIndividual, txing:Capability ;
+    skos:prefLabel "Board runtime"@en ;
+    skos:definition "The device-side computing runtime that hosts local services and reports its own readiness."@en ;
+    capability:presentedAs capability:badge ;
+    capability:requiresEvidence capability:reportedAvailability .
+
+capability:mcp a owl:NamedIndividual, txing:Capability ;
+    skos:prefLabel "MCP service"@en ;
+    skos:definition "A device service exposing tools through the Model Context Protocol."@en ;
+    capability:presentedAs capability:badge ;
+    capability:requiresEvidence capability:reportedAvailability .
+
+capability:mavlink a owl:NamedIndividual, txing:Capability ;
+    skos:prefLabel "MAVLink service"@en ;
+    skos:definition "A service providing telemetry and control communication with a MAVLink peer."@en ;
+    capability:presentedAs capability:badge ;
+    capability:requiresEvidence capability:reportedAvailability .
+
+capability:video a owl:NamedIndividual, txing:Capability ;
+    skos:prefLabel "Live video"@en ;
+    skos:definition "The ability of a video producer to supply live media, independent of any one viewer's connection."@en ;
+    capability:presentedAs capability:badge ;
+    capability:requiresEvidence capability:reportedAvailability .
+
+capability:weather a owl:NamedIndividual, txing:Capability ;
+    skos:prefLabel "Weather measurements"@en ;
+    skos:definition "A device function that samples and reports environmental conditions."@en ;
+    capability:presentedAs capability:badge ;
+    capability:requiresEvidence capability:reportedAvailability .
+
+capability:simulation a owl:NamedIndividual, txing:Capability ;
+    skos:prefLabel "Simulation"@en ;
+    skos:definition "A simulator session providing the behavior of a virtual device."@en ;
+    capability:presentedAs capability:badge ;
+    capability:requiresEvidence capability:reportedAvailability, capability:freshSession .
+
+capability:agent a owl:NamedIndividual, txing:Capability ;
+    skos:prefLabel "Agent"@en ;
+    skos:definition "Support for a cloud agent to operate on behalf of the device. Its availability metric expresses eligibility for execution."@en ;
+    skos:scopeNote "Eligibility follows device readiness. Agent startup and execution do not gate physical readiness."@en ;
+    dcterms:source <../docs/contracts/agent-shadow.md#device-and-office-boundaries> ;
+    capability:presentedAs capability:badge ;
+    capability:requiresEvidence capability:executionEligibility, capability:verifiedExecution .
+
+capability:ecs a owl:NamedIndividual, txing:Capability ;
+    skos:prefLabel "ECS task service"@en ;
+    skos:definition "Support for running tasks in Amazon Elastic Container Service."@en ;
+    skos:scopeNote "The declaration can coexist with a false availability metric even when the power function is active."@en ;
+    capability:presentedAs capability:badge ;
+    capability:requiresEvidence capability:reportedAvailability .
+
+# Keep these kinds distinct without closing the vocabulary to future additions.
+[] a owl:AllDifferent ; owl:distinctMembers (
+    capability:sparkplug capability:ble capability:thread capability:sqs
+    capability:power capability:board capability:mcp capability:mavlink
+    capability:video capability:weather capability:simulation
+    capability:agent capability:ecs
+) .

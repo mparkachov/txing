@@ -7,13 +7,13 @@
 <https://txing.dev/ontology/tests/agent-evidence> a mf:QueryEvaluationTest ;
     cq:hasCompetencyQuestion "Which evidence and sources are required for an agent badge?" ;
     rdfs:comment "Return every recorded evidence and source pair for agent. A positive eligibility report alone cannot verify execution." ;
-    dct:source <https://txing.dev/ontology/capabilities> ;
+    dct:source <https://txing.dev/ontology> ;
     tc:regime tc:Asserted ;
     cq:hasSPARQLUnitTest """
-        PREFIX cap: <https://txing.dev/ontology/capability/>
+        PREFIX capability: <https://txing.dev/ontology/capability/>
         SELECT ?evidence ?source WHERE {
-            cap:agent cap:requiresEvidence ?evidence .
-            ?evidence cap:evidenceFrom ?source .
+            capability:agent capability:requiresEvidence ?evidence .
+            ?evidence capability:evidenceFrom ?source .
         }
         ORDER BY ?evidence ?source
     """ ;

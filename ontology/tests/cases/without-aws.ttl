@@ -7,16 +7,16 @@
 <https://txing.dev/ontology/tests/without-aws> a t:ConsistencyTest ;
     cq:hasCompetencyQuestion "Can a txing exist without an AWS IoT Thing?" ;
     rdfs:comment "Test one txing with an explicit zero maximum on representedBy. Omitting an edge alone would leave the question open." ;
-    dct:source <https://txing.dev/ontology/core> ;
+    dct:source <https://txing.dev/ontology> ;
     tc:regime tc:RL ;
     t:semantics t:RDF-BASED ;
     t:premiseOntology """
-        @prefix core: <https://txing.dev/ontology/core#> .
+        @prefix txing: <https://txing.dev/ontology/> .
         @prefix owl: <http://www.w3.org/2002/07/owl#> .
         @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
-        <urn:example:subject> a core:Txing, [
+        <urn:example:subject> a txing:Txing, [
             a owl:Restriction ;
-            owl:onProperty core:representedBy ;
+            owl:onProperty txing:representedBy ;
             owl:maxCardinality "0"^^xsd:nonNegativeInteger
         ] .
     """ .

@@ -10,17 +10,23 @@ Adopting the vocabulary as authoritative requires a separate decision.
 
 ## Knowledge boundary
 
-The ontology lives in Git as three Turtle modules. Each answers a different
-question about the same system.
+Coding agents are the primary audience. The single local entry point is
+[txing.ttl](../ontology/txing.ttl). Its ontology IRI is
+`https://txing.dev/ontology`. It imports the four other modules by relative
+filename. Each contributes definitions to the same graph and can refer to
+any other module in that graph. Only the entry point declares imports.
 
-| Module under `ontology/` | Imports | Questions it answers |
-| --- | --- | --- |
-| `core.ttl` | None | How does a txing differ from its type, its coordinating rig and its optional AWS IoT Thing representation? What are lifecycle, availability, command intent, reported state and named shadows? |
-| `capabilities.ttl` | Core | Which capability kinds exist? How does a declaration relate to availability, dependencies, shadow ownership and presentation in Office? |
-| `redcon.ttl` | Core and capabilities | What does each readiness level mean? How do prerequisites, commands, transitions, reports and convergence relate? |
+| Prefix and file | Definitions |
+| --- | --- |
+| [txing:](../ontology/txing.ttl) | Shared concepts including towns, rigs, txings, links, Office, Witness, command intent and reported state |
+| [aws:](../ontology/aws.ttl) | Accounts, infrastructure, hosting, IoT registry entries and named shadows |
+| [capability:](../ontology/capability.ttl) | Capability kinds, bindings, declarations, dependencies and Office evidence |
+| [lifecycle:](../ontology/lifecycle.ttl) | Sparkplug roles, message types, availability and shadow projection |
+| [redcon:](../ontology/redcon.ttl) | Readiness levels, reporting rules, commands, transitions and convergence |
 
-Keep [ontology/](../ontology/) limited to Turtle files and its
-[justfile](../ontology/justfile). Only the top-level Turtle modules form
+Keep [ontology/](../ontology/) limited to Turtle files, its
+[naming guide](../ontology/AGENTS.md) and [justfile](../ontology/justfile).
+Only the top-level Turtle modules form
 the domain graph. Load `shapes/` for validation, `tests/cases/` for
 competency tests, `tests/reason/` for isolated OWL DL controls and optional
 `views/` for visualization separately.
@@ -36,9 +42,7 @@ network retrieval during validation.
 Each public term has one owning module, a stable IRI under
 `https://txing.dev/ontology/`, an English preferred label and a definition.
 Use alternative labels for synonyms, scope notes for qualifications and
-source references for traceability. Preserve identifiers such as
-`https://txing.dev/ontology/redcon#REDCON-4` and
-`https://txing.dev/ontology/capability/agent` across file reorganizations.
+source references for traceability.
 Future guides can link to the owning Turtle file and quote the term IRI.
 This keeps the reference meaningful across line changes and label edits.
 
@@ -48,6 +52,64 @@ Fixed vocabulary values may be individuals. The initial capability kinds are
 assignments, per-type rules and transitions, Thing IDs, deployment parameters
 and observations stay in their owning sources. The audit reads these facts
 temporarily. It never maintains a second catalog or queries live AWS state.
+
+### Slash IRIs and file ownership
+
+[Decision #228](https://github.com/mparkachov/txing/issues/228) adopts slash
+IRIs and strict namespace-to-file ownership for public txing terms. Append
+`/` and one case-sensitive local name to the owning module's ontology IRI.
+The [prefix table](../ontology/AGENTS.md#find-a-definition) gives the base
+for each module. The root prefix `txing:` expands to `https://txing.dev/ontology/`.
+Domain prefixes add one segment, as in `https://txing.dev/ontology/capability/`.
+
+Declare each term exactly once in `ontology/<prefix>.ttl` on a line starting
+with `prefix:LocalName a `. Other modules can reference it using the same
+spelling. For example, `txing.ttl` owns `txing:Capability` and
+`capability.ttl` owns `capability:agent`. The [loader](../tools/ontology/vocabulary.py)
+checks each file before merging its triples. Moving a declaration to another
+file with its IRI unchanged fails validation even if the merged graph is identical.
+
+From a clean checkout, a coding agent must be able to find one declaration
+and its definition with one local search per example. Use the prefix as the
+filename stem, for example `rg -n -A 6 '^lifecycle:NDEATH a ' ontology/lifecycle.ttl`.
+The [discovery tests](../tools/ontology/tests/test_validation.py) check the
+declaration, owner and expanded IRI. Reading the source requires no generated
+viewer, network access, database, query engine or reasoner.
+
+| Starting point | Search for | Public IRI |
+| --- | --- | --- |
+| `Txing` | `txing:Txing` | `https://txing.dev/ontology/Txing` |
+| `capability.agent` | `capability:agent` | `https://txing.dev/ontology/capability/agent` |
+| `REDCON-2` | `redcon:REDCON-2` | `https://txing.dev/ontology/redcon/REDCON-2` |
+| `NDEATH` | `lifecycle:NDEATH` | `https://txing.dev/ontology/lifecycle/NDEATH` |
+
+Both `…/capability#agent` and `…/capability/agent` allow the same local
+lookup with an explicit prefix. The difference matters for web links. A
+browser requests the shared document for a hash IRI, leaving the fragment
+on the client. A slash IRI sends the full term path to the server, so a
+future publisher can route each term to its own browser view or redirect
+RDF clients to a shared module document. This flexibility requires HTTP
+routing when we publish. It requires no per-term source files. See
+[W3C guidance on hash and 303 URIs](https://www.w3.org/TR/cooluris/).
+Publication remains separate from local discovery.
+
+### Compatibility with the previous draft
+
+Reordering definitions within a module or editing labels preserves identity.
+Changing the namespace or local name requires a developer-approved IRI
+migration. Update Turtle references, SHACL shapes, SPARQL queries, competency
+cases, tools and guidance together. Review external links and saved queries
+separately. The ontology provides no automatic aliases for former IRIs.
+
+Of the 96 public terms in [the previous draft](https://github.com/mparkachov/txing/commit/8932c4755de55449c574aae60493bd55deb4dc34),
+33 retained their IRIs and 63 changed. The table uses paths relative to
+`https://txing.dev/ontology/`. Keep the old local name unless a rename is shown.
+
+| Previous path | Destination |
+| --- | --- |
+| `core#` | The 16 shared terms use `txing:`. The 14 lifecycle values and properties use `lifecycle:`. The three AWS terms are `aws:IoTThing` (formerly `AwsIoTThing`), `aws:NamedShadow` and `aws:shadowOf`. |
+| `redcon#` | `REDCON` becomes `txing:REDCON`. The other 27 terms use `redcon:`, with `level` renamed to `ruleLevel`. The class remains `redcon:Level`. |
+| `capability/` | `Capability` becomes `txing:Capability` and `CapabilityBinding` becomes `capability:Binding`. The remaining 33 IRIs are unchanged. |
 
 ## Distinctions the graph must preserve
 
@@ -61,14 +123,14 @@ standardization. A reported level describes current capabilities. It carries
 no estimate or guarantee of time to readiness. REDCON-3 can persist during
 normal operation, so a report alone cannot establish that a device is booting.
 
-Use the hyphenated name as the IRI fragment and as both the English
-`skos:prefLabel` and `rdfs:label`. For example, `red:REDCON-1` has the
-label `REDCON-1` and integer `red:code` 1. The [naming test](../ontology/tests/cases/redcon-names.ttl)
+Use the hyphenated name as the final IRI path segment and as both the English
+`skos:prefLabel` and `rdfs:label`. For example, `redcon:REDCON-1` has the
+label `REDCON-1` and integer `redcon:code` 1. The [naming test](../ontology/tests/cases/redcon-names.ttl)
 checks all four mappings. Update any external queries using the former
 draft fragments `#R1` through `#R4` to the corresponding new IRIs.
 
-The same test checks the txing posture (`red:postureName`) for each code.
-The public name (`skos:altLabel`) and color (`red:color`) remain separate.
+The same test checks the txing posture (`redcon:postureName`) for each code.
+The public name (`skos:altLabel`) and color (`redcon:color`) remain separate.
 For REDCON-1 the posture is Full readiness, the public name is Hot Rig
 and the color is Red. [Office](../office/src/sparkplug-model.ts) currently
 formats the same code as `REDCON 1`. The two spellings identify the same level.
@@ -89,10 +151,10 @@ the behavior of any one controller to all devices.
 
 **Capability evidence.** A type can declare a capability that never
 participates in a readiness rule. A capability binding associates a
-capability kind with its owner and has at most one corresponding named
-shadow. The [device catalog](../shared/aws/python/src/aws/device_catalog.py)
+capability kind with its owner and has exactly one named shadow with the
+same case-sensitive key as the capability. The [device catalog](../shared/aws/python/src/aws/device_catalog.py)
 currently requires a same-named shadow contract for every declared device
-capability. That stronger requirement belongs to the catalog audit.
+capability. The audit checks the catalog contract separately.
 
 **Presentation.** Office represents Sparkplug availability through the
 REDCON indicator. A reported `agent` capability describes eligibility.
@@ -123,8 +185,8 @@ Running a single Turtle case bypasses pytest.
 ### Required validation scope
 
 The [module checker](../tools/ontology/vocabulary.py) parses each domain module
-separately with RDFLib. It checks the three ontology IRIs, local import
-map, namespace ownership, references visible through those imports and a
+separately with RDFLib. It checks the five ontology IRIs, the local import
+map, direct namespace ownership, references in the merged graph and a
 single declaration kind per public IRI. Each preferred label and definition
 must be nonempty, language-tagged and unique per language, including English.
 Only fixed vocabulary individuals and their approved assertions are allowed.
@@ -134,10 +196,11 @@ The checker applies a bounded set of rules to **explicit assertions**.
 
 | Form | Required check |
 | --- | --- |
-| Enumeration and identity | `red:Level` is equivalent to an `owl:oneOf` list containing exactly `red:REDCON-1` through `red:REDCON-4`. Separate `owl:AllDifferent` lists cover the levels and all declared capability kinds. Check explicit `owl:differentFrom` pairs, including eligibility and verified execution. |
-| Class relationships | Follow named `rdfs:subClassOf` links and reject classes or values classified under both sides of a disjoint pair. Preserve the declared role, type, state and readiness distinctions. Check each shared domain or range union against either txing and rig or their types. |
-| Properties | Check explicit domain and range membership for vocabulary facts. Supported data ranges are integer, string and Boolean. Functional properties allow at most one asserted value per subject. Each REDCON IRI must carry its assigned integer code and matching English labels. |
-| Cardinality | Require the `owl:maxCardinality` restriction of one on `cap:shadow` for `cap:CapabilityBinding`. This checks the schema. Actual shadow mappings belong to the catalog audit. |
+| Enumeration and identity | `redcon:Level` is equivalent to an `owl:oneOf` list containing exactly `redcon:REDCON-1` through `redcon:REDCON-4`. `txing:LinkRole` enumerates watch and action. Separate `owl:AllDifferent` lists cover the levels and all declared capability kinds. Check explicit `owl:differentFrom` pairs, including eligibility and verified execution. |
+| Class relationships | Follow named `rdfs:subClassOf` links and reject classes or values classified under both sides of a disjoint pair. Preserve the declared role, type, state and readiness distinctions. Check each declared domain or range union against the roles permitted for that property. |
+| Properties | Check explicit domain and range membership for vocabulary facts. Supported data ranges are integer, string and Boolean. Functional properties allow at most one asserted value per subject. Inverse-functional properties limit each town account and lifecycle projection to one asserted owner. Each REDCON IRI must carry its assigned integer code and matching English labels. |
+| Cardinality | Require both minimum and maximum cardinality one on `capability:shadow` for `capability:Binding`. Actual shadow mappings belong to the catalog audit. |
+| Other restrictions | Match the explicit `owl:hasValue` and `owl:someValuesFrom` restrictions for watch support, town account and readiness, installation infrastructure and AWS-hosted runtimes. Reject unrecognized forms. |
 
 [pySHACL](https://github.com/RDFLib/pySHACL) runs Meta-SHACL on the
 [shapes](../ontology/shapes/vocabulary.ttl) and SHACL Core on the merged
@@ -146,6 +209,12 @@ checked independently. The shapes cover level metadata, message lifecycles
 and availability, Office presentation and evidence requirements. Death
 indicates unavailability. Agent execution needs distinct evidence of
 eligibility and a verified run. Simulation needs a fresh session.
+
+The [binding shape](../ontology/shapes/capability.ttl) targets instances
+that stay outside the vocabulary. The check runs it separately against
+temporary bindings with matching and case-mismatched names, a missing shadow
+and two distinct shadows. The expected report checks both cardinality and
+the local SPARQL name constraint.
 
 The [SPARQL query](../tools/ontology/queries/readiness.rq) returns one row per
 live report and target, with separate Booleans for target satisfaction and
@@ -163,7 +232,7 @@ possible unstated facts and agreement with runtime sources open.
 
 ### OWL DL tests
 
-The full `just ontology::test` suite checks the three working-tree modules
+The full `just ontology::test` suite checks the five working-tree modules
 together under [OWL 2 Direct Semantics](https://www.w3.org/TR/owl2-direct-semantics/#Inference_Problems).
 [pyHermiT](https://pypi.org/project/pyHermiT/) and
 [pyowl-core](https://pypi.org/project/pyowl-core/) are required test
@@ -254,8 +323,8 @@ only the locked project and the local source files.
 Use the closest saved case as a template. Each file has one case IRI
 `https://txing.dev/ontology/tests/<filename without .ttl>`. Put the original
 question in `cq:hasCompetencyQuestion`, the interpretation and assumptions
-in `rdfs:comment`, and the tested ontology IRI in `dct:source`. The loader
-checks the three modules and selects the named one and its local imports.
+in `rdfs:comment`, and `<https://txing.dev/ontology>` in `dct:source`. The loader
+checks the complete graph from the same entry point as validation and audit.
 The question and comment have no effect on entailment.
 
 | Case type | Input, expectation and scope |
@@ -286,13 +355,13 @@ for review and do not constitute a complete proof trace.
 
 ### Test-driven example
 
-The range of [core:manages](../ontology/core.ttl) independently specifies
+The range of [txing:manages](../ontology/txing.ttl) independently specifies
 that a managed subject is a txing. In a disposable copy of
 [managed.ttl](../ontology/tests/cases/managed.ttl), use the reversed premise
-`<urn:example:subject> core:manages <urn:example:rig>`. The positive
+`<urn:example:subject> txing:manages <urn:example:rig>`. The positive
 entailment test fails with `REFUTED` because the subject is now the managing
 rig. Change only that premise to
-`<urn:example:rig> core:manages <urn:example:subject>`. The same expectation
+`<urn:example:rig> txing:manages <urn:example:subject>`. The same expectation
 passes with `ENTAILED`. The suite exercises both directions and keeps the
 corrected case. The domain ontology stays unchanged.
 
@@ -323,15 +392,15 @@ Never derive a regression expectation from the observed result alone.
    and then proposes the additional type. Together they assert
 
    ```turtle
-   @prefix core: <https://txing.dev/ontology/core#> .
-   <urn:example:subject> a core:Rig, core:Txing .
+   @prefix txing: <https://txing.dev/ontology/> .
+   <urn:example:subject> a txing:Rig, txing:Txing .
    ```
 
 3. Give the answer in plain language with the actual result, relevant IRIs,
    supporting axioms or query bindings, source locations and a reproducible
    case. Explain any limits of the selected engine. In this example OWL RL
    detects a conflict only when both types are asserted together. The axiom
-   `core:Txing owl:disjointWith core:Rig` rules out a single individual being both.
+   `txing:Txing owl:disjointWith txing:Rig` rules out a single individual being both.
    The verdict is `INCONSISTENT`. The regression passes because it expected
    that conflict. The answer to the possibility question is no.
 
@@ -346,7 +415,7 @@ For a logical assertion, distinguish proof, refutation and an open question.
 Non-entailment alone does not establish the opposite. An empty query result
 only describes the queried graph. For example, the seven asserted REDCON
 target pairs allow an [exact table check](../ontology/tests/cases/targets.ttl).
-The absence of `red:REDCON-1 red:meetsTarget red:REDCON-4`
+The absence of `redcon:REDCON-1 redcon:meetsTarget redcon:REDCON-4`
 alone cannot prove an OWL prohibition. Likewise, a test of the shadow limit
 must establish that the two proposed shadows are distinct. With two IRIs
 alone, [the maximum can force equality](../ontology/tests/cases/shadow-aliases.ttl).
@@ -394,8 +463,8 @@ repository. JSON contents and runtime behavior are outside its scope.
 
 Office's literal `redconDescriptors` record uses `postureName` for the
 English public name (`skos:altLabel`). The README table separately names
-the technical call (`skos:prefLabel`) and posture (`red:postureName`).
-Each color shown must match `red:color` or a declared `red:colorAlias`.
+the technical call (`skos:prefLabel`) and posture (`redcon:postureName`).
+Each color shown must match `redcon:color` or a declared `redcon:colorAlias`.
 The guides use one bullet list per linked section. Capability order is
 immaterial. The comparison excludes `town` and the [rig types](../shared/aws/python/src/aws/type_catalog.py)
 `raspi`, `cloud` and `local`. Update the readers and their regression cases

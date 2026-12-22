@@ -7,12 +7,13 @@
 <https://txing.dev/ontology/tests/with-aws> a t:ConsistencyTest ;
     cq:hasCompetencyQuestion "Can a txing have an AWS representation?" ;
     rdfs:comment "Propose one txing with a distinct registry entry. Representation does not equate their identities." ;
-    dct:source <https://txing.dev/ontology/core> ;
+    dct:source <https://txing.dev/ontology> ;
     tc:regime tc:RL ;
     t:semantics t:RDF-BASED ;
     t:premiseOntology """
-        @prefix core: <https://txing.dev/ontology/core#> .
-        <urn:example:subject> a core:Txing ;
-            core:representedBy <urn:example:entry> .
-        <urn:example:entry> a core:AwsIoTThing .
+        @prefix aws: <https://txing.dev/ontology/aws/> .
+        @prefix txing: <https://txing.dev/ontology/> .
+        <urn:example:subject> a txing:Txing ;
+            txing:representedBy <urn:example:entry> .
+        <urn:example:entry> a aws:IoTThing .
     """ .

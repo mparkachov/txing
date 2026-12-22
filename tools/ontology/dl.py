@@ -97,6 +97,10 @@ def expected_axioms(graph):
             return owl.ObjectOneOf(list(members(node, OWL.oneOf)))
         if kind == OWL.Restriction:
             prop = named(take(node, OWL.onProperty))
+            if (node, OWL.someValuesFrom, None) in graph:
+                return owl.ObjectSomeValuesFrom(prop, named(take(node, OWL.someValuesFrom)))
+            if (node, OWL.hasValue, None) in graph:
+                return owl.ObjectHasValue(prop, named(take(node, OWL.hasValue)))
             for predicate, constructor in ((OWL.minCardinality, owl.ObjectMinCardinality),
                                            (OWL.maxCardinality, owl.ObjectMaxCardinality)):
                 if (node, predicate, None) in graph:
@@ -118,6 +122,8 @@ def expected_axioms(graph):
         data = isinstance(subject, owl.DataProperty)
         if p == RDF.type and o == OWL.FunctionalProperty:
             yield (owl.FunctionalDataProperty if data else owl.FunctionalObjectProperty)(subject)
+        elif p == RDF.type and o == OWL.InverseFunctionalProperty:
+            yield owl.InverseFunctionalObjectProperty(subject)
         elif p == RDF.type:
             yield owl.ClassAssertion(named(o), subject)
         elif p == RDFS.subClassOf:

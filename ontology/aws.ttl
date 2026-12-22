@@ -1,0 +1,80 @@
+@prefix txing:      <https://txing.dev/ontology/> .
+@prefix aws:        <https://txing.dev/ontology/aws/> .
+@prefix dcterms:    <http://purl.org/dc/terms/> .
+@prefix owl:        <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs:       <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix skos:       <http://www.w3.org/2004/02/skos/core#> .
+@prefix xsd:        <http://www.w3.org/2001/XMLSchema#> .
+
+<https://txing.dev/ontology/aws> a owl:Ontology ;
+    skos:prefLabel "txing AWS"@en ;
+    skos:definition "The shared AWS platform infrastructure required by the current txing system and the optional use of AWS to host rig and txing runtimes."@en .
+
+# Town account and shared platform services
+
+aws:Account a owl:Class ;
+    skos:prefLabel "AWS account"@en ;
+    skos:definition "An administrative boundary for resources and permissions in AWS."@en ;
+    dcterms:source <../docs/aws.md#native-aws-config> ;
+    owl:disjointWith txing:Town, aws:IoTThing .
+
+aws:townAccount a owl:ObjectProperty, owl:FunctionalProperty, owl:InverseFunctionalProperty ;
+    skos:prefLabel "dedicated town account"@en ;
+    skos:definition "Identifies the single AWS account dedicated to a town. Distinct towns must use distinct accounts."@en ;
+    skos:scopeNote "Account separation is a deployment requirement. Town enrollment records the town as an AWS IoT Thing in the selected account."@en ;
+    dcterms:source <../docs/aws.md#bring-up-order>, <../shared/aws/python/src/aws_admin/enlist_txing.py> ;
+    rdfs:domain txing:Town ; rdfs:range aws:Account .
+
+aws:PlatformInfrastructure a owl:Class ;
+    skos:prefLabel "AWS platform infrastructure"@en ;
+    skos:definition "The AWS services and shared txing components that support an installation, including AWS IoT Core, the registry, named shadows, IoT rules, Witness and the type catalog."@en ;
+    skos:scopeNote "An installation with only physical rigs and txings still depends on these services. Witness projects Sparkplug reports into shadows regardless of where the reporting runtimes execute."@en ;
+    dcterms:source <../docs/aws.md#bring-up-order>, <../docs/components/witness.md#responsibilities>, <../docs/components/rig.md#runtime-contract> ;
+    rdfs:subClassOf txing:PlatformInfrastructure .
+
+# Optional hosting of rigs and txings
+
+aws:HostingEnvironment a owl:Class ;
+    skos:prefLabel "AWS hosting environment"@en ;
+    skos:definition "An environment in AWS that provides compute resources for the runtime of a rig or txing."@en ;
+    skos:scopeNote "Deployment must allow operators to omit this environment while retaining AWS platform infrastructure. Leaving a deployed runtime idle still requires its hosting resources."@en ;
+    dcterms:source <https://github.com/mparkachov/txing/issues/230> ;
+    rdfs:subClassOf txing:HostingEnvironment .
+
+aws:HostedRuntime a owl:Class ;
+    skos:prefLabel "AWS-hosted rig or txing runtime"@en ;
+    skos:definition "A rig or txing runtime that executes in an AWS hosting environment."@en ;
+    skos:scopeNote "These implementations currently support testing and simulation. Their purpose can change without changing their role as rigs or txings."@en ;
+    dcterms:source <../devices/cloud-mcu/README.md>, <../docs/virtual-quadcopter-architecture.md#component-ownership> ;
+    rdfs:subClassOf txing:Runtime ;
+    owl:equivalentClass [
+        a owl:Restriction ;
+        owl:onProperty txing:hostedOn ;
+        owl:someValuesFrom aws:HostingEnvironment
+    ] .
+
+# Registry representation and state
+
+aws:IoTThing a owl:Class ;
+    skos:prefLabel "AWS IoT Thing"@en ;
+    skos:definition "An entry in the AWS IoT Core registry that represents a device or logical entity."@en ;
+    skos:scopeNote "txing:representedBy links a town, rig or txing to its registry entry. Registration alone does not determine where a runtime executes."@en ;
+    dcterms:source <https://docs.aws.amazon.com/iot/latest/developerguide/iot-thing-management.html> ;
+    rdfs:subClassOf txing:TechnicalRepresentation .
+
+aws:NamedShadow a owl:Class ;
+    skos:prefLabel "Named shadow"@en ;
+    skos:definition "An AWS IoT state document identified by an AWS IoT Thing and a shadow name."@en ;
+    skos:scopeNote "A stored report can outlive the session that produced it. Its presence alone cannot establish current availability."@en ;
+    dcterms:source <https://docs.aws.amazon.com/iot/latest/developerguide/iot-device-shadows.html> .
+
+aws:shadowOf a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "shadow of"@en ;
+    skos:definition "Identifies the AWS IoT Thing within which the shadow name is scoped."@en ;
+    rdfs:domain aws:NamedShadow ; rdfs:range aws:IoTThing .
+
+aws:shadowName a owl:DatatypeProperty, owl:FunctionalProperty ;
+    skos:prefLabel "Shadow name"@en ;
+    skos:definition "The name that identifies a named shadow within one AWS IoT Thing."@en ;
+    skos:scopeNote "Different AWS IoT Things can each have a shadow with the same name."@en ;
+    rdfs:domain aws:NamedShadow ; rdfs:range xsd:string .

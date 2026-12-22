@@ -6,7 +6,7 @@ project := repo / "tools/ontology"
 export TMPDIR := repo / "tmp"
 export UV_CACHE_DIR := TMPDIR / "uv-ontology"
 
-# Validate the three checked-in modules against the txing rules.
+# Validate txing.ttl and its local imports against the txing rules.
 check:
     mkdir -p "$TMPDIR"
     uv run --locked --no-dev --directory "{{project}}" python -m validate

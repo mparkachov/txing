@@ -7,14 +7,14 @@
 <https://txing.dev/ontology/tests/managed> a t:PositiveEntailmentTest ;
     cq:hasCompetencyQuestion "Must a subject managed by a rig be a txing?" ;
     rdfs:comment "For an arbitrary managed subject, infer its class from the range of manages. No explicit txing type is given." ;
-    dct:source <https://txing.dev/ontology/core> ;
+    dct:source <https://txing.dev/ontology> ;
     tc:regime tc:RL ;
     t:semantics t:RDF-BASED ;
     t:premiseOntology """
-        @prefix core: <https://txing.dev/ontology/core#> .
-        <urn:example:rig> core:manages <urn:example:subject> .
+        @prefix txing: <https://txing.dev/ontology/> .
+        <urn:example:rig> txing:manages <urn:example:subject> .
     """ ;
     t:conclusionOntology """
-        @prefix core: <https://txing.dev/ontology/core#> .
-        <urn:example:subject> a core:Txing .
+        @prefix txing: <https://txing.dev/ontology/> .
+        <urn:example:subject> a txing:Txing .
     """ .

@@ -85,7 +85,7 @@ In that kind of system, a human operator is just one sample caller among many. C
 
 Current functional decision:
 
-- `town` is the top-level management namespace and the Sparkplug group id.
+- `town` is the top-level management namespace and the Sparkplug group ID. The current implementation assumes [one dedicated AWS account per town](./docs/aws.md#native-aws-config).
 - `rig` is the always-on regional coordinator and the Sparkplug edge node.
 - `txing` is the field device and the Sparkplug device.
 - One physical `txing` includes both the MCU watch layer and the board action layer.

@@ -8,12 +8,18 @@ Keep it short: durable technical details live in focused docs and subproject
 
 - Follow `POLICY.md` for execution policy, ambiguity handling, escalation,
   approval gates, milestone discipline, and completion behavior.
-- Across the repository, consult [core](ontology/core.ttl) for txings, types,
-  rigs, lifecycle, commands and shadows, [capabilities](ontology/capabilities.ttl)
-  for declarations, availability and Office evidence, and
-  [REDCON](ontology/redcon.ttl) for readiness and transitions when working
-  with those concepts. These terms are advisory. Follow existing contracts
+- Across the repository, consult [txing](ontology/txing.ttl) for shared concepts
+  and the relevant [AWS](ontology/aws.ttl), [capability](ontology/capability.ttl),
+  [lifecycle](ontology/lifecycle.ttl) or [REDCON](ontology/redcon.ttl) module.
+  Each prefix [identifies one owning file](ontology/AGENTS.md#find-a-definition).
+  These terms are advisory. Follow existing contracts
   and surface disagreements with term IRIs and source locations for a developer.
+- Distinguish a coding agent working in this repository, the [txing agent
+  runtime](docs/components/agent.md) and the [capability kind](ontology/capability.ttl)
+  `capability:agent`. The metric `capability.agent=true` signals eligibility.
+  Follow `capability:verifiedExecution` for evidence of a running assignment.
+  If “agent” is ambiguous and the distinction affects the task, ask which
+  meaning is intended.
 - Before editing `ontology/` or `tools/ontology/`, read the
   [authoring guide](tools/ontology/AGENTS.md) and
   [ontology architecture](docs/ontology-architecture.md).

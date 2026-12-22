@@ -1,16 +1,14 @@
-@prefix :        <https://txing.dev/ontology/redcon#> .
-@prefix cap:     <https://txing.dev/ontology/capability/> .
-@prefix core:    <https://txing.dev/ontology/core#> .
-@prefix dcterms: <http://purl.org/dc/terms/> .
-@prefix owl:     <http://www.w3.org/2002/07/owl#> .
-@prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
-@prefix saref:   <https://saref.etsi.org/core/> .
-@prefix skos:    <http://www.w3.org/2004/02/skos/core#> .
-@prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+@prefix txing:      <https://txing.dev/ontology/> .
+@prefix redcon:     <https://txing.dev/ontology/redcon/> .
+@prefix lifecycle:  <https://txing.dev/ontology/lifecycle/> .
+@prefix dcterms:    <http://purl.org/dc/terms/> .
+@prefix owl:        <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs:       <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix saref:      <https://saref.etsi.org/core/> .
+@prefix skos:       <http://www.w3.org/2004/02/skos/core#> .
+@prefix xsd:        <http://www.w3.org/2001/XMLSchema#> .
 
-# Imports are relative to this document so the checkout works offline.
 <https://txing.dev/ontology/redcon> a owl:Ontology ;
-    owl:imports <core.ttl>, <capabilities.ttl> ;
     skos:prefLabel "txing REDCON"@en ;
     skos:definition "Advisory vocabulary for readiness, command intent, transitions and convergence in txing."@en ;
     dcterms:source <../README.md#operating-posture>, <../docs/sparkplug-lifecycle.md#current-redcon-semantics> ;
@@ -18,181 +16,205 @@
 
 # Readiness and convergence
 
-:REDCON a owl:NamedIndividual, saref:State ;
-    skos:prefLabel "REDCON"@en ;
-    skos:altLabel "Readiness condition"@en ;
-    skos:definition "The readiness of a reachable txing or rig to perform work. Current evidence determines its reported level."@en ;
-    skos:scopeNote "Every txing supports minimum readiness. Higher levels depend on its type. A report carries no estimate or guarantee of time to readiness. Death ends availability and leaves readiness undefined."@en .
-
-:Level a owl:Class ;
+redcon:Level a owl:Class ;
     skos:prefLabel "REDCON level"@en ;
     skos:definition "One of four ordered values of REDCON. A lower numeric code indicates greater readiness."@en ;
     skos:scopeNote "The names and ordering reflect the concept of readiness in U.S. Army FM 71-1, Appendix E, Figure E-1. REDCON-1 and REDCON-2 denote full alert, REDCON-3 reduced alert and REDCON-4 minimum alert. The txing criteria describe available capabilities and imply no formal compliance with the manual."@en ;
     dcterms:source <https://www.globalsecurity.org/military/library/policy/army/fm/71-1/711apxef.htm> ;
     rdfs:subClassOf saref:StateValue ;
-    owl:disjointWith core:MessageType, core:Availability ;
-    owl:equivalentClass [ a owl:Class ; owl:oneOf ( :REDCON-1 :REDCON-2 :REDCON-3 :REDCON-4 ) ] .
+    owl:disjointWith txing:MessageType, txing:Availability ;
+    owl:equivalentClass [
+        a owl:Class ;
+        owl:oneOf ( redcon:REDCON-1 redcon:REDCON-2 redcon:REDCON-3 redcon:REDCON-4 )
+    ] .
 
-[] a owl:AllDifferent ; owl:distinctMembers ( :REDCON-1 :REDCON-2 :REDCON-3 :REDCON-4 ) .
+[] a owl:AllDifferent ; owl:distinctMembers (
+    redcon:REDCON-1 redcon:REDCON-2 redcon:REDCON-3 redcon:REDCON-4
+) .
 
-:code a owl:DatatypeProperty, owl:FunctionalProperty ;
+redcon:code a owl:DatatypeProperty, owl:FunctionalProperty ;
     skos:prefLabel "REDCON code"@en ;
-    skos:definition "The integer that identifies a level in a Sparkplug redcon metric or command."@en ;
-    rdfs:domain :Level ; rdfs:range xsd:integer .
+    skos:definition "The integer that identifies a level in a Sparkplug metric, command or static town shadow."@en ;
+    rdfs:domain redcon:Level ; rdfs:range xsd:integer .
 
-:postureName a owl:DatatypeProperty, owl:FunctionalProperty ;
+redcon:postureName a owl:DatatypeProperty, owl:FunctionalProperty ;
     skos:prefLabel "Operating posture name"@en ;
     skos:definition "The name txing uses for the operating posture associated with a readiness level."@en ;
     dcterms:source <../README.md#operating-posture> ;
-    rdfs:domain :Level ; rdfs:range xsd:string .
+    rdfs:domain redcon:Level ; rdfs:range xsd:string .
 
-:color a owl:DatatypeProperty, owl:FunctionalProperty ;
+redcon:color a owl:DatatypeProperty, owl:FunctionalProperty ;
     skos:prefLabel "Indicator color"@en ;
     skos:definition "The Office color for a live REDCON level."@en ;
-    rdfs:domain :Level ; rdfs:range xsd:string .
+    rdfs:domain redcon:Level ; rdfs:range xsd:string .
 
-:colorAlias a owl:DatatypeProperty ;
+redcon:colorAlias a owl:DatatypeProperty ;
     skos:prefLabel "Alternative color name"@en ;
     skos:definition "Another name in the documentation for the same indicator color."@en ;
-    rdfs:domain :Level ; rdfs:range xsd:string .
+    rdfs:domain redcon:Level ; rdfs:range xsd:string .
 
-:moreReadyThan a owl:ObjectProperty ;
+redcon:moreReadyThan a owl:ObjectProperty ;
     skos:prefLabel "more ready than"@en ;
     skos:definition "Orders two levels by strictly greater readiness, independent of which commands a txing or rig accepts."@en ;
-    rdfs:domain :Level ; rdfs:range :Level .
+    rdfs:domain redcon:Level ; rdfs:range redcon:Level .
 
-:meetsTarget a owl:ObjectProperty ;
+redcon:meetsTarget a owl:ObjectProperty ;
     skos:prefLabel "meets target"@en ;
     skos:definition "Relates a live reported level to each requested level it satisfies. Targets 1 through 3 accept equal or greater readiness. Sleep requires exactly 4."@en ;
     skos:scopeNote "Office cannot establish convergence when either the report or the target is missing."@en ;
     dcterms:source <../office/src/sparkplug-model.ts> ;
-    rdfs:domain :Level ; rdfs:range :Level .
+    rdfs:domain redcon:Level ; rdfs:range redcon:Level .
+
+redcon:requiresTxingLink a owl:ObjectProperty ;
+    skos:prefLabel "requires txing link"@en ;
+    skos:definition "Identifies a link role that must be usable for a txing to report this readiness level."@en ;
+    skos:scopeNote "This relationship applies only to txings. Type-specific rules determine the evidence needed at each level. Other links may remain active."@en ;
+    dcterms:source <../README.md#operating-posture> ;
+    rdfs:domain redcon:Level ; rdfs:range txing:LinkRole .
 
 # Both label conventions expose the same readiness name. skos:altLabel
 # gives the public name. The two relations list every positive pair.
 
-:REDCON-4 a owl:NamedIndividual, :Level ;
-    saref:isValueOfState :REDCON ;
-    :code 4 ; rdfs:label "REDCON-4"@en ; skos:prefLabel "REDCON-4"@en ;
-    :postureName "Minimum readiness" ; skos:altLabel "Cold Camp"@en ;
-    :color "Green" ;
-    skos:definition "The txing or rig remains reachable for commands while its main work is suspended. The watch link can still carry small reports."@en ;
-    :meetsTarget :REDCON-4 .
+redcon:REDCON-4 a owl:NamedIndividual, redcon:Level ;
+    saref:isValueOfState txing:REDCON ;
+    redcon:code 4 ; rdfs:label "REDCON-4"@en ; skos:prefLabel "REDCON-4"@en ;
+    redcon:postureName "Minimum readiness" ; skos:altLabel "Cold Camp"@en ;
+    redcon:color "Green" ;
+    skos:definition "The txing or rig remains reachable for commands while its main work is suspended. A txing's watch link can still carry small reports."@en ;
+    redcon:requiresTxingLink txing:watchLink ;
+    redcon:meetsTarget redcon:REDCON-4 .
 
-:REDCON-3 a owl:NamedIndividual, :Level ;
-    saref:isValueOfState :REDCON ;
-    :code 3 ; rdfs:label "REDCON-3"@en ; skos:prefLabel "REDCON-3"@en ;
-    :postureName "Reduced readiness" ; skos:altLabel "Torch-Up"@en ;
-    :color "Yellow" ;
+redcon:REDCON-3 a owl:NamedIndividual, redcon:Level ;
+    saref:isValueOfState txing:REDCON ;
+    redcon:code 3 ; rdfs:label "REDCON-3"@en ; skos:prefLabel "REDCON-3"@en ;
+    redcon:postureName "Reduced readiness" ; skos:altLabel "Torch-Up"@en ;
+    redcon:color "Yellow" ;
     skos:definition "The action layer has power. Services needed for local control may be unavailable."@en ;
     skos:scopeNote "A device may report this posture during startup or sustain it during normal operation. It implies no transition to a higher level."@en ;
-    :moreReadyThan :REDCON-4 ;
-    :meetsTarget :REDCON-3 .
+    redcon:moreReadyThan redcon:REDCON-4 ;
+    redcon:meetsTarget redcon:REDCON-3 .
 
-:REDCON-2 a owl:NamedIndividual, :Level ;
-    saref:isValueOfState :REDCON ;
-    :code 2 ; rdfs:label "REDCON-2"@en ; skos:prefLabel "REDCON-2"@en ;
-    :postureName "Operational readiness" ; skos:altLabel "Ember Watch"@en ;
-    :color "Orange" ; :colorAlias "Amber" ;
+redcon:REDCON-2 a owl:NamedIndividual, redcon:Level ;
+    saref:isValueOfState txing:REDCON ;
+    redcon:code 2 ; rdfs:label "REDCON-2"@en ; skos:prefLabel "REDCON-2"@en ;
+    redcon:postureName "Operational readiness" ; skos:altLabel "Ember Watch"@en ;
+    redcon:color "Orange" ; redcon:colorAlias "Amber" ;
     skos:definition "Local processing and control are available. Full remote interaction, including live video, may still be unavailable."@en ;
-    :moreReadyThan :REDCON-3, :REDCON-4 ;
-    :meetsTarget :REDCON-2, :REDCON-3 .
+    redcon:moreReadyThan redcon:REDCON-3, redcon:REDCON-4 ;
+    redcon:meetsTarget redcon:REDCON-2, redcon:REDCON-3 .
 
-:REDCON-1 a owl:NamedIndividual, :Level ;
-    saref:isValueOfState :REDCON ;
-    :code 1 ; rdfs:label "REDCON-1"@en ; skos:prefLabel "REDCON-1"@en ;
-    :postureName "Full readiness" ; skos:altLabel "Hot Rig"@en ;
-    :color "Red" ;
-    skos:definition "The action link and the services required for full live interaction or active rig operation are ready."@en ;
-    :moreReadyThan :REDCON-2, :REDCON-3, :REDCON-4 ;
-    :meetsTarget :REDCON-1, :REDCON-2, :REDCON-3 .
+redcon:REDCON-1 a owl:NamedIndividual, redcon:Level ;
+    saref:isValueOfState txing:REDCON ;
+    redcon:code 1 ; rdfs:label "REDCON-1"@en ; skos:prefLabel "REDCON-1"@en ;
+    redcon:postureName "Full readiness" ; skos:altLabel "Hot Rig"@en ;
+    redcon:color "Red" ;
+    skos:definition "Full readiness. A txing has its action link and services ready for live interaction. A rig is ready for full operation. A town assumes AWS platform availability."@en ;
+    redcon:requiresTxingLink txing:actionLink ;
+    redcon:moreReadyThan redcon:REDCON-2, redcon:REDCON-3, redcon:REDCON-4 ;
+    redcon:meetsTarget redcon:REDCON-1, redcon:REDCON-2, redcon:REDCON-3 .
+
+# Town readiness is independent of rig and txing lifecycles.
+
+redcon:fixedLevel a owl:ObjectProperty, owl:FunctionalProperty ;
+    skos:prefLabel "Fixed REDCON level"@en ;
+    skos:definition "The readiness level assigned to a town by the management model. Every town has REDCON-1."@en ;
+    skos:scopeNote "Enrollment stores code 1 in the town's static sparkplug shadow outside Witness projection. This value expresses an availability assumption. It gives no evidence about AWS service health or the readiness of any rig or txing."@en ;
+    dcterms:source <../docs/sparkplug-lifecycle.md#shadow-projection-model>, <../shared/aws/python/src/aws/sparkplug_shadow.py> ;
+    rdfs:domain txing:Town ; rdfs:range redcon:Level .
 
 # Command kinds, permission, intent and observation
 
-:commandFor a owl:ObjectProperty ;
+redcon:publishesCommand a owl:ObjectProperty ;
+    skos:prefLabel "publishes REDCON command"@en ;
+    skos:definition "Identifies a Sparkplug command kind a component can publish to request a readiness level for a rig or managed txing."@en ;
+    skos:scopeNote "The target type determines which levels are commandable. A published request expresses intent. Reported state establishes convergence."@en ;
+    dcterms:source <../docs/components/office.md#current-transport-split>, <../office/src/sparkplug-command.ts> ;
+    rdfs:domain txing:SystemComponent ; rdfs:range saref:Command .
+
+redcon:commandFor a owl:ObjectProperty ;
     skos:prefLabel "command for lifecycle"@en ;
     skos:definition "Identifies the Sparkplug lifecycle addressed by a REDCON command kind."@en ;
-    rdfs:domain saref:Command ; rdfs:range core:Lifecycle .
+    rdfs:domain saref:Command ; rdfs:range txing:Lifecycle .
 
-:DCMD.redcon a owl:NamedIndividual, saref:Command ;
+redcon:DCMD.redcon a owl:NamedIndividual, saref:Command ;
     skos:prefLabel "DCMD.redcon"@en ;
     skos:definition "The Sparkplug command to request a target level for a managed device."@en ;
-    saref:targets :REDCON ; :commandFor core:device .
+    saref:targets txing:REDCON ; redcon:commandFor lifecycle:device .
 
-:NCMD.redcon a owl:NamedIndividual, saref:Command ;
+redcon:NCMD.redcon a owl:NamedIndividual, saref:Command ;
     skos:prefLabel "NCMD.redcon"@en ;
     skos:definition "The Sparkplug command to request a target level for the rig itself."@en ;
-    saref:targets :REDCON ; :commandFor core:rig .
+    saref:targets txing:REDCON ; redcon:commandFor lifecycle:rig .
 
-:commandableLevel a owl:ObjectProperty ;
+redcon:commandableLevel a owl:ObjectProperty ;
     skos:prefLabel "commandable level"@en ;
     skos:definition "A target that the type permits a caller to request while the txing or rig is reachable."@en ;
     skos:scopeNote "Office limits selection to redconCommandLevels. A txing or rig can report a level that callers cannot request."@en ;
-    rdfs:domain [ a owl:Class ; owl:unionOf ( core:TxingType core:RigType ) ] ;
-    rdfs:range :Level .
+    rdfs:domain [ a owl:Class ; owl:unionOf ( txing:TxingType txing:RigType ) ] ;
+    rdfs:range redcon:Level .
 
-:requestedLevel a owl:ObjectProperty, owl:FunctionalProperty ;
+redcon:requestedLevel a owl:ObjectProperty, owl:FunctionalProperty ;
     skos:prefLabel "requested level"@en ;
     skos:definition "The target level carried by a REDCON command intent."@en ;
-    rdfs:domain core:CommandIntent ; rdfs:range :Level .
+    rdfs:domain txing:CommandIntent ; rdfs:range redcon:Level .
 
-:reportedLevel a owl:ObjectProperty, owl:FunctionalProperty ;
+redcon:reportedLevel a owl:ObjectProperty, owl:FunctionalProperty ;
     skos:prefLabel "reported level"@en ;
     skos:definition "The readiness established by a live report after checking lifecycle availability."@en ;
     skos:scopeNote "DDEATH and NDEATH provide no reported level. A redcon value of 4 in NDEATH cannot satisfy a sleep request."@en ;
-    rdfs:domain core:ReportedState ; rdfs:range :Level .
+    rdfs:domain txing:ReportedState ; rdfs:range redcon:Level .
 
 # Rule vocabulary. Individual type policies remain in the catalog and controllers.
 
-:LevelRule a owl:Class ;
+redcon:LevelRule a owl:Class ;
     skos:prefLabel "REDCON level rule"@en ;
     skos:definition "The prerequisites for a type to report a particular level. Every required capability and additional metric condition must hold."@en ;
     skos:scopeNote "Other capabilities may be active. A matching rule alone grants no permission to request its level. Controllers determine which matching level to report."@en .
 
-:rule a owl:ObjectProperty ;
+redcon:rule a owl:ObjectProperty ;
     skos:prefLabel "has level rule"@en ;
     skos:definition "Associates a txing type or rig type with a rule for assessing readiness."@en ;
-    rdfs:domain [ a owl:Class ; owl:unionOf ( core:TxingType core:RigType ) ] ;
-    rdfs:range :LevelRule .
+    rdfs:domain [ a owl:Class ; owl:unionOf ( txing:TxingType txing:RigType ) ] ;
+    rdfs:range redcon:LevelRule .
 
-:level a owl:ObjectProperty, owl:FunctionalProperty ;
+redcon:ruleLevel a owl:ObjectProperty, owl:FunctionalProperty ;
     skos:prefLabel "rule level"@en ;
     skos:definition "The level whose prerequisites the rule describes."@en ;
-    rdfs:domain :LevelRule ; rdfs:range :Level .
+    rdfs:domain redcon:LevelRule ; rdfs:range redcon:Level .
 
-:requires a owl:ObjectProperty ;
+redcon:requires a owl:ObjectProperty ;
     skos:prefLabel "requires capability"@en ;
     skos:definition "Identifies a capability kind whose current availability is necessary for the level rule to match."@en ;
-    rdfs:domain :LevelRule ; rdfs:range cap:Capability .
+    rdfs:domain redcon:LevelRule ; rdfs:range txing:Capability .
 
-:requiresMetric a owl:DatatypeProperty ;
+redcon:requiresMetric a owl:DatatypeProperty ;
     skos:prefLabel "requires metric"@en ;
     skos:definition "Names an additional metric that must hold for this level rule to match."@en ;
-    rdfs:domain :LevelRule ; rdfs:range xsd:string .
+    rdfs:domain redcon:LevelRule ; rdfs:range xsd:string .
 
-:Transition a owl:Class ;
+redcon:Transition a owl:Class ;
     skos:prefLabel "REDCON transition"@en ;
     skos:definition "A possible change between two live reported levels. Reports may skip intermediate levels as evidence changes."@en ;
     skos:scopeNote "Loss of availability ends the live sequence. A request can initiate work without establishing a transition."@en ;
     dcterms:source <../docs/sparkplug-lifecycle.md#convergence-behavior> .
 
-:transition a owl:ObjectProperty ;
+redcon:transition a owl:ObjectProperty ;
     skos:prefLabel "has readiness transition"@en ;
     skos:definition "Relates a txing type or rig type to a possible change in reported readiness."@en ;
-    rdfs:domain [ a owl:Class ; owl:unionOf ( core:TxingType core:RigType ) ] ;
-    rdfs:range :Transition .
+    rdfs:domain [ a owl:Class ; owl:unionOf ( txing:TxingType txing:RigType ) ] ;
+    rdfs:range redcon:Transition .
 
-:from a owl:ObjectProperty ;
+redcon:from a owl:ObjectProperty ;
     skos:prefLabel "transition source"@en ;
     skos:definition "A possible starting level for a transition. Multiple sources are alternatives."@en ;
-    rdfs:domain :Transition ; rdfs:range :Level .
+    rdfs:domain redcon:Transition ; rdfs:range redcon:Level .
 
-:to a owl:ObjectProperty, owl:FunctionalProperty ;
+redcon:to a owl:ObjectProperty, owl:FunctionalProperty ;
     skos:prefLabel "transition destination"@en ;
     skos:definition "The new level established by the transition."@en ;
-    rdfs:domain :Transition ; rdfs:range :Level .
+    rdfs:domain redcon:Transition ; rdfs:range redcon:Level .
 
-:condition a owl:DatatypeProperty ;
+redcon:condition a owl:DatatypeProperty ;
     skos:prefLabel "transition condition"@en ;
     skos:definition "Describes the change in evidence that permits a transition."@en ;
-    rdfs:domain :Transition ; rdfs:range xsd:string .
+    rdfs:domain redcon:Transition ; rdfs:range xsd:string .
