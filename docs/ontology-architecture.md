@@ -589,10 +589,11 @@ just www::test-maps
 ```
 
 Open any HTML file in `tmp/www/maps/` directly in a browser. Each file
-includes the viewer and its data, so it works offline. The first build
-needs access to Python 3.13 and the [pinned publishing dependencies](../tools/www/requirements.txt).
-Locally, uv selects Python and the build script installs the packages
-with pip in `tmp/www/venv/`. This environment is separate from the
+includes the viewer and its data, so it works offline. Local recipes use
+uv to select Python 3.13. [Cloudflare Pages](components/www.md#dashboard-settings)
+uses its preinstalled Python. Both run the same script to install the
+[pinned publishing dependencies](../tools/www/requirements.txt) with pip
+in `tmp/www/venv/`. This environment is separate from the
 Python 3.15+ ontology tools. Generated files are disposable.
 
 | View | File | Starting terms |

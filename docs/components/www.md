@@ -132,10 +132,9 @@ and 404 respectively. The root 404 page disables the default
 
 ## Cloudflare Pages
 
-Use the existing Git-connected **txing-dev** project for the entire static
-site. The developer controls the dashboard and Git rollout. Until the
-project switches from publishing raw `www/` to building `dist/`, generated
-guide and ontology URLs will be unavailable there.
+The Git-connected **txing-dev** project publishes the homepage, guide and
+ontology together from `dist/`. The developer controls the dashboard and
+Git rollout.
 
 ### Dashboard settings
 
@@ -151,22 +150,27 @@ credentials or additional domain.
 | Custom domain | Keep `txing.dev` attached |
 | Build system version | Version 3 |
 | Framework preset | None |
-| Root directory | Clear `www` and leave blank for the repository root |
+| Root directory | Leave blank for the repository root |
 | Build output directory | `dist` |
 | Deploy command | Leave empty |
-| Build variables for Production and Preview | `PYTHON_VERSION=3.13.18` and `SKIP_DEPENDENCY_INSTALL=1` |
+| Build variables for Production and Preview | Set `SKIP_DEPENDENCY_INSTALL=1` and leave `PYTHON_VERSION` unset |
 
-Replace `exit 0` with this single **Build command**.
+Use this **Build command**.
 
 ```sh
 python tools/www/pages.py
 ```
 
-The [Pages image](https://developers.cloudflare.com/pages/configuration/build-image/)
-supplies Python and pip. Pages runs the script directly without Just or uv.
-It produces the same `dist/` and runs the same checks as `just www::pages`.
-Any failed install, generator or check returns a nonzero status, which
-prevents Pages from uploading the output.
+Use the Python interpreter preinstalled on the [Pages build image](https://developers.cloudflare.com/pages/configuration/build-image/).
+Remove any existing `PYTHON_VERSION` override from both environments.
+This avoids compiling a specific Python release during setup and lets
+Cloudflare update the interpreter with the image.
+
+`SKIP_DEPENDENCY_INSTALL=1` leaves package installation to the build script.
+It installs the pinned dependencies with pip and runs the same checks as
+`just www::pages`. Pages requires neither Just nor uv. Any failed install,
+generator or check returns a nonzero status, which prevents Pages from
+uploading the output.
 
 ### Build watch paths
 
