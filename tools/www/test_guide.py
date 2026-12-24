@@ -84,6 +84,7 @@ class Guide(unittest.TestCase):
 
     def test_published_copies(self):
         for folder, sources in (
+            ("", [Path("www/404.html"), Path("www/_headers")]),
             ("docs/assets", [Path("www/txing-logo.png"), Path("www/favicon.ico")]),
             ("docs/maps", Path("tmp/www/maps").glob("*.html")),
             ("ontology", Path("ontology").glob("*.ttl")),

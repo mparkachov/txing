@@ -38,18 +38,47 @@ The [recipe](../../tools/just/www.just) stages the Markdown, existing brand
 assets and [six graphs](../ontology-architecture.md#ontology-visualization)
 under `tmp/www/`. Stock Zensical builds `site/docs/` with its slate and cyan
 palette. The preview also serves the original Turtle documents under
-`/ontology/`. Term IRI redirects and Pages headers require separate verification.
+`/ontology/`. Python's file server ignores Pages redirects and headers.
 
 Run `just www::test-guide` to rebuild in strict mode and check navigation,
 canonical URLs, graph and source links, assets and indexed search terms.
 The existing `just www::dev` serves only the raw landing page.
 
+## Ontology publication
+
+`just www::guide` also generates the [Turtle-first publication](../ontology-architecture.md#turtle-first-publication)
+in `tmp/www/site/`. The publisher reads the current ontology declarations
+after the guide build so it can detect collisions with existing URLs. Keep
+`_redirects` generated. The [Turtle header](../../www/_headers) and
+[root 404 page](../../www/404.html) are static site assets.
+
+Run `just www::test-redirects` to test the mappings and error cases in
+isolation. For HTTP verification, serve the built directory with a local
+[Pages emulator](https://developers.cloudflare.com/pages/functions/local-development/).
+For example, with Wrangler installed, run the following from the root.
+
+```sh
+wrangler pages dev tmp/www/site --ip 127.0.0.1 --port 8788
+```
+
+In another terminal, inspect the redirect, direct document and unknown term.
+
+```sh
+curl -sSI -H 'Accept: text/html' http://127.0.0.1:8788/ontology/capability/agent
+curl -sSI -H 'Accept: text/turtle' http://127.0.0.1:8788/ontology/capability.ttl
+curl -sSI http://127.0.0.1:8788/ontology/redcon/REDCON-99
+```
+
+Expect 303 to `/ontology/capability.ttl`, 200 with the Turtle media type
+and 404 respectively. The root 404 page disables the default
+[single-page fallback](https://developers.cloudflare.com/pages/configuration/serving-pages/).
+
 ## Cloudflare Pages
 
-The current settings below publish the raw `www/` directory. They cannot
-serve the generated guide. Coordinate the [integrated build](https://github.com/mparkachov/txing/issues/233)
-and [Pages settings](https://github.com/mparkachov/txing/issues/234) before
-publishing the new homepage links.
+The current settings below publish the raw `www/` directory. Generated
+guide and ontology URLs remain unavailable there until the
+[integrated build](https://github.com/mparkachov/txing/issues/233) and
+[Pages settings](https://github.com/mparkachov/txing/issues/234) take effect.
 
 - Project: `txing-dev`
 - Repository: `mparkachov/txing`

@@ -46,14 +46,19 @@ guide: maps
     stage=tmp/www
     site="$stage/site"
     rm -rf "$stage/guide" "$site"
-    mkdir -p "$stage/guide/assets" "$stage/guide/maps" "$site/ontology"
+    mkdir -p "$stage/guide/assets" "$stage/guide/maps" "$site"
     cp www/zensical.toml "$stage/"
     cp www/guide/*.md "$stage/guide/"
     cp www/txing-logo.png www/favicon.ico "$stage/guide/assets/"
     cp "$stage"/maps/*.html "$stage/guide/maps/"
-    cp www/index.html www/*.css www/*.png www/favicon.ico "$site/"
-    cp ontology/*.ttl "$site/ontology/"
+    cp www/index.html www/404.html www/_headers www/*.css www/*.png www/favicon.ico "$site/"
     {{ publish }} zensical build --config-file "$stage/zensical.toml" --clean --strict
+    {{ publish }} python -m tools.www.publish_ontology "$site"
+
+# Check static ontology routing, source links and publication failures.
+test-redirects:
+    mkdir -p "{{ TMPDIR }}"
+    cd "{{ root_dir }}" && {{ publish }} python -m tools.www.test_redirects
 
 # Verify the generated guide, navigation, chapter resources and search index.
 test-guide: guide

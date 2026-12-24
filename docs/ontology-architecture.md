@@ -43,7 +43,7 @@ Each public term has one owning module, a stable IRI under
 `https://txing.dev/ontology/`, an English preferred label and a definition.
 Use alternative labels for synonyms, scope notes for qualifications and
 source references for traceability.
-Future guides can link to the owning Turtle file and quote the term IRI.
+Guides can link to the owning Turtle file and quote the term IRI.
 This keeps the reference meaningful across line changes and label edits.
 
 Fixed vocabulary values may be individuals. The initial capability kinds are
@@ -87,11 +87,50 @@ Both `…/capability#agent` and `…/capability/agent` allow the same local
 lookup with an explicit prefix. The difference matters for web links. A
 browser requests the shared document for a hash IRI, leaving the fragment
 on the client. A slash IRI sends the full term path to the server.
-The [publication decision](https://github.com/mparkachov/txing/issues/232)
-is Turtle-first for all clients. Generated HTTP 303 redirects will lead
-to the owning Turtle document. The chapter graphs have separate URLs.
 See [W3C guidance on hash and 303 URIs](https://www.w3.org/TR/cooluris/).
 Local discovery works independently of publication.
+
+### Turtle-first publication
+
+[Decision #232](https://github.com/mparkachov/txing/issues/232) gives
+browsers and RDF clients the same response, regardless of `Accept`. In the
+generated Pages site, requesting an ontology or term IRI returns **303 See
+Other** with the location of the document that declares it. Use the original
+IRI in RDF and queries. Use the document URL to fetch the source directly.
+The [architecture guide](components/www.md#architecture-guide) and its
+graphs have separate URLs.
+
+| Request path on `txing.dev` | Response |
+| --- | --- |
+| `/ontology`, `/ontology/Capability` | 303 to `/ontology/txing.ttl` |
+| `/ontology/capability`, `/ontology/capability/agent` | 303 to `/ontology/capability.ttl` |
+| `/ontology/redcon/DCMD.redcon` | 303 to `/ontology/redcon.ttl` |
+| `/ontology/redcon.ttl` | 200 with the original Turtle bytes |
+| `/ontology/redcon/REDCON-99` | 404 |
+| `/docs/military-readiness/` | HTML chapter with a link to the readiness graph |
+
+The [publisher](../tools/www/publish_ontology.py) uses the same RDFLib
+loader and owner map as validation. It generates an exact, case-sensitive
+`_redirects` entry for each declared public IRI. Namespace prefixes ending
+in `/`, external vocabulary, blank nodes and test fixtures receive no
+routes. The build rejects missing sources, conflicting ownership, redirects
+that hide documents and rules beyond the
+[Pages limits](https://developers.cloudflare.com/pages/configuration/redirects/).
+
+The [header rule](../www/_headers) serves Turtle as
+[`text/turtle; charset=utf-8`](https://www.w3.org/TR/turtle/#sec-mediaType).
+The entry document and its imports stay together under `/ontology/`, so
+clients can resolve the four relative filenames against the final document
+URL. The linked [capability shape](../ontology/shapes/capability.ttl) stays
+at `/ontology/shapes/capability.ttl` outside the OWL import graph.
+
+Relative `dcterms:source` and `rdfs:seeAlso` references to repository
+files get exact 302 redirects to the corresponding GitHub paths on `main`.
+Several references can share one path. For example, `../README.md#hierarchy`
+and `../README.md#operating-posture` both request `/README.md`. The
+destination omits a fragment so the client [retains the original
+fragment](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.2).
+The guide's chapter paths stay independent of these source links.
 
 ### Compatibility with the previous draft
 

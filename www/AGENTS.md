@@ -12,6 +12,9 @@
   outside `www/`.
 - Keep the six homepage links, chapter paths and graph links aligned. Run
   `just www::test-guide` from the repository root after changing them.
+- Keep ontology redirects generated from [RDF ownership](../docs/ontology-architecture.md#turtle-first-publication).
+  Run `just www::test-redirects` after publication changes. Verify status codes
+  and headers with the [local Pages procedure](../docs/components/www.md#ontology-publication).
 - Do not add Vite, package manager files, JavaScript build steps, runtime auth, Cognito callback handling, AWS credentials, or version metadata.
 - The sign-in link should point to the office SPA sign-in entrypoint: `https://office.txing.dev/?signin=1`.
 - Cloudflare Pages should deploy this site only when `www/*` changes.
