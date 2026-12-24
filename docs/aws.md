@@ -256,19 +256,11 @@ Cognito logout URLs are:
 Production office sign-off redirects through Cognito to `https://txing.dev/`.
 Local development sign-off still returns to the current local office origin.
 
-Public `txing.dev` is a separate Cloudflare Pages project:
-
-- Project: `txing-dev`
-- Repository: `mparkachov/txing`
-- Production branch: `main`
-- Root directory: `www`
-- Build command: `exit 0`
-- Deploy command: leave empty; Cloudflare Pages publishes the static directory
-- Build output directory: `.` when Root directory is `www`
-- Domain: `txing.dev`
-- Environment variables: none
-- Build watch paths include: `www/*`
-- Build watch paths exclude: empty
+The public `txing.dev` site uses the separate Git-connected `txing-dev`
+Pages project. Follow the [public-site Pages settings and rollout](components/www.md#cloudflare-pages)
+to build the landing page, guide and Turtle vocabulary together in `dist/`
+from the repository root. Office retains its own build and authentication
+variables.
 
 ## Runtime Checks
 

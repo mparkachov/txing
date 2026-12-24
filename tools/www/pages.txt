@@ -1,0 +1,4 @@
+# Build tools for Cloudflare Pages. The site packages are pinned in requirements.txt.
+--only-binary=:all:
+rust-just==1.60.0
+uv==0.14.0

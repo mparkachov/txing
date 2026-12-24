@@ -24,5 +24,10 @@
 - Do not add Vite, package manager files, JavaScript build steps, runtime auth, Cognito callback handling, AWS credentials, or version metadata.
 - The sign-in link should point to the office SPA sign-in entrypoint: `https://office.txing.dev/?signin=1`.
 - Keep publishing static and Git-driven. Wrangler is for local preview only.
-  See [current Pages settings](../docs/components/www.md#cloudflare-pages)
-  for the production boundary.
+  The [Pages build](../docs/components/www.md#cloudflare-pages) loads the
+  website Justfile directly from the repository root. Keep its bootstrap
+  pins in `tools/www/pages.txt` and site dependencies in `tools/www/requirements.txt`.
+- Run `just www::pages` after publication changes. Keep the emitted
+  [watch paths](../docs/components/www.md#build-watch-paths) aligned with
+  build inputs. Flag changes to the include list for the developer to apply
+  in the dashboard. Leave live settings and publication to the developer.

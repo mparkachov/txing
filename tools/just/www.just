@@ -75,6 +75,16 @@ build: guide
     rm -rf dist
     mv "$site" dist
 
+# Build once, run the file checks and list the Pages watch paths to include.
+pages: test-redirects test-guide test-maps
+    #!/bin/sh
+    set -eu
+    cd "{{ root_dir }}"
+    printf '%s\n' 'Pages build watch paths (include)' \
+        'www/*' 'ontology/*' 'tools/www/*' tools/just/www.just tools/ontology/vocabulary.py
+    # The publisher checks the existence of every repository source behind a 302.
+    awk '$3 == 302 {print substr($1, 2)}' dist/_redirects
+
 # Check static ontology routing, source links and publication failures.
 test-redirects:
     mkdir -p "{{ TMPDIR }}"

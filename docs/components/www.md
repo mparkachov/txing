@@ -111,31 +111,106 @@ and 404 respectively. The root 404 page disables the default
 
 ## Cloudflare Pages
 
-The current settings below publish the raw `www/` directory. The generated
-guide and ontology URLs remain unavailable on the public site until the
-[Pages settings](https://github.com/mparkachov/txing/issues/234) switch
-the Git build to `dist/`. The local preview performs no deployment.
+Use the existing Git-connected **txing-dev** project for the entire static
+site. The developer controls the dashboard and Git rollout. Until the
+project switches from publishing raw `www/` to building `dist/`, generated
+guide and ontology URLs will be unavailable there.
 
-- Project: `txing-dev`
-- Repository: `mparkachov/txing`
-- Production branch: `main`
-- Root directory: `www`
-- Build command: `exit 0`
-- Deploy command: leave empty
-- Build output directory: `.`
-- Domain: `txing.dev`
-- Environment variables: none
-- Build watch paths include: `www/*`
-- Build watch paths exclude: empty
+### Dashboard settings
 
-If Cloudflare is configured with the repository root as the Pages root instead,
-set the build output directory to `www`. With the recommended `www` root
-directory, use `.`.
+In Workers & Pages → txing-dev → Settings, apply the following
+[build configuration](https://developers.cloudflare.com/pages/configuration/build-configuration/).
+Keep Office in its own project. This site needs no Pages Functions, runtime
+credentials or additional domain.
 
-Configure build watch paths in Cloudflare Pages under Settings > Build > Build
-watch paths. Cloudflare documents this static-site setup in
-[Static HTML](https://developers.cloudflare.com/pages/framework-guides/deploy-anything/),
-folder-gated deploys in
-[Build watch paths](https://developers.cloudflare.com/pages/configuration/build-watch-paths/),
-and domain attachment in
-[Custom domains](https://developers.cloudflare.com/pages/configuration/custom-domains/).
+| Setting | Value |
+|---|---|
+| Repository | `mparkachov/txing` |
+| Production branch | `main` |
+| Custom domain | Keep `txing.dev` attached |
+| Build system version | Version 3 |
+| Framework preset | None |
+| Root directory | Clear `www` and leave blank for the repository root |
+| Build output directory | `dist` |
+| Deploy command | Leave empty |
+| Build variables for Production and Preview | `PYTHON_VERSION=3.13.18` and `SKIP_DEPENDENCY_INSTALL=1` |
+
+Replace `exit 0` with this single **Build command**.
+
+```sh
+python -m venv tmp/pages && . tmp/pages/bin/activate && python -m pip install -r tools/www/pages.txt && just --justfile tools/just/www.just pages
+```
+
+The [Pages image](https://developers.cloudflare.com/pages/configuration/build-image/)
+supplies Python and pip. The command creates a disposable environment for
+[pinned Just and uv](../../tools/www/pages.txt). Loading the website
+Justfile directly avoids parsing other projects' recipes. Its `pages`
+target builds the same `dist/` as local review and runs all three file
+suites. Any failed install, generator or check returns a nonzero status,
+which prevents Pages from uploading the output.
+
+### Build watch paths
+
+Run `just www::pages` locally. In **Settings → Build → Build watch paths**,
+replace the default `*` or the old `www/*` rule with **every line below
+`Pages build watch paths (include)`** in the successful build output.
+Enter each path separately and leave excludes empty.
+
+The first five entries cover `www/*`, `ontology/*`, `tools/www/*`,
+`tools/just/www.just` and `tools/ontology/vocabulary.py`. The remaining
+entries are exact repository files the publisher checks for GitHub source
+redirects. Refresh the dashboard list when those references or build
+inputs change. Only cited files from Office and the runtimes are included.
+The [watch path rules](https://developers.cloudflare.com/pages/configuration/build-watch-paths/)
+match nested files and can bypass filtering for empty or large pushes.
+
+### Preview and rollout
+
+1. Apply the settings to the existing project. Check that [branch controls](https://developers.cloudflare.com/pages/configuration/branch-build-controls/)
+   permit a preview from the intended non-production branch. Push the
+   candidate there when ready. Use the commit-specific URL from
+   [Preview deployments](https://developers.cloudflare.com/pages/configuration/preview-deployments/).
+2. Verify the build log shows passing checks and compare the reported
+   watch paths with the dashboard. Open `/` and check Documentation, all
+   six chapter cards and the Office sign-in destination. Reload
+   `/docs/military-readiness/` directly. Search for `DCMD`,
+   `capability.agent` and `Ember Watch`. Follow each chapter's graph,
+   Turtle and GitHub links. Check that the guide logo returns home.
+3. Perform the HTTP checks below on the same preview. When satisfied,
+   merge or push the reviewed changes to `main` through the usual Git
+   workflow. Confirm the production deployment succeeded and repeat the
+   checks on `https://txing.dev`. Local commands never deploy.
+
+### Hosted HTTP checks
+
+Run from the repository root at the reviewed commit. Set `site` to the
+preview origin without a trailing slash. Check the first response for
+each route, then follow the entry redirect and compare the published files
+with the checkout. A successful `cmp` prints nothing.
+
+```sh
+site='https://<deployment>.<project>.pages.dev'
+for route in /ontology /ontology/Capability /ontology/capability \
+    /ontology/capability/agent /README.md /ontology/CAPABILITY \
+    /ontology/missing.ttl /docs/missing/; do
+    printf '\n%s\n' "$route"
+    curl -sSI -H 'Accept: text/html' "$site$route"
+done
+curl -fsSL -H 'Accept: text/turtle' -D - "$site/ontology"
+for name in txing aws capability lifecycle redcon shapes/capability; do
+    curl -fsSI "$site/ontology/$name.ttl"
+    curl -fsS "$site/ontology/$name.ttl" | cmp - "ontology/$name.ttl"
+done
+```
+
+| Request | Expected result |
+|---|---|
+| `/ontology`, `/ontology/Capability` | 303 to `/ontology/txing.ttl` |
+| `/ontology/capability`, `/ontology/capability/agent` | 303 to `/ontology/capability.ttl` |
+| `/README.md` | 302 to the repository's `blob/main/README.md` on GitHub |
+| Wrong case, missing Turtle or missing guide page | 404 with the appropriate root or guide error page |
+| Entry document after following the 303 | Original Turtle with relative imports of `aws.ttl`, `capability.ttl`, `lifecycle.ttl` and `redcon.ttl` |
+| All five documents and the separately referenced capability shape | 200 with `Content-Type: text/turtle; charset=utf-8` |
+
+Check the status before parsing Turtle. The wildcard header rule can
+also apply to a 404 response for a missing `.ttl` file.
