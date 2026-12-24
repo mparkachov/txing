@@ -22,7 +22,8 @@ for module ownership, imports and file placement.
   Keep shared rules and fixed vocabulary values in the domain. Leave concrete
   types, assignments, per-type rules, deployment settings and observations
   with their owners. Qualify implementation conventions explicitly. Keep
-  synthetic individuals in cases and presentation annotations in views.
+  synthetic individuals in cases. Keep chapter focus and layout options
+  in the [publishing recipe](../just/www.just).
 - Existing contracts govern behavior. If sources disagree, report the IRI,
   competing claims, locations and decision needed. Preserve unresolved
   differences until the developer chooses a correction.

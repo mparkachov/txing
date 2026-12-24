@@ -28,8 +28,8 @@ Keep [ontology/](../ontology/) limited to Turtle files, its
 [naming guide](../ontology/AGENTS.md) and [justfile](../ontology/justfile).
 Only the top-level Turtle modules form
 the domain graph. Load `shapes/` for validation, `tests/cases/` for
-competency tests, `tests/reason/` for isolated OWL DL controls and optional
-`views/` for visualization separately.
+competency tests and `tests/reason/` for isolated OWL DL controls separately.
+Keep [chapter graph settings](#ontology-visualization) in the publishing recipe.
 The [development tools](../tools/ontology/) read these sources in place.
 Keep Python code, dependencies, regression tests and standalone SPARQL
 queries with the tools. Write generated output outside `ontology/`.
@@ -86,12 +86,12 @@ viewer, network access, database, query engine or reasoner.
 Both `…/capability#agent` and `…/capability/agent` allow the same local
 lookup with an explicit prefix. The difference matters for web links. A
 browser requests the shared document for a hash IRI, leaving the fragment
-on the client. A slash IRI sends the full term path to the server, so a
-future publisher can route each term to its own browser view or redirect
-RDF clients to a shared module document. This flexibility requires HTTP
-routing when we publish. It requires no per-term source files. See
-[W3C guidance on hash and 303 URIs](https://www.w3.org/TR/cooluris/).
-Publication remains separate from local discovery.
+on the client. A slash IRI sends the full term path to the server.
+The [publication decision](https://github.com/mparkachov/txing/issues/232)
+is Turtle-first for all clients. Generated HTTP 303 redirects will lead
+to the owning Turtle document. The chapter graphs have separate URLs.
+See [W3C guidance on hash and 303 URIs](https://www.w3.org/TR/cooluris/).
+Local discovery works independently of publication.
 
 ### Compatibility with the previous draft
 
@@ -169,8 +169,8 @@ Run `just ontology::check`, `just ontology::test` and `just ontology::audit` fro
 All three use `uv run --locked` in the isolated [Python 3.15+ project](../tools/ontology/pyproject.toml).
 The first run installs dependencies from [uv.lock](../tools/ontology/uv.lock).
 Subsequent runs can use `UV_OFFLINE=1`. No Java, database, device environment
-or remote ontology lookup is required. Only development tooling consumes
-the graph.
+or remote ontology lookup is required. Application behavior is independent
+of the graph.
 
 | Interface | Meaning of the result |
 | --- | --- |
@@ -516,55 +516,58 @@ unchanged and requires no deployment.
 
 ## Ontology visualization
 
-[Visualization](https://github.com/mparkachov/txing/issues/226) is the last
-item in the milestone, after the [adoption assessment](#adoption).
-Generate a read-only, static overview from the local domain modules. Readers
-start with a small map and follow a class or relationship to its definition,
-stable IRI, related terms and named values. For example, a reader can open
-Capability, choose Agent and compare execution eligibility with verified
-execution. They can select a reported REDCON level and see which requests
-it satisfies. Keep every public term accessible through an index,
-even when it is absent from the map.
+[Decision #226](https://github.com/mparkachov/txing/issues/226) gives each
+[homepage concept](../www/index.html) a focused graph. Choosing a starting
+term keeps the subject visible even when other classes have more neighbors.
+For example, the Concept graph starts at `txing:Txing`, and the readiness
+graph starts at the class that enumerates the four REDCON levels. These
+graphs replace the proposed ranked overview, custom browser and
+`ontology/views/` annotations.
 
-### Automatic overview
+### Generate and check the graphs
 
-The default view works with no presentation files. Derive the selection,
-captions, counts, layout and navigation from the graph using the same rules
-for every module. The initial selection rule is reproducible from the
-asserted vocabulary.
+Run either command at the repository root with Just and uv. The second
+also generates the graphs before testing them.
 
-1. Connect labeled, named classes through the declared domains and ranges
-   of object properties. Expand named alternatives in `owl:unionOf`.
-   These arrows describe the schema. They imply no assignments to devices.
-2. Rank classes by the number of distinct neighboring classes in either
-   direction. Ignore self-links and count repeated neighbors once. Take
-   the first four by descending score, breaking ties by ascending IRI.
-3. For each selected class without explicitly typed named individuals,
-   add its direct incoming classes for context. Show the relationships
-   between the resulting classes and count named values from the graph.
+```sh
+just www::maps
+just www::test-maps
+```
 
-Use the vocabulary's labels and definitions. Regeneration after a domain
-change must require no edits to a diagram, list of featured terms or
-per-term page template. The ranking is a presentation choice. A prominent
-class carries no extra authority in the domain.
+Open any HTML file in `tmp/www/maps/` directly in a browser. Each file
+includes the viewer and its data, so it works offline. The first build
+needs access to Python 3.13 and the [pinned publishing dependencies](../tools/www/requirements.txt).
+uv can fetch them if needed. This environment is separate from the
+Python 3.15+ ontology tools. Generated files are disposable.
 
-### Optional presentation annotations
+| Chapter | File | Starting terms |
+| --- | --- | --- |
+| Concept | `txing.html` | `txing:Txing` |
+| Industry standards | `lifecycle.html` | `txing:MessageType`, `txing:Availability`, `txing:Lifecycle` |
+| Military readiness | `readiness.html` | `redcon:Level` |
+| Software stack | `capabilities.html` | `txing:Capability` |
+| Distributed AI | `agent.html` | `capability:agent`, `capability:executionEligibility`, `capability:verifiedExecution` |
+| Full-stack coverage | `office.html` | `txing:Office`, `txing:Witness` |
 
-Keep both declarations and assignments under `ontology/views/`.
-`vocabulary.ttl` declares any view-specific annotation properties.
-`overview.ttl` can reference existing domain IRIs to suggest an entry
-point, inclusion, initial expansion or display order. Prefer existing
-terms such as [`sh:order`](https://www.w3.org/TR/shacl/#order) where
-applicable. Explicit hints override only the specified display choices.
-All other choices retain their automatic defaults.
+### What the graphs show
 
-Only the generator reads the selected view alongside the domain graph.
-Domain modules never import views. SKOS labels, definitions, scope notes
-and facts about how Office represents capabilities stay in the domain
-modules. Validate view references and hint values separately and report
-the offending file and term. Changing or removing a view must leave
-domain validation, competency results, reasoning and audit facts unchanged.
+The [publishing recipe](../tools/just/www.just) selects titles, starting
+terms and display options. The [ttl3d CLI](https://pypi.org/project/ttl3d/)
+reads the five top-level Turtle files directly and derives the nodes, labels,
+definitions, links and layout. Each graph follows links one hop in either
+direction. Type links also retain the classes of visible neighbors.
 
-The generated pages are disposable output. They require no editor, database
-or live ontology service. Publishing them on the [public website](components/www.md)
-is a separate deployment decision.
+Concept draws schema relationships to show how a txing relates to other
+terms. The other five graphs show `rdfs:domain`, `rdfs:range`,
+`rdfs:subClassOf` and `owl:disjointWith` in the node details to reduce
+clutter. A schema link makes no claim about a particular device.
+The agent graph lets readers follow the two evidence requirements from
+`capability:agent`. Eligibility comes from the Sparkplug projection.
+Verified execution needs evidence from the agent shadow.
+
+After a vocabulary change, regenerate the maps. The [graph tests](../tools/www/test_maps.py)
+compare visible txing labels and definitions with the source Turtle and check
+the chapter selections. The graphs contain only a subset of the asserted
+vocabulary. Use the [ontology tools](#validation-and-reasoning) for formal
+answers. Validation, competency tests, reasoning and audit never load the
+graphs or depend on the publishing environment.

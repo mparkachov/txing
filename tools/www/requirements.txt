@@ -1,0 +1,7 @@
+# Static graph publishing, independent of tools/ontology.
+ttl3d==0.9.3
+networkx==3.7
+numpy==2.5.5
+pyparsing==3.3.4
+rdflib==7.6.0
+scipy==1.18.1

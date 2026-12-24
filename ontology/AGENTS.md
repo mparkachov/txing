@@ -84,7 +84,9 @@ when a rename is approved.
 Start at `txing.ttl`. Only this file declares `owl:imports`, using relative
 Turtle filenames for every domain module. Keep imports one-way. The other
 files provide partial definitions and may refer to terms declared elsewhere.
-Keep shapes, test cases and presentation annotations outside the import graph.
+Keep shapes and test cases outside the import graph. Configure the
+[chapter graphs](../docs/ontology-architecture.md#ontology-visualization)
+in the publishing recipe.
 
 Use `<https://txing.dev/ontology>` as the `dct:source` of saved competency
 cases. Validation, audit and reasoning share the same local import map in
