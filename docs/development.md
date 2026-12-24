@@ -8,7 +8,7 @@ For the system overview, see [../README.md](../README.md). For the documentation
 - `rig/`: standalone Go daemons and host tooling for `raspi` rigs
 - `devices/cloud-mcu/`: AWS-hosted `cloud` rig and `cloud-mcu` Lambda runtime
 - `office/`: React + Vite admin/operator SPA
-- `www/`: public static HTML/CSS/assets site for `txing.dev`
+- `www/`: landing page and architecture guide sources for `txing.dev`
 - `witness/`: Sparkplug-to-shadow projection Lambda source and tests
 - `shared/aws/`: shared AWS CLI helpers, CloudFormation, and registry utilities
 - `devices/template/`: scaffold for a new device type using the language-neutral manifest/process/web contracts
@@ -281,11 +281,11 @@ just office::write-env
 just office::dev
 ```
 
-Public site:
+To [preview the public site](components/www.md#build-and-preview), run
+the following from the repository root.
 
-```bash
-cd www
-python3 -m http.server 5174
+```sh
+just www::dev
 ```
 
 Witness:

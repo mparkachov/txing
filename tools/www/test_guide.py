@@ -7,7 +7,11 @@ from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 
-SITE = Path("tmp/www/site")
+SITE = Path("dist")
+HOME_FILES = {
+    "index.html", "404.html", "_headers", "styles.css", "txing-theme.css",
+    "apple-touch-icon.png", "favicon.ico", "og-image.png", "txing-logo.png",
+}
 CHAPTERS = {
     "concept": ("txing", "txing"),
     "industry-standards": ("lifecycle", "lifecycle"),
@@ -82,12 +86,34 @@ class Guide(unittest.TestCase):
                 repo = "https://github.com/mparkachov/txing/"
                 self.assertTrue(any(link.startswith(repo) for link in page.links))
 
+    def test_public_files_only(self):
+        self.assertEqual({p.name for p in SITE.iterdir()}, HOME_FILES | {"_redirects", "docs", "ontology"})
+        docs = SITE / "docs"
+        self.assertEqual(
+            {p.name for p in docs.iterdir()},
+            set(CHAPTERS) | {"index.html", "404.html", "assets", "maps", "search.json", "sitemap.xml"},
+        )
+        self.assertEqual(
+            {p.name for p in (docs / "maps").iterdir()},
+            {graph + ".html" for graph, _ in CHAPTERS.values()},
+        )
+        for chapter in CHAPTERS:
+            self.assertEqual(list((docs / chapter).iterdir()), [docs / chapter / "index.html"])
+        self.assertEqual(
+            {p.relative_to(SITE) for p in (SITE / "ontology").rglob("*") if p.is_file()},
+            set(Path("ontology").glob("*.ttl")) | {Path("ontology/shapes/capability.ttl")},
+        )
+        for path in SITE.rglob("*"):
+            self.assertFalse(path.is_symlink() or path.name.startswith("."), str(path))
+            self.assertNotIn(path.suffix, {".md", ".py", ".pyc", ".toml"}, str(path))
+
     def test_published_copies(self):
         for folder, sources in (
-            ("", [Path("www/404.html"), Path("www/_headers")]),
+            ("", [Path("www") / name for name in HOME_FILES]),
             ("docs/assets", [Path("www/txing-logo.png"), Path("www/favicon.ico")]),
             ("docs/maps", Path("tmp/www/maps").glob("*.html")),
             ("ontology", Path("ontology").glob("*.ttl")),
+            ("ontology/shapes", [Path("ontology/shapes/capability.ttl")]),
         ):
             for source in sources:
                 target = SITE / folder / source.name

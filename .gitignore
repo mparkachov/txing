@@ -31,6 +31,9 @@ __pycache__/
 /tmp/*
 !/tmp/.gitkeep
 
+# Public site assembled by just www::build
+/dist/
+
 # Keep Claude settings private and share only the ontology skill links.
 .claude/
 !/.claude/

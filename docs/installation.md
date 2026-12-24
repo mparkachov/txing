@@ -213,11 +213,9 @@ directory.
 
 ## Public Site
 
-The public site is documented in [components/www.md](./components/www.md).
+See [Build and preview](./components/www.md#build-and-preview) for prerequisites.
+Start the local Pages preview from the repository root.
 
-Local development:
-
-```bash
-cd www
-python3 -m http.server 5174
+```sh
+just www::dev
 ```

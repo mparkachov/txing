@@ -1,14 +1,22 @@
 set shell := ["sh", "-eu", "-c"]
 
 root_dir := canonicalize(source_directory() / "../..")
-www_dir := root_dir / "www"
 export TMPDIR := root_dir / "tmp"
 export UV_CACHE_DIR := TMPDIR / "uv-cache"
 export UV_PYTHON_INSTALL_DIR := TMPDIR / "uv-python"
 publish := "uv run --isolated --python 3.13 --with-requirements tools/www/requirements.txt"
+preview_port := "5174"
 
-dev:
-    cd "{{ www_dir }}" && python3 -m http.server
+# Build and preview the static site with local Pages routing.
+dev: build
+    #!/bin/sh
+    set -eu
+    mkdir -p "$TMPDIR/www/pages"
+    cd "$TMPDIR/www/pages"
+    export npm_config_cache="$TMPDIR/npm-cache"
+    export WRANGLER_SEND_METRICS=false WRANGLER_LOG_PATH="$PWD/logs/"
+    exec npx --yes wrangler@4.177.0 pages dev "{{ root_dir }}/dist" \
+        --ip 127.0.0.1 --port {{ preview_port }} --compatibility-date 2026-01-01
 
 # Render the six standalone chapter graphs in tmp/www/maps.
 maps:
@@ -16,6 +24,7 @@ maps:
     set -eu
     cd "{{ root_dir }}"
     out=tmp/www/maps
+    rm -rf "$out"
     mkdir -p "$out"
     set -- ontology/*.ttl --hops 1 --type-links
     {{ publish }} ttl3d "$@" --title 'What is a txing?' \
@@ -38,22 +47,33 @@ maps:
 test-maps: maps
     cd "{{ root_dir }}" && {{ publish }} python tools/www/test_maps.py
 
-# Preview the guide at /docs/ alongside the homepage and original Turtle files.
+# Stage only the public guide chapters, branding and freshly generated maps.
 guide: maps
     #!/bin/sh
     set -eu
     cd "{{ root_dir }}"
-    stage=tmp/www
-    site="$stage/site"
-    rm -rf "$stage/guide" "$site"
-    mkdir -p "$stage/guide/assets" "$stage/guide/maps" "$site"
+    stage=tmp/www/build
+    rm -rf "$stage"
+    mkdir -p "$stage/guide/assets"
     cp www/zensical.toml "$stage/"
-    cp www/guide/*.md "$stage/guide/"
+    cp www/guide/index.md www/guide/concept.md www/guide/industry-standards.md \
+        www/guide/military-readiness.md www/guide/software-stack.md \
+        www/guide/distributed-ai.md www/guide/full-stack-coverage.md "$stage/guide/"
     cp www/txing-logo.png www/favicon.ico "$stage/guide/assets/"
-    cp "$stage"/maps/*.html "$stage/guide/maps/"
-    cp www/index.html www/404.html www/_headers www/*.css www/*.png www/favicon.ico "$site/"
+    cp -R tmp/www/maps "$stage/guide/"
     {{ publish }} zensical build --config-file "$stage/zensical.toml" --clean --strict
+
+# Assemble the complete Pages output and replace dist only after all generators succeed.
+build: guide
+    #!/bin/sh
+    set -eu
+    cd "{{ root_dir }}"
+    site=tmp/www/build/site
+    cp www/index.html www/404.html www/_headers www/styles.css www/txing-theme.css \
+        www/apple-touch-icon.png www/favicon.ico www/og-image.png www/txing-logo.png "$site/"
     {{ publish }} python -m tools.www.publish_ontology "$site"
+    rm -rf dist
+    mv "$site" dist
 
 # Check static ontology routing, source links and publication failures.
 test-redirects:
@@ -61,5 +81,9 @@ test-redirects:
     cd "{{ root_dir }}" && {{ publish }} python -m tools.www.test_redirects
 
 # Verify the generated guide, navigation, chapter resources and search index.
-test-guide: guide
+test-guide: build
     cd "{{ root_dir }}" && {{ publish }} python tools/www/test_guide.py
+
+# Check responses on the local Pages preview in another terminal.
+test-http:
+    cd "{{ root_dir }}" && {{ publish }} python -m tools.www.check_http {{ preview_port }}
