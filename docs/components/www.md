@@ -18,22 +18,21 @@ then starts the PKCE Cognito flow from the office origin, so Cognito returns to
 
 ## Build and preview
 
-Run these commands from the repository root. The static build needs Just
-and uv. On first use, uv can download Python 3.13 and the
-[pinned publishing packages](../../tools/www/requirements.txt), including
-Zensical 0.1.7 and ttl3d 0.9.3. The 3.13 series includes the
-[Pages v3 baseline](https://developers.cloudflare.com/pages/configuration/build-image/)
-of 3.13.3. The build uses its own environment, independent of Office and
-the Python 3.15+ ontology validation environment.
+Run these commands from the repository root. The [local recipes](../../tools/just/www.just)
+use uv to select Python 3.13 and run the same [build script](../../tools/www/pages.py)
+as Cloudflare Pages. The script creates a virtual environment in
+`tmp/www/venv/` and uses pip to install the [pinned publishing packages](../../tools/www/requirements.txt),
+including Zensical and ttl3d. The first build needs network access. The site
+build is independent of Office and the Python 3.15+ ontology validation environment.
 
 ```sh
 just www::build
 ```
 
-The [recipes](../../tools/just/www.just) generate the graphs, stage the
-listed Markdown chapters and brand assets under `tmp/www/`, then run a
-strict Zensical build. They add the public landing page files and publish
-the ontology against that complete tree. A successful build replaces
+The script generates the graphs, stages the listed Markdown chapters and
+brand assets under `tmp/www/`, then runs a strict Zensical build. It adds
+the public landing page files and publishes the ontology against that
+complete tree. A successful build replaces
 **all of `dist/`** at the repository root. Keep both generated directories
 disposable. Only `dist/` is the Pages publication directory.
 
@@ -53,13 +52,16 @@ after source edits to rebuild and reload routing rules.
 
 ### Verification
 
-For file checks, run the three suites together. They rebuild once and
-check the publication boundary, graph data, navigation, canonical URLs,
-search index, source links and redirect generation, including failure cases.
+Run the complete Pages build locally to generate the site once, run all
+three file test suites and print the dashboard watch paths.
 
 ```sh
-just www::test-redirects www::test-guide www::test-maps
+just www::pages
 ```
+
+For focused checks, use `just www::test-redirects` for publication rules
+and source links, `just www::test-guide` for the published files, navigation
+and search index, or `just www::test-maps` for graph data and selections.
 
 For HTTP checks, keep `just www::dev` running and use another terminal.
 
@@ -99,7 +101,7 @@ navigation drawer to reach the same menu. **Open full screen** opens the
 standalone viewer in a new tab. The seven graph pages hide the right
 sidebar and stay out of search results so readers
 find the explanations in the overview and chapters. Keep drafts outside
-the recipe's list of published pages and keep engineering guides on GitHub.
+the build script's list of published pages and keep engineering guides on GitHub.
 
 The [Full-stack coverage](../../www/guide/full-stack-coverage.md) sequence
 diagram uses a Mermaid fence. Zensical loads Mermaid from `unpkg.com` in the
@@ -157,16 +159,14 @@ credentials or additional domain.
 Replace `exit 0` with this single **Build command**.
 
 ```sh
-python -m venv tmp/pages && . tmp/pages/bin/activate && python -m pip install -r tools/www/pages.txt && just --justfile tools/just/www.just pages
+python tools/www/pages.py
 ```
 
 The [Pages image](https://developers.cloudflare.com/pages/configuration/build-image/)
-supplies Python and pip. The command creates a disposable environment for
-[pinned Just and uv](../../tools/www/pages.txt). Loading the website
-Justfile directly avoids parsing other projects' recipes. Its `pages`
-target builds the same `dist/` as local review and runs all three file
-suites. Any failed install, generator or check returns a nonzero status,
-which prevents Pages from uploading the output.
+supplies Python and pip. Pages runs the script directly without Just or uv.
+It produces the same `dist/` and runs the same checks as `just www::pages`.
+Any failed install, generator or check returns a nonzero status, which
+prevents Pages from uploading the output.
 
 ### Build watch paths
 
@@ -175,11 +175,22 @@ replace the default `*` or the old `www/*` rule with **every line below
 `Pages build watch paths (include)`** in the successful build output.
 Enter each path separately and leave excludes empty.
 
-The first five entries cover `www/*`, `ontology/*`, `tools/www/*`,
-`tools/just/www.just` and `tools/ontology/vocabulary.py`. The remaining
-entries are exact repository files the publisher checks for GitHub source
-redirects. Refresh the dashboard list when those references or build
-inputs change. Only cited files from Office and the runtimes are included.
+The four entries cover the site, ontology, publishing tools and shared
+vocabulary parser.
+
+```text
+www/*
+ontology/*
+tools/www/*
+tools/ontology/vocabulary.py
+```
+
+Editing a file linked through a GitHub redirect leaves the generated site
+unchanged. The publisher still checks that each target exists on every build.
+If you rename or delete a referenced file outside these paths, update the
+Turtle reference in the same change. Otherwise the next site build will
+detect the missing target.
+
 The [watch path rules](https://developers.cloudflare.com/pages/configuration/build-watch-paths/)
 match nested files and can bypass filtering for empty or large pushes.
 

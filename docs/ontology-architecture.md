@@ -591,7 +591,8 @@ just www::test-maps
 Open any HTML file in `tmp/www/maps/` directly in a browser. Each file
 includes the viewer and its data, so it works offline. The first build
 needs access to Python 3.13 and the [pinned publishing dependencies](../tools/www/requirements.txt).
-uv can fetch them if needed. This environment is separate from the
+Locally, uv selects Python and the build script installs the packages
+with pip in `tmp/www/venv/`. This environment is separate from the
 Python 3.15+ ontology tools. Generated files are disposable.
 
 | View | File | Starting terms |
@@ -606,7 +607,7 @@ Python 3.15+ ontology tools. Generated files are disposable.
 
 ### What the graphs show
 
-The [publishing recipe](../tools/just/www.just) selects titles, starting
+The [build script](../tools/www/pages.py) selects titles, starting
 terms and display options. It stages the five top-level Turtle modules with
 each document's public URL as its Turtle `@base` so relative references
 such as the capability shape resolve to public URLs. Published Turtle

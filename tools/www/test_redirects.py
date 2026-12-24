@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from rdflib import DCTERMS, Graph, OWL, RDF, RDFS, URIRef
 
 from tools.ontology.vocabulary import KINDS, Invalid
+from tools.www.pages import WATCH_PATHS
 from tools.www.publish_ontology import publish, redirect_text
 
 
@@ -59,6 +60,14 @@ class Publication(unittest.TestCase):
         self.assertTrue(routes.keys().isdisjoint(documents))
         imports = documents["/ontology/txing.ttl"].objects(URIRef(ORIGIN + "/ontology"), OWL.imports)
         self.assertEqual(set(map(str, imports)), {ORIGIN + p for p in documents if p != "/ontology/txing.ttl"})
+
+    def test_pages_watch_paths(self):
+        publish(ROOT, self.site)
+        self.assertEqual(self.routes()["/README.md"][1], "302")
+        self.assertCountEqual(
+            WATCH_PATHS,
+            ("www/*", "ontology/*", "tools/www/*", "tools/ontology/vocabulary.py"),
+        )
 
     def test_referenced_shape_only(self):
         publish(ROOT, self.site)
