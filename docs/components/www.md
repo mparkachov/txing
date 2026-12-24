@@ -1,28 +1,55 @@
 # Public WWW
 
-The public site is strictly static HTML, CSS, and image assets for `txing.dev`.
-It is intentionally public-only and does not handle Cognito callbacks or AWS
-credentials.
+The public site serves static content for `txing.dev`. Office handles
+authentication. The public site has no Cognito callbacks or AWS credentials.
 
 ## Current Scope
 
-- minimal `txing.dev` landing page
+- handwritten `txing.dev` landing page with links to the six guide chapters
+- searchable architecture guide at `/docs/` in the local preview
 - sign-in link to the office SPA
 - Cloudflare Pages Git publishing
-- no package manager, Vite project, build step, version field, or environment variables
+- no Vite project, frontend package manager or site version field
 
 The sign-in link points to `https://office.txing.dev/?signin=1`. The office SPA
 then starts the PKCE Cognito flow from the office origin, so Cognito returns to
 `https://office.txing.dev/`.
 
-## Local Development
+## Architecture guide
 
-```bash
-cd www
-python3 -m http.server 5174
+The [guide](../../www/guide/index.md) explains the pattern to developers
+using the reference implementation. Keep the chapter order and URLs aligned
+with the [homepage](../../www/index.html) and [Zensical navigation](../../www/zensical.toml).
+Link to the owning engineering guides and contracts on GitHub for implementation
+details and procedures.
+
+From the repository root, build and serve a local preview with Just and uv.
+
+```sh
+just www::guide
+python3 -m http.server 5174 --bind 127.0.0.1 --directory tmp/www/site
 ```
 
+Start at [the homepage](http://127.0.0.1:5174/) or [the guide](http://127.0.0.1:5174/docs/).
+Use HTTP so the browser can load the local search index. The guide logo
+returns to the homepage. Rebuild after source edits and refresh the browser.
+
+The [recipe](../../tools/just/www.just) stages the Markdown, existing brand
+assets and [six graphs](../ontology-architecture.md#ontology-visualization)
+under `tmp/www/`. Stock Zensical builds `site/docs/` with its slate and cyan
+palette. The preview also serves the original Turtle documents under
+`/ontology/`. Term IRI redirects and Pages headers require separate verification.
+
+Run `just www::test-guide` to rebuild in strict mode and check navigation,
+canonical URLs, graph and source links, assets and indexed search terms.
+The existing `just www::dev` serves only the raw landing page.
+
 ## Cloudflare Pages
+
+The current settings below publish the raw `www/` directory. They cannot
+serve the generated guide. Coordinate the [integrated build](https://github.com/mparkachov/txing/issues/233)
+and [Pages settings](https://github.com/mparkachov/txing/issues/234) before
+publishing the new homepage links.
 
 - Project: `txing-dev`
 - Repository: `mparkachov/txing`

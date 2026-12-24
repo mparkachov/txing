@@ -1,0 +1,36 @@
+[project]
+site_name = "TXING · Architecture guide"
+site_description = "An architecture pattern for field devices that stay reachable while their high-power components sleep."
+site_url = "https://txing.dev/docs/"
+docs_dir = "guide"
+site_dir = "site/docs"
+use_directory_urls = true
+nav = [
+  { "Overview" = "index.md" },
+  { "Concept" = "concept.md" },
+  { "Industry standards" = "industry-standards.md" },
+  { "Military readiness" = "military-readiness.md" },
+  { "Software stack" = "software-stack.md" },
+  { "Distributed AI" = "distributed-ai.md" },
+  { "Full-stack coverage" = "full-stack-coverage.md" },
+]
+
+[project.extra]
+homepage = "/"
+
+[project.theme]
+logo = "assets/txing-logo.png"
+favicon = "assets/favicon.ico"
+font = false
+features = [
+  "navigation.footer",
+  "navigation.top",
+  "toc.follow",
+  "search.highlight",
+  "content.code.copy",
+]
+
+[project.theme.palette]
+scheme = "slate"
+primary = "cyan"
+accent = "cyan"

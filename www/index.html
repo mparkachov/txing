@@ -42,6 +42,7 @@
           </div>
 
           <p class="hero-link">
+            <a href="/docs/">Documentation</a>
             <a href="https://github.com/mparkachov/txing">GitHub</a>
             <a href="https://office.txing.dev/?signin=1">Sign in</a>
           </p>
@@ -90,7 +91,7 @@
       </div>
 
       <div class="topic-grid">
-        <section class="panel topic-panel reveal" aria-labelledby="concept-title">
+        <a class="panel topic-panel reveal" href="/docs/concept/" aria-labelledby="concept-chapter concept-title">
           <figure class="topic-visual" aria-hidden="true">
             <svg viewBox="0 0 240 180" role="img">
               <path class="sleep-line" d="M55 118h38M73 98h38M91 78h38" />
@@ -102,7 +103,7 @@
             </svg>
           </figure>
           <div class="topic-copy">
-            <p class="topic-kicker">Concept</p>
+            <p class="topic-kicker" id="concept-chapter">Concept</p>
             <h2 id="concept-title">Cold until the work is worth it</h2>
             <p>
               txing keeps the quiet path cheap: minimal power, sparse links, and
@@ -110,9 +111,9 @@
               stronger compute, networking, and motion only for the active job.
             </p>
           </div>
-        </section>
+        </a>
 
-        <section class="panel topic-panel reveal" aria-labelledby="standards-title">
+        <a class="panel topic-panel reveal" href="/docs/industry-standards/" aria-labelledby="standards-chapter standards-title">
           <figure class="topic-visual" aria-hidden="true">
             <svg viewBox="0 0 240 180" role="img">
               <rect class="schema-box" x="30" y="38" width="74" height="42" rx="8" />
@@ -126,7 +127,7 @@
             </svg>
           </figure>
           <div class="topic-copy">
-            <p class="topic-kicker">Industry standards</p>
+            <p class="topic-kicker" id="standards-chapter">Industry standards</p>
             <h2 id="standards-title">Sparkplug state, AWS discipline</h2>
             <p>
               Device telemetry follows Sparkplug lifecycle ideas so birth,
@@ -135,9 +136,9 @@
               the cloud side predictable.
             </p>
           </div>
-        </section>
+        </a>
 
-        <section class="panel topic-panel reveal" aria-labelledby="readiness-title">
+        <a class="panel topic-panel reveal" href="/docs/military-readiness/" aria-labelledby="readiness-chapter readiness-title">
           <figure class="topic-visual" aria-hidden="true">
             <svg viewBox="0 0 240 180" role="img">
               <path class="grid-line" d="M26 92h188M120 22v136" />
@@ -152,7 +153,7 @@
             </svg>
           </figure>
           <div class="topic-copy">
-            <p class="topic-kicker">Military readiness</p>
+            <p class="topic-kicker" id="readiness-chapter">Military readiness</p>
             <h2 id="readiness-title">REDCON as a global operating language</h2>
             <p>
               REDCON gives every node the same readiness vocabulary, whether it
@@ -160,9 +161,9 @@
               global mission posture without inspecting every subsystem.
             </p>
           </div>
-        </section>
+        </a>
 
-        <section class="panel topic-panel reveal" aria-labelledby="stack-title">
+        <a class="panel topic-panel reveal" href="/docs/software-stack/" aria-labelledby="stack-chapter stack-title">
           <figure class="topic-visual" aria-hidden="true">
             <svg viewBox="0 0 240 180" role="img">
               <rect class="terminal" x="28" y="30" width="184" height="120" rx="10" />
@@ -177,7 +178,7 @@
             </svg>
           </figure>
           <div class="topic-copy">
-            <p class="topic-kicker">Software stack</p>
+            <p class="topic-kicker" id="stack-chapter">Software stack</p>
             <h2 id="stack-title">Go, C++, and deployment mechanics</h2>
             <p>
               Go handles reliable services and tooling, C++ covers native
@@ -185,9 +186,9 @@
               packaging, and rollout repeatable as the system grows.
             </p>
           </div>
-        </section>
+        </a>
 
-        <section class="panel topic-panel reveal" aria-labelledby="ai-title">
+        <a class="panel topic-panel reveal" href="/docs/distributed-ai/" aria-labelledby="ai-chapter ai-title">
           <figure class="topic-visual" aria-hidden="true">
             <svg viewBox="0 0 240 180" role="img">
               <circle class="ai-core" cx="120" cy="90" r="24" />
@@ -201,7 +202,7 @@
             </svg>
           </figure>
           <div class="topic-copy">
-            <p class="topic-kicker">Distributed AI</p>
+            <p class="topic-kicker" id="ai-chapter">Distributed AI</p>
             <h2 id="ai-title">Future AI only when demand is real</h2>
             <p>
               The roadmap is on-demand intelligence: keep devices cold by
@@ -209,9 +210,9 @@
               route inference where power, latency, and context make sense.
             </p>
           </div>
-        </section>
+        </a>
 
-        <section class="panel topic-panel reveal" aria-labelledby="coverage-title">
+        <a class="panel topic-panel reveal" href="/docs/full-stack-coverage/" aria-labelledby="coverage-chapter coverage-title">
           <figure class="topic-visual" aria-hidden="true">
             <svg viewBox="0 0 240 180" role="img">
               <rect class="chip" x="35" y="46" width="44" height="44" rx="8" />
@@ -226,7 +227,7 @@
             </svg>
           </figure>
           <div class="topic-copy">
-            <p class="topic-kicker">Full-stack coverage</p>
+            <p class="topic-kicker" id="coverage-chapter">Full-stack coverage</p>
             <h2 id="coverage-title">From MCU hardware to serverless cloud</h2>
             <p>
               The same architecture spans device firmware, board-side runtime,
@@ -235,7 +236,7 @@
               operations.
             </p>
           </div>
-        </section>
+        </a>
       </div>
     </main>
   </body>

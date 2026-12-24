@@ -103,6 +103,7 @@ a:focus-visible {
 
 .hero-lockup {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--txing-header-gap);
   min-width: 0;
@@ -162,7 +163,8 @@ p {
 
 .hero-link {
   display: flex;
-  gap: 1rem;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
   margin-left: auto;
   justify-content: flex-end;
   font-size: 0.9rem;
@@ -188,6 +190,18 @@ p {
   align-items: start;
   min-height: 12rem;
   padding: 1rem;
+}
+
+a.topic-panel {
+  text-decoration: none;
+}
+
+.topic-kicker::after {
+  content: " →";
+}
+
+a.topic-panel:is(:hover, :focus-visible) h2 {
+  color: var(--accent);
 }
 
 .topic-visual {
@@ -419,7 +433,6 @@ h2 {
   }
 
   .hero-lockup {
-    flex-wrap: wrap;
     gap: 0.75rem;
   }
 

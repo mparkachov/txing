@@ -37,3 +37,24 @@ maps:
 # Regenerate the maps and compare their contents with the domain modules.
 test-maps: maps
     cd "{{ root_dir }}" && {{ publish }} python tools/www/test_maps.py
+
+# Preview the guide at /docs/ alongside the homepage and original Turtle files.
+guide: maps
+    #!/bin/sh
+    set -eu
+    cd "{{ root_dir }}"
+    stage=tmp/www
+    site="$stage/site"
+    rm -rf "$stage/guide" "$site"
+    mkdir -p "$stage/guide/assets" "$stage/guide/maps" "$site/ontology"
+    cp www/zensical.toml "$stage/"
+    cp www/guide/*.md "$stage/guide/"
+    cp www/txing-logo.png www/favicon.ico "$stage/guide/assets/"
+    cp "$stage"/maps/*.html "$stage/guide/maps/"
+    cp www/index.html www/*.css www/*.png www/favicon.ico "$site/"
+    cp ontology/*.ttl "$site/ontology/"
+    {{ publish }} zensical build --config-file "$stage/zensical.toml" --clean --strict
+
+# Verify the generated guide, navigation, chapter resources and search index.
+test-guide: guide
+    cd "{{ root_dir }}" && {{ publish }} python tools/www/test_guide.py
