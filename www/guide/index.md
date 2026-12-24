@@ -10,7 +10,7 @@ How do you keep a field device reachable when its main computer, camera and high
 
 **How** · Keep a watch link available, wake the action layer on demand and report readiness from observed capabilities. A caller can then distinguish “the board has power” from “the camera can stream.”
 
-[Trace a wake request](full-stack-coverage.md){ .md-button .md-button--primary }
+[From wake request to first frame](full-stack-coverage.md){ .md-button .md-button--primary }
 [Explore the ontology](ontology/index.md){ .md-button }
 
 ## Six views of the architecture
