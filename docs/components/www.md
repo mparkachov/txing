@@ -112,8 +112,9 @@ Pages preview and that the written steps also work on their own.
 ## Ontology publication
 
 The [Turtle-first publisher](../ontology-architecture.md#turtle-first-publication)
-reads the current ontology declarations after the guide build so it can
-detect collisions with existing URLs. Keep `dist/_redirects` generated.
+reads the ontology declarations and named SHACL shapes in linked files
+after the guide build so it can detect collisions with existing URLs.
+Keep `dist/_redirects` generated.
 The [Turtle header](../../www/_headers) and
 [root 404 page](../../www/404.html) are static site assets.
 
@@ -228,7 +229,8 @@ with the checkout. A successful `cmp` prints nothing.
 ```sh
 site='https://<deployment>.<project>.pages.dev'
 for route in /ontology /ontology/Capability /ontology/capability \
-    /ontology/capability/agent /README.md /ontology/CAPABILITY \
+    /ontology/capability/agent /ontology/shapes/CapabilityBinding \
+    /README.md /ontology/CAPABILITY /ontology/shapes/capabilitybinding \
     /ontology/missing.ttl /docs/missing/; do
     printf '\n%s\n' "$route"
     curl -sSI -H 'Accept: text/html' "$site$route"
@@ -244,6 +246,7 @@ done
 |---|---|
 | `/ontology`, `/ontology/Capability` | 303 to `/ontology/txing.ttl` |
 | `/ontology/capability`, `/ontology/capability/agent` | 303 to `/ontology/capability.ttl` |
+| `/ontology/shapes/CapabilityBinding` | 303 to `/ontology/shapes/capability.ttl` |
 | `/README.md` | 302 to the repository's `blob/main/README.md` on GitHub |
 | Wrong case, missing Turtle or missing guide page | 404 with the appropriate root or guide error page |
 | Entry document after following the 303 | Original Turtle with relative imports of `aws.ttl`, `capability.ttl`, `lifecycle.ttl` and `redcon.ttl` |

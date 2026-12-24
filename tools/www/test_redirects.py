@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from rdflib import DCTERMS, Graph, OWL, RDF, RDFS, URIRef
+from rdflib import DCTERMS, Graph, OWL, RDF, RDFS, SH, URIRef
 
 from tools.ontology.vocabulary import KINDS, Invalid
 from tools.www.pages import WATCH_PATHS
@@ -48,6 +48,14 @@ class Publication(unittest.TestCase):
                 if kind in KINDS and str(subject).startswith(ORIGIN + "/ontology"):
                     expected[str(subject).removeprefix(ORIGIN)] = (path, "303")
 
+        for source in (self.site / "ontology/shapes").glob("*.ttl"):
+            path = "/" + source.relative_to(self.site).as_posix()
+            graph = Graph().parse(data=source.read_bytes(), format="turtle", publicID=ORIGIN + path)
+            for kind in (SH.NodeShape, SH.PropertyShape):
+                for term in graph.subjects(RDF.type, kind):
+                    if isinstance(term, URIRef) and term.startswith(ORIGIN + "/ontology/shapes/"):
+                        expected[term.removeprefix(ORIGIN)] = (path, "303")
+
         routes = self.routes()
         for path in sources:
             expected[path] = ("https://github.com/mparkachov/txing/blob/main" + path, "302")
@@ -73,7 +81,11 @@ class Publication(unittest.TestCase):
         publish(ROOT, self.site)
         shape = "ontology/shapes/capability.ttl"
         self.assertEqual((self.site / shape).read_bytes(), (ROOT / shape).read_bytes())
-        self.assertNotIn("/" + shape, self.routes())
+        routes = self.routes()
+        self.assertEqual(routes["/ontology/shapes/CapabilityBinding"], ("/" + shape, "303"))
+        self.assertNotIn("/" + shape, routes)
+        self.assertNotIn("/ontology/shapes/Level", routes)
+        self.assertFalse((self.site / "ontology/shapes/vocabulary.ttl").exists())
         self.assertFalse((self.site / "ontology/tests").exists())
 
     def test_guide_collisions(self):
@@ -111,6 +123,46 @@ txing:NewTerm a owl:Class ;
         module.write_text(text)
         publish(root, self.site)
         self.assertEqual((self.site / "_redirects").read_bytes(), original)
+
+    def test_named_shapes_follow_their_document(self):
+        root = self.source_tree()
+        original = self.routes()
+        module = root / "ontology/txing.ttl"
+        text = module.read_text()
+        extra = root / "ontology/shapes/extra.ttl"
+        extra.write_text("""
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+<Example> a sh:NodeShape ; sh:property <ExampleName>, [ sh:path sh:name ] .
+<ExampleName> a sh:PropertyShape ; sh:path sh:name .
+<https://example.org/Foreign> a sh:NodeShape .
+""")
+        module.write_text(text + "\ntxing:Txing rdfs:seeAlso <shapes/extra.ttl> .\n")
+        publish(root, self.site)
+        self.assertEqual(self.routes(), original | {
+            "/ontology/shapes/Example": ("/ontology/shapes/extra.ttl", "303"),
+            "/ontology/shapes/ExampleName": ("/ontology/shapes/extra.ttl", "303"),
+        })
+        module.write_text(text)
+        publish(root, self.site)
+        self.assertEqual(self.routes(), original)
+
+    def test_invalid_shape_publication(self):
+        root = self.source_tree()
+        module = root / "ontology/txing.ttl"
+        module.write_text(module.read_text() + "\ntxing:Txing rdfs:seeAlso <shapes/extra.ttl> .\n")
+        extra = root / "ontology/shapes/extra.ttl"
+        for declaration, error in (
+            ("<CapabilityBinding> a sh:NodeShape .", "CapabilityBinding"),
+            ("<capability.ttl> a sh:NodeShape .", "mask a published document"),
+            ("<Example#part> a sh:NodeShape .", "Example#part"),
+            ("<Example?part> a sh:NodeShape .", "Example\\?part"),
+            ("<../Capability> a sh:NodeShape .", "Capability"),
+            ("<Broken> a", "extra.ttl"),
+        ):
+            with self.subTest(declaration=declaration):
+                extra.write_text("@prefix sh: <http://www.w3.org/ns/shacl#> .\n" + declaration)
+                with self.assertRaisesRegex(ValueError, error):
+                    publish(root, self.site)
 
     def test_invalid_publication(self):
         root = self.source_tree()

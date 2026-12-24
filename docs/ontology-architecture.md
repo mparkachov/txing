@@ -105,6 +105,7 @@ graphs have separate URLs.
 | `/ontology`, `/ontology/Capability` | 303 to `/ontology/txing.ttl` |
 | `/ontology/capability`, `/ontology/capability/agent` | 303 to `/ontology/capability.ttl` |
 | `/ontology/redcon/DCMD.redcon` | 303 to `/ontology/redcon.ttl` |
+| `/ontology/shapes/CapabilityBinding` | 303 to `/ontology/shapes/capability.ttl` |
 | `/ontology/redcon.ttl` | 200 with the original Turtle bytes |
 | `/ontology/redcon/REDCON-99` | 404 |
 | `/docs/military-readiness/` | HTML chapter with a link to the readiness graph |
@@ -121,8 +122,14 @@ The [header rule](../www/_headers) serves Turtle as
 [`text/turtle; charset=utf-8`](https://www.w3.org/TR/turtle/#sec-mediaType).
 The entry document and its imports stay together under `/ontology/`, so
 clients can resolve the four relative filenames against the final document
-URL. The linked [capability shape](../ontology/shapes/capability.ttl) stays
-at `/ontology/shapes/capability.ttl` outside the OWL import graph.
+URL. SHACL documents stay outside the OWL import graph. The publisher reads
+only shape files linked from domain modules through relative `dcterms:source`
+or `rdfs:seeAlso` references, such as the [capability shape](../ontology/shapes/capability.ttl).
+Each named `sh:NodeShape` or `sh:PropertyShape` declared directly under
+`https://txing.dev/ontology/shapes/` gets a 303 to its declaring file.
+Shape IRIs are case-sensitive and must have a single owner. Anonymous shapes
+and external IRIs receive no routes. The internal validation shapes in
+`ontology/shapes/vocabulary.ttl` remain unpublished.
 
 Relative `dcterms:source` and `rdfs:seeAlso` references to repository
 files get exact 302 redirects to the corresponding GitHub paths on `main`.

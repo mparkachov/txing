@@ -4,14 +4,15 @@ import argparse
 import re
 import shutil
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
-from rdflib import DCTERMS, RDF, RDFS, URIRef
+from rdflib import DCTERMS, Graph, RDF, RDFS, SH, URIRef
 
 from tools.ontology.vocabulary import BASE, EXTERNAL, KINDS, Invalid, load
 
 
 ONTOLOGY = urlsplit(BASE).path
+SHAPES = BASE + "shapes/"
 GITHUB = "https://github.com/mparkachov/txing/blob/main"
 MAX_RULES = 2000
 MAX_LENGTH = 1000
@@ -49,6 +50,25 @@ def local_references(graph, root):
             yield exact_path("/" + source.relative_to(root).as_posix())
 
 
+def named_shapes(root, document):
+    # Resolve relative shape IRIs just as a client loading the public document would.
+    data = (root / document[1:]).read_bytes()
+    try:
+        graph = Graph().parse(data=data, format="turtle", publicID=urljoin(BASE, document))
+    except Exception as error:
+        raise ValueError(f"{document}: invalid Turtle: {error}") from error
+
+    for term, kind in graph.subject_objects(RDF.type):
+        if kind not in (SH.NodeShape, SH.PropertyShape):
+            continue
+        if not isinstance(term, URIRef) or not term.startswith(BASE):
+            continue
+        name = term.removeprefix(SHAPES)
+        if not term.startswith(SHAPES) or not name or any(char in name for char in "/?#"):
+            raise ValueError(f"{document}: declare {term} directly under {SHAPES}")
+        yield urlsplit(term).path
+
+
 def publish(root, site):
     root = root.resolve()
     graph, owners = load(root / "ontology")
@@ -70,6 +90,10 @@ def publish(root, site):
             if not path.startswith(ONTOLOGY + "shapes/") or not path.endswith(".ttl"):
                 raise ValueError(f"{path}: unsupported ontology publication target")
             documents.add(path)
+            for shape in named_shapes(root, path):
+                if shape in routes:
+                    raise ValueError(f"{path}: {shape} already declared in {routes[shape][0]}")
+                routes[shape] = (path, 303)
         else:
             routes[path] = (GITHUB + path, 302)
 

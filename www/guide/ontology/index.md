@@ -40,7 +40,9 @@ The prefix tells you which Turtle file owns a term. For example, `txing:Capabili
 
 ## Load the vocabulary
 
-Start with [txing.ttl](/ontology/txing.ttl) and follow its four relative `owl:imports`. Load the [capability SHACL shape](/ontology/shapes/capability.ttl) separately for validation.
+Start with [txing.ttl](/ontology/txing.ttl) and follow its four relative `owl:imports`.
+
+To validate capability bindings, load the [SHACL file](/ontology/shapes/capability.ttl) separately. The shape IRI `https://txing.dev/ontology/shapes/CapabilityBinding` redirects to that file.
 
 Use the full, case-sensitive IRI in RDF. For example, `capability:agent` expands to `https://txing.dev/ontology/capability/agent`. A request for this IRI redirects to the Turtle file that defines it.
 

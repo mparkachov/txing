@@ -45,6 +45,7 @@ class Pages(unittest.TestCase):
         self.assertIn("/ontology /ontology/txing.ttl 303", rules)
         self.assertIn("/ontology/Capability /ontology/txing.ttl 303", rules)
         self.assertIn("/ontology/capability /ontology/capability.ttl 303", rules)
+        self.assertIn("/ontology/shapes/CapabilityBinding /ontology/shapes/capability.ttl 303", rules)
         for rule in rules:
             path, destination, status = rule.split()
             for accept in ACCEPT:
@@ -56,7 +57,9 @@ class Pages(unittest.TestCase):
         origin = f"http://127.0.0.1:{self.port}/"
         modules = set(Path("ontology").glob("*.ttl"))
         entry = Path("ontology/txing.ttl")
-        for file in modules | {Path("ontology/shapes/capability.ttl")}:
+        shapes = {path.relative_to(SITE) for path in (SITE / "ontology/shapes").glob("*.ttl")}
+        self.assertIn(Path("ontology/shapes/capability.ttl"), shapes)
+        for file in modules | shapes:
             for accept in ACCEPT:
                 with self.subTest(file=file, accept=accept):
                     headers, body = self.get("/" + file.as_posix(), accept=accept)
@@ -72,6 +75,7 @@ class Pages(unittest.TestCase):
     def test_unknown_paths(self):
         for path in (
             "/ontology/", "/ontology/CAPABILITY", "/ontology/redcon/REDCON-99",
+            "/ontology/shapes/capabilitybinding", "/ontology/shapes/Level", "/ontology/shapes/vocabulary.ttl",
             "/ontology/missing.ttl", "/ontology/tests/cases/managed.ttl",
             "/AGENTS.md", "/docs/missing/", "/docs/guide/index.md",
         ):
