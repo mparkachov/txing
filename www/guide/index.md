@@ -11,7 +11,7 @@ How do you keep a field device reachable when its main computer, camera and high
 **How** · Keep a watch link available, wake the action layer on demand and report readiness from observed capabilities. A caller can then distinguish “the board has power” from “the camera can stream.”
 
 [Trace a wake request](full-stack-coverage.md){ .md-button .md-button--primary }
-[Explore the txing graph](maps/txing.html){ .md-button }
+[Explore the ontology](ontology/index.md){ .md-button }
 
 ## Six views of the architecture
 
@@ -51,14 +51,22 @@ How do you keep a field device reachable when its main computer, camera and high
 
     ---
 
-    Follow one camera wake-up from command to verified video readiness, then examine a stale report after shutdown.
+    Trace how Office, cloud services and field hardware work together to wake a device and deliver the first video frame.
 
 </div>
 
 ## Using this guide
 
-The **pattern** describes design choices you can apply to another system. The **reference implementation** shows how this repository applies them. The examples follow a camera on a device of type `unit`. The virtual quad illustrates a different readiness policy using the same vocabulary.
+The **pattern** describes design choices you can apply to another system. The **reference implementation** shows how this repository applies them. Compare the [watch links](concept.md#watch-and-action-links) of two device types. `unit` uses BLE and TBot uses Thread. The virtual quad illustrates a different readiness policy using the same vocabulary.
 
-Each chapter links to an interactive graph. Select a node to read its definition. For machine-readable definitions, start with [txing.ttl](/ontology/txing.ttl) and follow its four imports. This vocabulary is advisory. The implementation contracts on GitHub govern current behavior.
+Each chapter ends with **Technical references**. Open the interactive graph and select a node to read its definition. The ontology is advisory. The implementation contracts on GitHub govern current behavior.
 
-[Project repository](https://github.com/mparkachov/txing) · [Engineering guides](https://github.com/mparkachov/txing/blob/main/docs/README.md) · [Turtle sources](https://github.com/mparkachov/txing/tree/main/ontology) · [txing.dev](/)
+## Technical references
+
+| Link | Description |
+| --- | --- |
+| [txing.ttl](/ontology/txing.ttl) | Load the shared vocabulary and follow its four imports for the complete ontology. |
+| [Turtle sources](https://github.com/mparkachov/txing/tree/main/ontology) | Browse the individual ontology modules and validation shapes on GitHub. |
+| [Engineering guides](https://github.com/mparkachov/txing/blob/main/docs/README.md) | Find setup instructions, component guides and implementation contracts. |
+| [Project repository](https://github.com/mparkachov/txing) | Explore the source code for the reference implementation. |
+| [txing.dev](/) | Return to the project homepage for a summary of the six architecture topics. |

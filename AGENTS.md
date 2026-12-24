@@ -152,9 +152,11 @@ unless a shared contract or consistency issue requires coordinated updates.
 ## Documentation placement
 
 - Keep root `AGENTS.md` limited to routing, workflow, and critical gates.
-- Keep documentation aligned with the current implementation. Update the
-  owning guide and links when the change affects a durable contract or a
-  repeatable procedure. Keep session-specific troubleshooting in chat.
+- For every implementation Issue, [review documentation](docs/agent-guidance/spec-driven-development.md#documentation-review)
+  across technical guides and contracts in `docs/`, the public guide in
+  `www/guide/`, the homepage and the advisory terms in `ontology/`. Update
+  affected guidance and record the reason for unchanged areas at closeout.
+  Keep session-specific troubleshooting in chat.
 - Keep one canonical guide per functionality. Extend the owning guide and
   link to it from related docs. Record test results and intermediate steps in
   GitHub Issues, CI, or clearly marked history when retention is needed.

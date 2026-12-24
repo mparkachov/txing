@@ -108,13 +108,18 @@ window plus network jitter. The Thread daemon coalesces overlapping
 discovery/state-maintenance cycles and uses bounded per-device work scheduling:
 a received REDCON command cancels an in-flight maintenance GET for that device
 and runs before queued maintenance. This prevents a command for a sleeping
-device from missing its next child poll behind periodic state work. `tbot`
-normalizes public REDCON 1, 2, and 3 to transport REDCON 3; `power-si` and
-`power-nrf` accept only transport REDCON 3 and 4. A Thread loss or REDCON 4
-invalidates retained board evidence, so a later tbot wake requires fresh board,
-MCP, and video state before it can project REDCON 2 or 1. The daemon's
-command-received and transition-confirmed logs are the operator evidence for
-this bound.
+device from missing its next child poll behind periodic state work. Compare
+the daemon's command-received and transition-confirmed logs to check timing.
+
+For TBot, the Thread adapter maps public targets REDCON-1 through REDCON-3
+to MCU REDCON-3 and passes REDCON-4 through unchanged. `power-si` and
+`power-nrf` accept only REDCON-3 and REDCON-4. Loss of Thread connectivity or
+confirmation of REDCON-4 clears TBot's retained board evidence. On the next
+wake, the rig needs fresh evidence that the board and MAVLink service are
+available for REDCON-2. REDCON-1 also requires fresh video readiness. See the
+[TBot manifest](../../devices/tbot/manifest.toml) and the
+[board REDCON contract](board.md#redcon-contract).
+
 The Thread daemon reads the active SRP registry through the configured
 `TXING_THREAD_OT_CTL` command (`ot-ctl` by default). It does not require mDNS
 publication or DNS records in `/etc/resolv.conf`; a rig using `power-si` must

@@ -1,18 +1,30 @@
 [project]
-site_name = "TXING · Architecture guide"
+site_name = "TXING · Documentation"
 site_description = "An architecture pattern for field devices that stay reachable while their high-power components sleep."
 site_url = "https://txing.dev/docs/"
 docs_dir = "guide"
 site_dir = "site/docs"
 use_directory_urls = true
 nav = [
-  { "Overview" = "index.md" },
-  { "Concept" = "concept.md" },
-  { "Industry standards" = "industry-standards.md" },
-  { "Military readiness" = "military-readiness.md" },
-  { "Software stack" = "software-stack.md" },
-  { "Distributed AI" = "distributed-ai.md" },
-  { "Full-stack coverage" = "full-stack-coverage.md" },
+  { "Architecture" = [
+    { "Overview" = "index.md" },
+    { "Concept" = "concept.md" },
+    { "Industry standards" = "industry-standards.md" },
+    { "Military readiness" = "military-readiness.md" },
+    { "Software stack" = "software-stack.md" },
+    { "Distributed AI" = "distributed-ai.md" },
+    { "Full-stack coverage" = "full-stack-coverage.md" },
+  ] },
+  { "Ontology" = [
+    { "Overview" = "ontology/index.md" },
+    { "Full ontology" = "ontology/full.md" },
+    { "Txing" = "ontology/txing.md" },
+    { "Lifecycle" = "ontology/lifecycle.md" },
+    { "REDCON" = "ontology/readiness.md" },
+    { "Capabilities" = "ontology/capabilities.md" },
+    { "Agent" = "ontology/agent.md" },
+    { "Office and Witness" = "ontology/office.md" },
+  ] },
 ]
 
 [project.extra]
@@ -23,6 +35,8 @@ logo = "assets/txing-logo.png"
 favicon = "assets/favicon.ico"
 font = false
 features = [
+  "navigation.tabs",
+  "navigation.tabs.sticky",
   "navigation.footer",
   "navigation.top",
   "toc.follow",

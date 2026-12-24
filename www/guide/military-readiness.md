@@ -1,28 +1,32 @@
 # Military readiness
 
-**What can the device do right now?** REDCON stands for **readiness condition**. Lower codes indicate greater readiness. A caller can ask for a posture without knowing how each device powers its hardware or starts services.
+**REDCON** stands for **readiness condition**. It gives towns, rigs and txings a common vocabulary for what each can do now. Lower numbers mean greater readiness.
 
-The four levels borrow the idea of readiness from U.S. Army FM 71-1. The relationship is conceptual. The project makes no formal compliance claim and assigns no time-to-readiness guarantee.
+A town and a rig can both be at **REDCON-1** while every txing on that rig is at **REDCON-4**. Each level describes one part of the system.
+
+- **Town** — The current system assigns every town a fixed REDCON-1. This reflects the assumption that AWS is available. Check platform health and the readiness of individual rigs separately.
+- **Rig** — At REDCON-1 the rig runs its full coordination workload, even when all its txings are asleep. At REDCON-4 it suspends that work but stays reachable for commands.
+- **Txing** — The rig uses observed capabilities to determine the txing's readiness. Every txing supports REDCON-4. Higher levels depend on its type. A [weather station](https://github.com/mparkachov/txing/blob/main/devices/weather/manifest.toml) can spend its entire life at REDCON-4 sending small reports.
 
 ## Four live postures
 
-On `unit`, every live level requires a commandable BLE connection. Seeing an advertisement alone is insufficient. The rig must be able to read the MCU's state and expect command writes to work. The board exposes its control tools over the Model Context Protocol (MCP). Other device types use their own evidence.
+The four levels and their ordering draw on [U.S. Army FM 71-1, Appendix E, Figure E-1](https://www.globalsecurity.org/military/library/policy/army/fm/71-1/711apxef.htm). The relationship is conceptual. txing defines its own capability requirements and makes no claim of formal military compliance.
 
-| Level | Public name | Color | Evidence on a reachable unit |
+| Level | Public name | Color | Meaning |
 | --- | --- | --- | --- |
-| REDCON-4 | Cold Camp | Green | The BLE watch path is commandable and board power is off. |
-| REDCON-3 | Torch-Up | Yellow | Board power is on. The board's MCP control service is unavailable. |
-| REDCON-2 | Ember Watch | Orange / Amber | The board and MCP service are available. Current video readiness is missing. |
-| REDCON-1 | Hot Rig | Red | The control path is available and the board reports fresh video readiness. |
+| REDCON-4 | Cold Camp | Green | **Minimum readiness.** The rig or txing stays reachable while its main work is suspended. |
+| REDCON-3 | Torch-Up | Yellow | **Reduced readiness.** The action layer has power. Local control services may still be unavailable. |
+| REDCON-2 | Ember Watch | Orange / Amber | **Operational readiness.** Local processing and control are available. Full remote interaction may still be unavailable. |
+| REDCON-1 | Hot Rig | Red | **Full readiness.** A rig can perform its full coordination workload. A txing's action link and services are ready for live work. |
 
-A live device at REDCON-4 can accept a supported wake command. When the rig reports `DDEATH`, Office disables readiness commands. The unavailable device has **no live REDCON value**.
+**REDCON carries no estimate or guarantee of time to readiness.** A txing may pass through REDCON-3 during startup or stay there indefinitely.
 
-REDCON-3 may be a transient observation during boot or a stable operating state. The level alone cannot distinguish the two.
+Check [lifecycle availability](industry-standards.md#mqtt-and-sparkplug) before interpreting a level. After `NDEATH` for a rig or `DDEATH` for a txing, Office disables readiness commands for that rig or txing. It has **no live REDCON value** until the next birth.
 
 ## Requested, commandable and reported
 
 - **Requested** is the target a caller issued.
-- **Commandable** describes which targets the device type accepts.
+- **Commandable** describes which targets the rig or txing type accepts.
 - **Reported** is the posture the system can establish from evidence.
 
 The virtual quad accepts requests for REDCON-1 and REDCON-4. It can report all four postures. A client that builds a command menu from observed levels would incorrectly offer two extra commands.
@@ -40,7 +44,23 @@ For a live session, targets 1 through 3 accept equal or greater readiness. Sleep
 
 For example, a device can pass through REDCON-3 between samples. If the next report is REDCON-2, the request for 3 has succeeded. A later request to sleep still needs a report of 4.
 
-[Explore REDCON relationships](maps/readiness.html){ .md-button .md-button--primary }
-[redcon.ttl](/ontology/redcon.ttl){ .md-button }
+## Comparing the `unit` and TBot device types
 
-[Operating posture](https://github.com/mparkachov/txing/blob/main/README.md#operating-posture) · [Unit manifest](https://github.com/mparkachov/txing/blob/main/devices/unit/manifest.toml) · [Virtual quad manifest](https://github.com/mparkachov/txing/blob/main/devices/virtual-quad/manifest.toml) · [Office target comparison](https://github.com/mparkachov/txing/blob/main/office/src/sparkplug-model.ts#L236-L247)
+Both device types support all four REDCON levels. At every live level, the rig checks the [watch link](concept.md#watch-and-action-links) using the protocol for that device type.
+
+- **`unit` over BLE** — An advertisement helps the rig find the device. The rig needs a GATT session in which it can read MCU state and expects command writes to work.
+- **TBot over Thread** — Service discovery gives the rig an address. The rig needs a valid CoAP response from the MCU to establish reachability.
+
+Once the rig confirms reachability, it reports **REDCON-4** while the board is off and **REDCON-3** when it has power but control is unavailable. **REDCON-2** requires a working board and control service. `unit` uses the Model Context Protocol (MCP) and TBot uses MAVLink. **REDCON-1** also requires [fresh evidence that the board can stream video](full-stack-coverage.md#3-observe-services).
+
+## Technical references
+
+| Link | Description |
+| --- | --- |
+| [REDCON graph](ontology/readiness.md) | Explore which reported levels satisfy each requested level. |
+| [redcon.ttl](/ontology/redcon.ttl) | Turtle definitions of the four levels, their ordering, prerequisites and transitions. |
+| [Operating posture](https://github.com/mparkachov/txing/blob/main/README.md#operating-posture) | Look up the public names, colors and meaning of each level. |
+| [`unit` manifest](https://github.com/mparkachov/txing/blob/main/devices/unit/manifest.toml) | See how BLE, board power, MCP and video determine readiness on `unit`. |
+| [TBot manifest](https://github.com/mparkachov/txing/blob/main/devices/tbot/manifest.toml) | Compare TBot's readiness rules for Thread, MAVLink and video. |
+| [Virtual quad manifest](https://github.com/mparkachov/txing/blob/main/devices/virtual-quad/manifest.toml) | Compare two commandable levels with four reportable levels. |
+| [Office target comparison](https://github.com/mparkachov/txing/blob/main/office/src/sparkplug-model.ts#L236-L247) | Read the TypeScript function that decides whether a request has succeeded. |

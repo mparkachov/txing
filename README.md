@@ -26,16 +26,16 @@ From the concept's point of view, a human is only one example of an operator. A 
 
 ## The two links
 
-Every `txing` design assumes two classes of connection.
+Every `txing` needs a **watch link**. An **action link** is optional. The two roles can share hardware if the watch link remains usable while the action layer sleeps.
 
 | Link | Role | Characteristics | Examples |
 | --- | --- | --- | --- |
-| Watch link | Reach the device in the sleep state and move tiny amounts of data | Ultra-low power, sparse payloads, tolerant of delay, built for wake-on-demand and small telemetry | LoRa, narrowband radio, satellite burst links, low-duty-cycle cellular, BLE as a proof of concept |
+| Watch link | Reach the device in the sleep state and move tiny amounts of data | Ultra-low power, sparse payloads, tolerant of delay, built for wake-on-demand and small telemetry | BLE, Thread, LoRa, narrowband radio, satellite burst links, low-duty-cycle cellular |
 | Action link | Carry live work once the device is in the wakeup state | Higher bandwidth, lower latency, supports streaming, operator interaction, and heavier processing close to the edge or in the cloud | Wi-Fi, LTE/5G, Ethernet, Starlink |
 
-The watch link is for messages like "wake up", "still alive", or a tiny report such as temperature and humidity every ten minutes. A weather station sending periodic LoRa updates is a clean example of this side of the pattern. In this repository, BLE is only the simplest proof-of-concept implementation of that class of link.
+The watch link carries wake requests and small reports. A weather station can spend its entire life sending periodic readings over LoRa. For a camera, the rig can wake the board through a microcontroller using BLE GATT on [`unit`](./devices/unit/manifest.toml) or CoAP over Thread on [TBot](./devices/tbot/README.md#mcu-contract).
 
-The action link is for live work: richer telemetry, video, operator control, and near-real-time processing on stronger local hardware or in the cloud. In this repository it is Wi-Fi. In a different `txing` device, it could just as naturally be Starlink.
+The action link carries work that needs more bandwidth or lower latency, such as live video, interactive control or remote processing. For example, once the `unit` board connects over Wi-Fi and its video service is ready, Office can receive video and send MCP tool calls over the same WebRTC session. TBot uses [separate WebRTC connections](./docs/contracts/board-mavlink.md#shared-local-and-webrtc-interfaces) for video and MAVLink control.
 
 ## Operating posture
 
@@ -98,7 +98,8 @@ That means the regional coordinator is not itself a `txing` in the current imple
 
 This repository contains one sample implementation of the `txing` concept:
 
-- `devices/unit/`: the current self-contained device type implementation
+- `devices/unit/`: BLE watch link, MCP control and board video
+- `devices/tbot/`: Thread watch link, MAVLink control and board video
 - `devices/template/`: scaffold for future device types using manifest-declared processes and web adapters
 - `rig/`: the current Raspberry Pi coordinator that acts as the `rig` lifecycle runtime and bridges cloud intent to the watch link
 - `witness/`: the Sparkplug-to-shadow projection component
@@ -106,8 +107,6 @@ This repository contains one sample implementation of the `txing` concept:
 - `www/`: the public `txing.dev` static site
 - `docs/`: repo-level setup, workflow, and component documentation
 - `devices/unit/docs/`: unit-specific contracts for Thing Shadow, Sparkplug, BLE, and board video
-
-In this implementation, the watch link is BLE and the action link is Wi-Fi. Those are examples, not the definition of `txing`.
 
 Documentation entry points:
 

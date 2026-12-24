@@ -6,7 +6,7 @@ authentication. The public site has no Cognito callbacks or AWS credentials.
 ## Current Scope
 
 - handwritten `txing.dev` landing page with links to the six guide chapters
-- searchable architecture guide and six interactive graphs under `/docs/`
+- searchable architecture guide, ontology reference and interactive graphs under `/docs/`
 - machine-readable Turtle documents and exact redirects under `/ontology`
 - sign-in link to the office SPA
 - Cloudflare Pages Git publishing
@@ -30,7 +30,7 @@ the Python 3.15+ ontology validation environment.
 just www::build
 ```
 
-The [recipes](../../tools/just/www.just) generate the six maps, stage the
+The [recipes](../../tools/just/www.just) generate the graphs, stage the
 listed Markdown chapters and brand assets under `tmp/www/`, then run a
 strict Zensical build. They add the public landing page files and publish
 the ontology against that complete tree. A successful build replaces
@@ -68,7 +68,7 @@ just www::test-http
 ```
 
 This compares served assets with `dist/`, including nested chapters, the
-search worker and index, and the six graphs after Pages normalizes their
+search worker and index, and all seven graphs after Pages normalizes their
 `.html` links. It checks every generated redirect with HTML and Turtle
 `Accept` headers, verifies the original Turtle bytes, media type and relative
 imports, and checks both root and guide 404 pages. It inspects GitHub
@@ -77,6 +77,13 @@ redirect destinations locally. A plain file server ignores `_redirects` and
 
 ## Architecture guide
 
+The two top-level sections use Zensical's [navigation tabs](https://zensical.org/docs/setup/navigation/#navigation-tabs)
+on wide screens and its navigation drawer on smaller screens. **Architecture**
+starts at `/docs/`. **[Ontology](../../www/guide/ontology/index.md)** at
+`/docs/ontology/` brings together the full graph, six focused chapter graphs,
+Turtle modules and validation shape. Keep the public IRIs under `/ontology` reserved for
+machine-readable publication.
+
 The [guide](../../www/guide/index.md) explains the pattern to developers
 using the reference implementation. Keep the chapter order and URLs aligned
 with the [homepage](../../www/index.html) and [Zensical navigation](../../www/zensical.toml).
@@ -84,9 +91,21 @@ Link to the owning engineering guides and contracts on GitHub for implementation
 details and procedures.
 
 Stock Zensical provides local search and the slate and cyan palette.
-The guide logo returns to the homepage. The [six graphs](../ontology-architecture.md#ontology-visualization)
-come directly from the ttl3d CLI. Keep drafts outside the recipe's list of
-published chapters and keep the original engineering guides on GitHub.
+The guide logo returns to the homepage. Each graph link leads to a page
+under `/docs/ontology/` that embeds the corresponding [ttl3d viewer](../ontology-architecture.md#ontology-visualization)
+from `/docs/maps/`. The Ontology menu beside the viewer lets readers
+switch graphs or return to **Overview**. On narrow screens, open the
+navigation drawer to reach the same menu. **Open full screen** opens the
+standalone viewer in a new tab. The seven graph pages hide the right
+sidebar and stay out of search results so readers
+find the explanations in the overview and chapters. Keep drafts outside
+the recipe's list of published pages and keep engineering guides on GitHub.
+
+The [Full-stack coverage](../../www/guide/full-stack-coverage.md) sequence
+diagram uses a Mermaid fence. Zensical loads Mermaid from `unpkg.com` in the
+browser. Keep the diagram source inside `data-search-exclude` so local search
+returns the surrounding explanation. Check that the diagram renders in the
+Pages preview and that the written steps also work on their own.
 
 ## Ontology publication
 
@@ -174,7 +193,10 @@ match nested files and can bypass filtering for empty or large pushes.
    watch paths with the dashboard. Open `/` and check Documentation, all
    six chapter cards and the Office sign-in destination. Reload
    `/docs/military-readiness/` directly. Search for `DCMD`,
-   `capability.agent` and `Ember Watch`. Follow each chapter's graph,
+   `capability.agent` and `Ember Watch`. Open the full graph from Ontology,
+   switch between 3D and 2D and inspect a node. Check **Open full screen**.
+   Use the Ontology menu to switch graphs and return to **Overview**.
+   Follow each chapter's graph,
    Turtle and GitHub links. Check that the guide logo returns home.
 3. Perform the HTTP checks below on the same preview. When satisfied,
    merge or push the reviewed changes to `main` through the usual Git

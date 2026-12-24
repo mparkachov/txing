@@ -27,7 +27,11 @@ The cloud controller owns the `agent` shadow. Local runs log locally. Office com
 
 The longer-term goal is to start inference when a task justifies its cost. On-device inference can avoid transmitting raw observations. Remote inference can provide more compute when connectivity and latency allow it. A design must also specify what happens when the connection drops during a decision.
 
-[Explore agent evidence](maps/agent.html){ .md-button .md-button--primary }
-[capability.ttl](/ontology/capability.ttl){ .md-button }
+## Technical references
 
-[Runtime responsibilities](https://github.com/mparkachov/txing/blob/main/docs/components/agent.md#runtime-responsibilities) · [Agent shadow contract](https://github.com/mparkachov/txing/blob/main/docs/contracts/agent-shadow.md#device-and-office-boundaries)
+| Link | Description |
+| --- | --- |
+| [Agent graph](ontology/agent.md) | Explore the evidence that distinguishes agent eligibility from verified execution. |
+| [capability.ttl](/ontology/capability.ttl) | Turtle definitions of the agent capability and the evidence Office uses for its badge. |
+| [Runtime responsibilities](https://github.com/mparkachov/txing/blob/main/docs/components/agent.md#runtime-responsibilities) | See how the C++ runtime handles device sessions, operator actions and hosting. |
+| [Agent shadow contract](https://github.com/mparkachov/txing/blob/main/docs/contracts/agent-shadow.md#device-and-office-boundaries) | Check when Office shows a running agent and how control authority is granted. |

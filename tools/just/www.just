@@ -18,15 +18,23 @@ dev: build
     exec npx --yes wrangler@4.177.0 pages dev "{{ root_dir }}/dist" \
         --ip 127.0.0.1 --port {{ preview_port }} --compatibility-date 2026-01-01
 
-# Render the six standalone chapter graphs in tmp/www/maps.
+# Render the full ontology and six standalone chapter graphs in tmp/www/maps.
 maps:
     #!/bin/sh
     set -eu
     cd "{{ root_dir }}"
     out=tmp/www/maps
-    rm -rf "$out"
-    mkdir -p "$out"
-    set -- ontology/*.ttl --hops 1 --type-links
+    inputs=tmp/www/graph-sources
+    rm -rf "$out" "$inputs"
+    mkdir -p "$out" "$inputs"
+    # Resolve relative IRIs against the published documents, keeping local paths out of the viewer.
+    for source in ontology/*.ttl; do
+        { printf '@base <https://txing.dev/%s> .\n' "$source"; cat "$source"; } > "$inputs/${source##*/}"
+    done
+    set -- "$inputs"/*.ttl --type-links --view 3d --labels always
+    {{ publish }} ttl3d "$@" --title 'Full txing ontology' -o "$out/full.html"
+
+    set -- "$@" --hops 2
     {{ publish }} ttl3d "$@" --title 'What is a txing?' \
         --focus txing:Txing -o "$out/txing.html"
 
@@ -54,11 +62,14 @@ guide: maps
     cd "{{ root_dir }}"
     stage=tmp/www/build
     rm -rf "$stage"
-    mkdir -p "$stage/guide/assets"
+    mkdir -p "$stage/guide/assets" "$stage/guide/ontology"
     cp www/zensical.toml "$stage/"
     cp www/guide/index.md www/guide/concept.md www/guide/industry-standards.md \
         www/guide/military-readiness.md www/guide/software-stack.md \
         www/guide/distributed-ai.md www/guide/full-stack-coverage.md "$stage/guide/"
+    for page in index full txing lifecycle readiness capabilities agent office; do
+        cp "www/guide/ontology/$page.md" "$stage/guide/ontology/"
+    done
     cp www/txing-logo.png www/favicon.ico "$stage/guide/assets/"
     cp -R tmp/www/maps "$stage/guide/"
     {{ publish }} zensical build --config-file "$stage/zensical.toml" --clean --strict

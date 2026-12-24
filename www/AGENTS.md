@@ -15,8 +15,10 @@
   the stock ttl3d CLI. Keep public assets and chapters explicit in the
   [recipes](../tools/just/www.just). Keep drafts, build inputs and engineering
   guides out of `dist/`.
-- Keep the six homepage links, chapter paths and graph links aligned. Run
-  `just www::test-guide www::test-maps` after changing them.
+- Keep the six homepage links, chapter paths and graph links aligned.
+  Link to the [graph pages](guide/ontology/index.md) from the guide.
+  Each page embeds an unchanged ttl3d viewer and links to the same file
+  for standalone viewing. Run `just www::test-guide www::test-maps` after changes.
 - Keep ontology redirects generated from [RDF ownership](../docs/ontology-architecture.md#turtle-first-publication).
   Run `just www::test-redirects` after publication changes. Run
   `just www::test-http` in another terminal during the [Pages preview](../docs/components/www.md#verification)

@@ -290,6 +290,9 @@ Before considering a milestone complete, the agent should:
 
 - run relevant tests where possible
 - verify contract consistency
+- repeat the [documentation review](docs/agent-guidance/spec-driven-development.md#documentation-review)
+  against the combined milestone changes, including claims about planned
+  features that may now be available
 - verify shadow/schema consistency
 - verify protocol assumptions
 - check for operational regressions
@@ -302,6 +305,7 @@ Before considering a milestone complete, the agent should:
 
 At milestone completion, the agent should stop and provide:
 - summary of changes
+- documentation review results, including any unresolved discrepancies
 - risks
 - unresolved concerns
 - deployment implications

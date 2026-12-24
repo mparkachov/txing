@@ -15,9 +15,22 @@ The reference implementation assigns each component a small set of responsibilit
 | [Office](https://github.com/mparkachov/txing/blob/main/docs/components/office.md) | React and TypeScript | Command selection, state display and operator sessions |
 | [Agent](https://github.com/mparkachov/txing/blob/main/docs/components/agent.md) | C++ | An operator process with its own device connections and assignment lifecycle |
 
+## Build automation, packaging and rollout
+
+When a change to `release/versions/rig` reaches `main`, the [GitHub Actions workflow](https://github.com/mparkachov/txing/blob/main/.github/workflows/release-rig.yml) runs the Go tests and builds three Linux ARM64 binaries for the Sparkplug manager, BLE adapter and Thread adapter. It packages each binary in a separate `.tar.gz` archive and publishes all three together as `rig-vX.Y.Z`.
+
+The operator chooses when to [upgrade a Raspberry Pi rig](https://github.com/mparkachov/txing/blob/main/docs/components/rig.md#upgrade). `just release::publish rig` connects over SSH, installs the latest rig release and restarts the services. Every rig on that release runs the same prebuilt binaries.
+
 ## From a type declaration to a running service
 
-On `unit`, the device type declares six capability kinds. The manifest also specifies which combinations of evidence correspond to each level. This excerpt describes its readiness policy.
+The rig has separate adapters for BLE and Thread. The device manifest names the capabilities the rig needs to verify as readiness increases.
+
+| Device | Watch link at every live level | Control service at REDCON-2 and REDCON-1 |
+| --- | --- | --- |
+| [`unit`](https://github.com/mparkachov/txing/blob/main/devices/unit/manifest.toml) | BLE GATT (`ble`) | MCP (`mcp`) |
+| [TBot](https://github.com/mparkachov/txing/blob/main/devices/tbot/manifest.toml) | CoAP over Thread (`thread`) | MAVLink (`mavlink`) |
+
+For example, the `unit` manifest declares six capability kinds and combines them into four readiness rules.
 
 ```toml
 [redcon_rules]
@@ -29,13 +42,14 @@ On `unit`, the device type declares six capability kinds. The manifest also spec
 
 Each row lists the capabilities required together for that level. For example, declaring `video` tells the registry what the type supports. The native camera worker must become ready and the rig must receive fresh evidence before video contributes to REDCON-1. The [wake trace](full-stack-coverage.md) follows that evidence through the stack.
 
-Compare [TBot](https://github.com/mparkachov/txing/blob/main/devices/tbot/manifest.toml). Its watch path uses Thread and its control service uses MAVLink. It shares the four readiness levels with `unit` while using different evidence.
-
 ## Adding a device type
 
 Start with the [device template](https://github.com/mparkachov/txing/tree/main/devices/template). Define the watch path, declare supported command targets and assign a publisher to each capability. Specify when its evidence expires. The current catalog also expects a matching named shadow, schema and initial payload for each declared capability.
 
-[Explore capability kinds](maps/capabilities.html){ .md-button .md-button--primary }
-[capability.ttl](/ontology/capability.ttl){ .md-button }
+## Technical references
 
-[Unit manifest](https://github.com/mparkachov/txing/blob/main/devices/unit/manifest.toml) · [Build and development](https://github.com/mparkachov/txing/blob/main/docs/development.md)
+| Link | Description |
+| --- | --- |
+| [Capabilities graph](ontology/capabilities.md) | Explore the capabilities a txing or rig can support. |
+| [capability.ttl](/ontology/capability.ttl) | Turtle definitions of capability kinds, bindings, named shadow ownership and dependencies. |
+| [Build and development](https://github.com/mparkachov/txing/blob/main/docs/development.md) | Find the required tools and commands to build, test and run components locally. |

@@ -4,7 +4,7 @@ import json
 import unittest
 from pathlib import Path
 
-from rdflib import Graph, SKOS, URIRef
+from rdflib import Graph, OWL, RDF, SKOS, URIRef
 
 
 MAPS = Path("tmp/www/maps")
@@ -20,12 +20,16 @@ FOCUS = {
 SCHEMA = {"domain", "range", "subClassOf", "disjointWith"}
 
 
-class ChapterMaps(unittest.TestCase):
+class OntologyMaps(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.source = Graph()
         for path in Path("ontology").glob("*.ttl"):
             cls.source.parse(path)
+        cls.terms = {
+            str(term) for term in cls.source.subjects(SKOS.prefLabel)
+            if str(term).startswith(BASE) and (term, RDF.type, OWL.Ontology) not in cls.source
+        }
 
     def read_map(self, chapter):
         html = (MAPS / f"{chapter}.html").read_text(encoding="utf-8")
@@ -40,18 +44,37 @@ class ChapterMaps(unittest.TestCase):
             edges.update((b, p, a) for p in link["reverse"])
         return nodes, edges
 
+    def test_viewer_defaults(self):
+        for graph in ("full", *FOCUS):
+            with self.subTest(graph=graph):
+                html = (MAPS / f"{graph}.html").read_text(encoding="utf-8")
+                config, _ = json.JSONDecoder().raw_decode(html.split("const CONFIG = ", 1)[1])
+                self.assertEqual(config["view"], "3d")
+                self.assertEqual(config["labels"], {"node": True, "edge": True})
+
+    def test_full_graph(self):
+        nodes, edges = self.read_map("full")
+        self.assertFalse(self.terms - nodes.keys())
+        self.assertIn((BASE + "capability/shadow", "seeAlso", BASE + "shapes/capability.ttl"), edges)
+        self.assertIn((BASE + "capability/agent", "type", BASE + "Capability"), edges)
+        self.assertIn((BASE + "manages", "range", BASE + "Txing"), edges)
+
     def test_chapter_selections(self):
+        _, all_edges = self.read_map("full")
         for chapter, terms in FOCUS.items():
             with self.subTest(chapter=chapter):
                 nodes, edges = self.read_map(chapter)
-                focus = {BASE + term for term in terms}
-                visible = set(focus)
-                for a, predicate, b in edges:
-                    if a in focus or b in focus:
-                        visible.update((a, b))
-                    # --type-links retains the classes of visible neighbors.
-                    if predicate == "type":
-                        visible.add(b)
+                # Derive the expected neighborhood from the unfiltered graph.
+                visible = {BASE + term for term in terms}
+                for _ in range(2):
+                    previous = visible.copy()
+                    for a, predicate, b in all_edges:
+                        if chapter != "txing" and predicate in SCHEMA:
+                            continue
+                        if a in previous or b in previous:
+                            visible.update((a, b))
+                # --type-links retains the classes of visible neighbors.
+                visible |= {b for a, p, b in all_edges if p == "type" and a in visible}
                 self.assertEqual(visible, set(nodes))
                 predicates = {p for _, p, _ in edges}
                 if chapter == "txing":
@@ -61,10 +84,10 @@ class ChapterMaps(unittest.TestCase):
                     self.assertFalse(SCHEMA & predicates)
 
     def test_source_text(self):
-        for chapter in FOCUS:
+        for chapter in (*FOCUS, "full"):
             nodes, _ = self.read_map(chapter)
             for iri, node in nodes.items():
-                if iri.startswith(BASE):
+                if iri in self.terms:
                     with self.subTest(chapter=chapter, iri=iri):
                         for key, prop in (("label", SKOS.prefLabel), ("definition", SKOS.definition)):
                             values = self.source.objects(URIRef(iri), prop)

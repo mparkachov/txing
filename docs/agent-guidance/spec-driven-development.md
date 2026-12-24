@@ -15,9 +15,10 @@ code changes begin.
    high-level plan overview: one outcome, scope boundaries, dependencies,
    validation strategy, risks, non-goals, and exit criteria. Do not set a due
    date.
-4. Identify the component guides and contracts that own the affected rules.
-   Record proposed changes in the design. Once implemented, update the owning
-   guides and contracts with the current behavior and durable constraints.
+4. Identify the owning technical guides and contracts, relevant ontology terms
+   and affected public chapters, overview and homepage claims. Record proposed
+   changes in the design and include a cumulative [documentation review](#documentation-review)
+   in the milestone exit criteria.
 5. End Plan Mode by materializing the plan into the undated GitHub Milestone
    and implementation-step GitHub Issues assigned to it. After the Issues
    exist, add their explicit dependency-ordered implementation sequence to the
@@ -125,6 +126,9 @@ only exception is an explicit user instruction to implement the change directly.
   description.
 - Assign every implementation Issue to exactly one current Milestone. Express
   dependencies only on existing Issues; do not reference future Issue numbers.
+- Include the [documentation review](#documentation-review) checks below in
+  every implementation Issue's acceptance criteria. Name the relevant chapters,
+  guides and terms for the feature.
 - Do not use priority labels, priority fields, or priority metadata.
 
 Typical Plan Mode closeout shape:
@@ -140,15 +144,54 @@ gh api --method POST "repos/$REPO/milestones" \
 gh issue create --repo "$REPO" \
   --title "Publish board video readiness status" \
   --milestone "Board video readiness" \
-  --body "## Outcome
+  --body-file - <<'ISSUE'
+## Outcome
 ...
 
 ## Acceptance criteria
 - [ ] Status publication tolerates transient sender failures without resource churn.
+- [ ] Technical guides and contracts describe the implemented behavior.
+- [ ] The public guide, including Full-stack coverage, explains when video is ready.
+- [ ] The guide overview and homepage accurately describe current capabilities.
+- [ ] Relevant ontology terms, including `capability:video`, have been checked and any conflicts reported.
+- [ ] Website checks pass if public content changed.
 
 ## References
-- docs/contracts/board-video-bridge.md"
+- docs/contracts/board-video-bridge.md
+- www/guide/full-stack-coverage.md
+ISSUE
 ```
+
+## Documentation review
+
+Before closing each implementation Issue, compare the delivered behavior and
+tests with the following sources. Apply the same review to older Issues that
+lack the checklist.
+
+- **Technical documentation** — Update the owning guides and contracts in
+  `docs/` and any affected component references, links or procedures.
+- **Public guide** — Check the relevant [chapters](../../www/guide/),
+  [overview](../../www/guide/index.md) and [homepage](../../www/index.html).
+  Update stale claims and examples. Distinguish available behavior, optional
+  experiments and future plans. For example, when AI functionality ships,
+  revisit the current operator and design direction in
+  [Distributed AI](../../www/guide/distributed-ai.md).
+  Link to engineering guides for detailed procedures.
+- **Ontology** — Check the relevant [terms](../../ontology/txing.ttl) and
+  their owning modules. Report disagreements with term IRIs and source
+  locations for a developer decision. Keep the vocabulary advisory.
+
+Run `just www::pages` from the repository root when public content changes.
+Follow the [website verification guide](../components/www.md#verification)
+for preview checks. In the closing comment, link the updates, summarize
+validation and briefly explain why any area needed no change. Record explicit
+deferrals and remaining discrepancies.
+
+Before milestone closeout, repeat this comparison across all delivered Issues.
+Check whether their combined effect changes a public claim or example even
+when no individual Issue did. Include the result in the milestone summary.
+The [ontology audit](ontology-audit/SKILL.md) remains an explicitly invoked,
+read-only review.
 
 ## Implementing GitHub Issues
 
@@ -162,7 +205,8 @@ When implementing an existing Issue:
 5. Share a concise plan update with the user and continue implementation
    unattended within the selected goal. Do not wait for approval of the Issue's
    implementation plan.
-6. Implement and validate the Issue's acceptance criteria.
+6. Implement and validate the Issue's acceptance criteria, including the
+   [documentation review](#documentation-review).
 7. Add progress comments as decisions, blockers, or meaningful implementation
    steps occur. Keep the current state, next step, and any commands needed to
    recreate temporary artifacts available from the Issue or tracked docs. A

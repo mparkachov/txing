@@ -563,6 +563,21 @@ graph starts at the class that enumerates the four REDCON levels. These
 graphs replace the proposed ranked overview, custom browser and
 `ontology/views/` annotations.
 
+### Decision on graph depth
+
+The [developer review in #235](https://github.com/mparkachov/txing/issues/235)
+established **two hops for all six chapter graphs**. Follow visible
+relationships in either direction from each starting term. The second hop
+shows how a direct neighbor connects to the rest of the model. For example,
+starting at `txing:Capability` reaches `capability:agent` in one hop and
+its evidence requirements in two. Type links also retain the classes of
+visible neighbors.
+
+The additional links make some views denser. Keep the same depth across
+chapters so readers can explore each topic with the same amount of context.
+The full ontology graph has no focus filter or hop limit. These choices
+affect visualization only.
+
 ### Generate and check the graphs
 
 Run either command at the repository root with Just and uv. The second
@@ -579,8 +594,9 @@ needs access to Python 3.13 and the [pinned publishing dependencies](../tools/ww
 uv can fetch them if needed. This environment is separate from the
 Python 3.15+ ontology tools. Generated files are disposable.
 
-| Chapter | File | Starting terms |
+| View | File | Starting terms |
 | --- | --- | --- |
+| Full ontology | `full.html` | All five modules, no focus filter |
 | Concept | `txing.html` | `txing:Txing` |
 | Industry standards | `lifecycle.html` | `txing:MessageType`, `txing:Availability`, `txing:Lifecycle` |
 | Military readiness | `readiness.html` | `redcon:Level` |
@@ -591,13 +607,18 @@ Python 3.15+ ontology tools. Generated files are disposable.
 ### What the graphs show
 
 The [publishing recipe](../tools/just/www.just) selects titles, starting
-terms and display options. The [ttl3d CLI](https://pypi.org/project/ttl3d/)
-reads the five top-level Turtle files directly and derives the nodes, labels,
-definitions, links and layout. Each graph follows links one hop in either
-direction. Type links also retain the classes of visible neighbors.
+terms and display options. It stages the five top-level Turtle modules with
+each document's public URL as its Turtle `@base` so relative references
+such as the capability shape resolve to public URLs. Published Turtle
+files retain their original bytes. The [ttl3d CLI](https://pypi.org/project/ttl3d/)
+derives the nodes, labels, definitions, links and layout.
 
-Concept draws schema relationships to show how a txing relates to other
-terms. The other five graphs show `rdfs:domain`, `rdfs:range`,
+The [Ontology page](../www/guide/ontology/index.md) links to the full graph
+and six chapter graphs. All seven start in 3D with node and edge relation
+labels visible.
+
+The full graph and Concept draw schema relationships to show how a txing
+relates to other terms. The other five graphs show `rdfs:domain`, `rdfs:range`,
 `rdfs:subClassOf` and `owl:disjointWith` in the node details to reduce
 clutter. A schema link makes no claim about a particular device.
 The agent graph lets readers follow the two evidence requirements from
@@ -605,8 +626,9 @@ The agent graph lets readers follow the two evidence requirements from
 Verified execution needs evidence from the agent shadow.
 
 After a vocabulary change, regenerate the maps. The [graph tests](../tools/www/test_maps.py)
-compare visible txing labels and definitions with the source Turtle and check
-the chapter selections. The graphs contain only a subset of the asserted
-vocabulary. Use the [ontology tools](#validation-and-reasoning) for formal
+compare visible txing labels and definitions with the source Turtle, check
+the chapter selections and verify that the full graph includes every named
+domain term. Even the full graph omits some OWL axioms. Use the
+[ontology tools](#validation-and-reasoning) for formal
 answers. Validation, competency tests, reasoning and audit never load the
 graphs or depend on the publishing environment.
