@@ -212,6 +212,146 @@ The agent rejects malformed, truncated and excessive datagrams in full.
 The native command uses the existing board services and AWS IoT/KVS resources.
 End foreground sessions by the [fifty-minute ceiling](#session-duration).
 
+### Virtual-quad passive MCP qualification
+
+This local check qualifies the standalone Luna Responses path for
+[#237](https://github.com/mparkachov/txing/issues/237).
+
+#### OpenAI Platform setup
+
+1. In the OpenAI Platform organization selector, choose **Txing**. As an
+   organization owner, open the project selector and choose **Create
+   project**. Name it `Virtual Quad PoC`. Choose **Global** under **Data and
+   Inference Residency** if your data policy allows it. The probe calls the
+   global `api.openai.com` endpoint.
+   [OpenAI project setup](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform)
+2. In Txing's **Settings → Organization → Billing**, set up API billing if
+   the organization has no available balance. For prepaid billing, choose
+   **Add payment details** and buy the initial credits. Review **Use
+   auto-reload** before confirming. In the PoC project's **Limits → Model
+   usage**, confirm `gpt-6-luna` is allowed. Luna requires a paid API tier.
+   [API billing](https://platform.openai.com/account/billing) ·
+   [Prepaid billing setup](https://help.openai.com/en/articles/8264644-setting-up-and-managing-prepaid-api-billing) ·
+   [Luna availability](https://developers.openai.com/api/docs/models/gpt-6-luna#rate-limits)
+3. In **Settings → Organization → Data controls**, keep input and output
+   sharing disabled for the PoC project. For **API call logging**, the
+   new-organization default **Enabled per call** works with the probe's
+   `store: false`. Standard abuse-monitoring retention can still apply.
+   Confirm the project's effective retention settings before sending simulator
+   telemetry. Luna receives the full `get_status` result, which may include
+   simulated position. The local report contains only the qualification results.
+   [Data sharing settings](https://platform.openai.com/settings/organization/data-controls/sharing) ·
+   [API data controls](https://developers.openai.com/api/docs/guides/your-data)
+4. In **Settings → Organization → Tunnels**, create a tunnel named
+   `Virtual Quad Telemetry`. Associate it with the **Txing** Platform
+   organization, which also owns the Responses project. Copy the `tunnel_…`
+   identifier for `TXING_MCP_TUNNEL_ID`. Creating the tunnel requires Tunnels
+   **Read** and **Manage**. If the creation control is missing after you
+   verify the organization and permissions, check Secure MCP Tunnel
+   availability with OpenAI Support.
+   [Tunnel settings](https://platform.openai.com/settings/organization/tunnels) ·
+   [Tunnel permissions and associations](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels#permissions-and-access) ·
+   [OpenAI Support](https://help.openai.com/en/articles/6614161-how-can-i-contact-support)
+5. In **Settings → Organization → API keys**, create a **Restricted** runtime
+   key named `Virtual Quad Tunnel Runtime`. Grant Tunnels **Read** and **Use**.
+   The signed-in identity creating the key also needs those permissions for
+   the tunnel. Save the secret locally for `CONTROL_PLANE_API_KEY`.
+   [Runtime API keys](https://platform.openai.com/settings/organization/api-keys) ·
+   [Runtime key permissions](https://github.com/openai/tunnel-client/blob/v0.0.23/docs/permissions.md#creating-keys)
+6. In the **Virtual Quad PoC** project's **API Keys**, choose **Create new
+   secret key**. For this operator-run probe, select **You** as the owner and
+   name the key `Virtual Quad Responses Probe`. Choose **Restricted** and
+   grant **Write** for **Responses API** (`api.responses.write`). Save this
+   separate secret locally for `OPENAI_API_KEY`.
+   [Project key setup](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform) ·
+   [Responses write scope](https://developers.openai.com/api/docs/guides/terraform/service-accounts#create-a-scoped-api-key)
+
+#### Run the qualification
+
+Build the Linux ARM64 test image with Apple Container. The image contains
+`mavlink-mcp` 0.1.4 and `tunnel-client` v0.0.23. Run each attempt in a fresh
+container with `--rm`.
+
+```sh
+mkdir -p tmp/mcp-telemetry-image
+container build --platform linux/arm64 --file agent/tests/mcp_telemetry/Dockerfile \
+  --tag txing-mcp-telemetry:237 tmp/mcp-telemetry-image
+```
+
+Export `TXING_MCP_TUNNEL_ID` in both terminals. Export the runtime key as
+`CONTROL_PLANE_API_KEY` in the tunnel terminal and the project key as
+`OPENAI_API_KEY` in the probe terminal. Keep secrets in local credential
+storage and out of shell history, image builds, repository files, and shared
+output. [Tunnel client release](https://github.com/openai/tunnel-client/releases/tag/v0.0.23) ·
+[MAVLink MCP package](https://pypi.org/project/mavlink-mcp/0.1.4/)
+
+Start the fake-backend tunnel in the foreground. The MCP child uses a clean
+environment. The container needs outbound HTTPS to OpenAI. Leave tracing off.
+
+```sh
+container run --rm -e CONTROL_PLANE_API_KEY \
+  -e "CONTROL_PLANE_TUNNEL_ID=$TXING_MCP_TUNNEL_ID" txing-mcp-telemetry:237
+```
+
+In the probe terminal, run from the repository root after the tunnel is
+ready. The probe requests only `get_status` with automatic approval and
+`store: false`. It checks actual tool discovery, execution and agreement
+between the tool result and the model's answer. Its report contains verdicts,
+timing and token counts when present.
+
+```sh
+python3 -B agent/tests/mcp_telemetry/mcp_telemetry_probe.py fake
+```
+
+After a passing fake result, stop that tunnel. Start the operator-managed
+virtual quad through Office and leave it disarmed in **View only**. Wait for
+fresh MAVLink in **Debug → ArduPilot / MAVLink**. Run the existing native
+observer with the default ports. Reserve UDP port 14550 for the MCP server.
+Keep the agent diagnostics in a private local scratch file.
+
+```sh
+umask 077
+mkdir -p tmp
+just agent::run virtual-quad-1knemq --region eu-central-1 2>tmp/mcp-telemetry-agent.log
+```
+
+Restart the tunnel with the simulator backend. Publish UDP 14550 on the Mac's
+loopback so the native agent's existing destination reaches the MCP server
+inside the container. Keep the MCP server in its default observation mode.
+
+```sh
+container run --rm -p 127.0.0.1:14550:14550/udp -e CONTROL_PLANE_API_KEY \
+  -e "CONTROL_PLANE_TUNNEL_ID=$TXING_MCP_TUNNEL_ID" txing-mcp-telemetry:237 \
+  'env -i PATH=/usr/local/bin:/usr/bin:/bin mavlink-mcp --transport stdio --backend ardupilot --conn udpin:0.0.0.0:14550'
+```
+
+Read armed state and flight mode from Office's independent MAVLink peer just
+before the probe. Substitute the current values for the examples below.
+Immediately after the result, confirm Office still has fresh MAVLink and
+the same values and simulator session. Discard the comparison if the source
+or either value changed. This checks agreement with a current independent
+observer over the turn, without establishing the age of an individual
+MCP sample.
+
+```sh
+python3 -B agent/tests/mcp_telemetry/mcp_telemetry_probe.py virtual-quad \
+  --observer-armed false --observer-mode Stabilize
+```
+
+Stop the tunnel and foreground agent. Check every telemetry peer's final SDK
+counters for `dcSent=0`, `dcBinarySent=0` and `dcSendFailures=0`. Require a
+peer with a captured stop sample and `dcBinaryReceived>0` as evidence that the
+observer received MAVLink. The zero-send counters cover both lease requests
+and uplink frames from this process. Then stop the simulator in Office.
+
+```sh
+rg '^sdk counters stream=telemetry .*phase=stop ' tmp/mcp-telemetry-agent.log
+```
+
+Record the tool versions, verdicts, timings, any failures, the independent
+comparison, and the zero-send evidence in #237. Retain sanitized results and
+remove the scratch log once its evidence is recorded.
+
 ### Local Office chat
 
 To test the checked-out agent and Office without publishing an agent release,
@@ -334,10 +474,11 @@ just agent::model-comparison
 The runner uses the C++ conversation and evidence checks with fabricated tool
 results only; it does not connect to a Thing or acquire a lease. It invokes the
 configured Frankfurt harness, so AWS credentials, a confirmed harness privacy
-setting and model permissions are required. The editable candidate list is
-`agent/model-comparison-candidates.json`; `--candidates <file>` selects another
-list. `--prompt <file>` selects one full system prompt for every model and case;
-the default is `agent/model-comparison-prompt.txt`. The runner snapshots it at
+setting and model permissions are required. The editable candidate list and
+default system prompt are `model-comparison-candidates.json` and
+`model-comparison-prompt.txt` in `agent/tests/model_comparison/`. Use
+`--candidates <file>` to choose another list or `--prompt <file>` to set one full
+system prompt for every model and case. The runner snapshots the prompt at
 the start and records its SHA-256 hash in the report. Retain the exact prompt
 file separately if you need to repeat a custom run; the temporary snapshot is
 deleted when the runner exits. Do not put credentials or other secrets in a
@@ -378,8 +519,8 @@ reflects the last checkpoint and does not prove that the process is still alive.
 Conservative scoring can reject
 valid wording and cannot prove that all claims in an answer are correct.
 To apply an improved checker to an existing report without another model call,
-run `python3 agent/model_comparison.py --rescore <report>`. This writes a new
-report and preserves previous assessments.
+run `python3 agent/tests/model_comparison/model_comparison.py --rescore <report>`.
+This writes a new report and preserves previous assessments.
 
 ### Build cache
 

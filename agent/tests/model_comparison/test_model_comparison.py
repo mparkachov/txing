@@ -8,8 +8,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import model_comparison as comparison
+if __package__:
+    from . import model_comparison as comparison
+else:
+    import model_comparison as comparison
 
 
 def product(kind, price, usage="EUC1-NovaLite-input-tokens", **attributes):

@@ -105,7 +105,7 @@ model-comparison *args: build
     #!/bin/sh
     set -eu
     ca_path=$(just --justfile "{{project_root}}/justfile" agent::trust)
-    exec uv run --project "{{project_root}}/shared/aws/python" python "{{agent_dir}}/model_comparison.py" --ca "$ca_path" "$@"
+    exec uv run --project "{{project_root}}/shared/aws/python" python "{{agent_dir}}/tests/model_comparison/model_comparison.py" --ca "$ca_path" "$@"
 
 # Prepare a source-only disposable probe image context.
 probe-package:
@@ -128,11 +128,12 @@ _image-package kind:
     package_dir="$TMPDIR/agent-$kind-package"
     mkdir -p "$package_dir"
     just --justfile "{{project_root}}/justfile" agent::trust >/dev/null
+    # Package the working tree, including local renames and untracked sources.
     git ls-files --cached --others --exclude-standard -- \
         agent/CMakeLists.txt agent/README.md agent/justfile \
         ':(glob)agent/include/agent/*.hpp' ':(glob)agent/src/*.cpp' \
         ':(glob)agent/cmake/*.cmake' ':(glob)agent/cmake/*.patch' \
-        ':(glob)agent/tests/*.cpp' ':(glob)agent/tests/test_*.py' \
+        ':(glob)agent/tests/**/*.cpp' ':(glob)agent/tests/test_*.py' \
         agent/probe/CMakeLists.txt agent/probe/Dockerfile \
         agent/probe/hooks.json agent/probe/stack.yaml agent/cloud/Dockerfile agent/cloud/Release.Dockerfile agent/stack.yaml \
         release/versions/agent docs/history/acceptance/agent-physical-acceptance.md \
@@ -140,6 +141,11 @@ _image-package kind:
         devices/common/board/kvs_master/include/kvs_master/serialized_data_channel.hpp \
         ':(glob)devices/common/board/mavlink/include/**/*.h' \
         ':(glob)devices/common/board/mavlink/LICENSES/*' devices/common/board/mavlink/PROVENANCE.md \
+        | while IFS= read -r source_file; do
+            if [ -f "$source_file" ]; then
+                printf '%s\n' "$source_file"
+            fi
+        done \
         | LC_ALL=C sort -u > "$package_dir/source-files.txt"
     while IFS= read -r source_file; do
         shasum -a 256 "$source_file"

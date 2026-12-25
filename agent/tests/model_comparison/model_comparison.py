@@ -21,8 +21,8 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parent.parent
-AGENT = ROOT / "agent"
+COMPARISON_DIR = Path(__file__).resolve().parent
+ROOT = COMPARISON_DIR.parents[2]
 SCENARIOS = ("discovery", "position", "followup", "parameters", "stale", "unavailable", "disabled", "busy", "evidence")
 PRICE_LIMIT = Decimal("1")
 PRICE_IDENTITIES = {
@@ -348,8 +348,8 @@ def run_case(binary: Path, ca: Path, prompt: Path, model: str, scenario: str) ->
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--candidates", type=Path, default=AGENT / "model-comparison-candidates.json")
-    parser.add_argument("--prompt", type=Path, default=AGENT / "model-comparison-prompt.txt")
+    parser.add_argument("--candidates", type=Path, default=COMPARISON_DIR / "model-comparison-candidates.json")
+    parser.add_argument("--prompt", type=Path, default=COMPARISON_DIR / "model-comparison-prompt.txt")
     parser.add_argument("--output", type=Path, help="new results file; default creates a separate directory for each run")
     parser.add_argument("--ca", type=Path)
     parser.add_argument("--binary", type=Path, default=ROOT / "tmp/agent-build/agent-model-comparison-case")

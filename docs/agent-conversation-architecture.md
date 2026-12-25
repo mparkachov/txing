@@ -2,7 +2,10 @@
 
 **Status — Stage 1 implemented.** [Qualification and rollout](https://github.com/mparkachov/txing/issues/205)
 
-The approved Stage 2 discovery PoC has its own [milestone #18](https://github.com/mparkachov/txing/milestone/18). Its results inform the production design.
+The [Stage 2 discovery qualification](https://github.com/mparkachov/txing/issues/215)
+records the AgentCore results and the criteria that remained open. The
+[virtual-quad Live video and MAVLink MCP PoC](#virtual-quad-live-video-and-mavlink-mcp-poc)
+supersedes that qualification effort with a local, passive experiment.
 
 An operator selects a device in Office and talks to its currently running cloud
 agent. Stage 1 proves the connection with a fixed text reply. Stage 2 answers
@@ -14,8 +17,9 @@ The initial devices are TBot and virtual quad, the two profiles supported by the
 shared C++ agent. All three stages are read-only with respect to the device.
 Executing a future request such as “fly around the virtual house” would require a
 separate mission design covering execution authority, progress and cancellation.
-A conversation starts in observation mode. The PoC lets an operator separately
-authorize lease-gated parameter queries for that conversation. [Agent profiles and control authority](components/agent.md#profiles-and-lifecycle)
+A conversation starts in observation mode. The Stage 2 AgentCore PoC lets an
+operator separately authorize lease-gated parameter queries for that
+conversation. [Agent profiles and control authority](components/agent.md#profiles-and-lifecycle)
 
 ## Long-term vision — autonomous missions
 
@@ -162,6 +166,9 @@ operator's original text over the existing WebRTC conversation. The C++ agent
 executes read-only telemetry lookups against the admitted device and run.
 
 ### Approved PoC — Harness-driven MAVLink discovery and parameter reads
+
+This section records the design used for [milestone #18](https://github.com/mparkachov/txing/milestone/18).
+Its qualification evidence remains in [#215](https://github.com/mparkachov/txing/issues/215).
 
 The harness is the only tool client. The C++ agent binds each inline call to
 the authenticated conversation, current Thing, peer and run. The model
@@ -400,6 +407,72 @@ capture and playback stop, expired audio cannot reach a new conversation, and
 device observation and manual control keep their established behavior. Measure
 end-of-utterance to first audible reply and interruption to silence against
 latency targets set during Stage 3 planning.
+
+## Virtual-quad Live video and MAVLink MCP PoC
+
+[PoC milestone #20](https://github.com/mparkachov/txing/milestone/20) ·
+[Earlier AgentCore qualification #215](https://github.com/mparkachov/txing/issues/215)
+
+The local macOS agent observes a registered virtual quad. The operator starts
+and stops the simulator through the existing controls and closes Office before
+the end-to-end camera check. The native foreground probe owns the OpenAI
+session for that simulator activation. The simulator remains the authority for
+readiness and control. The PoC scope is passive telemetry and video on virtual
+quad. Flight, active parameter queries, and changes to Office, the managed
+AgentCore harness, or cloud deployment are outside the experiment.
+[Virtual quad lifecycle and agent observation](virtual-quadcopter-architecture.md#agent-observation)
+· [MAVLink authority](contracts/board-mavlink.md#shared-local-and-webrtc-interfaces)
+
+The local qualification runs `mavlink-mcp` 0.1.4 and OpenAI `tunnel-client`
+v0.0.23 together in a disposable Linux ARM64 container. For simulator checks,
+the agent's existing loopback UDP output reaches the MCP server through the
+container port published on `127.0.0.1:14550`. The tunnel client connects to
+Secure MCP Tunnel and invokes the MCP server over stdio. The Responses tool
+configuration permits only `get_status` and
+automatically approves that read. The agent runs in observation mode and the
+MCP server runs with actuation disabled. Compare armed state and flight mode
+with an independent MAVLink observer, and confirm zero lease acquisitions and
+zero MAVLink frames forwarded upstream.
+[Passive telemetry qualification](components/agent.md#virtual-quad-passive-mcp-qualification)
+· [MAVLink MCP](https://pypi.org/project/mavlink-mcp/0.1.4/)
+· [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
+
+The foreground probe's `--live-poc telemetry|video` mode uses the pinned
+WebRTC SDK and libcurl to negotiate a direct peer with `gpt-live-1.2`.
+The peer carries Opus silence and the `oai-events` data channel, plus a
+send-only H.264 track in video mode. The agent forwards the quad's existing
+encoded access units through a bounded worker. It derives keyframe status from
+the H.264 payload, translates the incoming RTP clock for the outgoing sender,
+and resumes after a discontinuity at a usable keyframe with SPS and PPS.
+Probe mode rejects combinations with manual control, cloud attachment, or
+local chat. The session uses `store: false` and `include_input_audio: false`.
+[Live session API](https://developers.openai.com/api/reference/resources/live/methods/create)
+· [Visual delegation](https://developers.openai.com/api/docs/guides/live-delegation#add-images-and-visual-context)
+
+Responses delegation uses `gpt-6-luna` by default. A standalone Luna request
+first verifies the tunnel against fake and simulated telemetry. In telemetry
+mode, a fixed typed status question then verifies the managed delegation and
+the MCP result. For the camera check, GPT-Live delegates when it has a stable
+view. A passing response describes an independently corroborated scene detail
+omitted from the prompt and agrees with a current `get_status` result from the
+same delegation. A separate camera-withheld attempt checks that the model
+acknowledges the missing view. Once Luna passes, repeat the positive headless
+case in a fresh session with `--live-poc-model astra`, using the same prompt,
+scene, media path, tunnel, tools and pass criteria.
+
+Start a Live session only with fresh telemetry and, in video mode, ready
+camera input. End the attempt within two minutes and close on telemetry loss,
+required camera loss, simulator replacement, expiry or operator exit. Start
+fresh MCP and Live sessions between attempts. Qualify negotiation, timestamps,
+keyframe recovery, buffering and teardown with native tests. In live checks,
+interrupt the tunnel and stop the simulator in separate attempts. Confirm
+that unavailable data is reported and late results are discarded.
+
+Check OpenAI project access and data settings using synthetic data before
+sharing simulator media. Record versions, timings, usage, tool names and
+outcomes, and retain failed attempts. Keep credentials, SDP, raw media,
+transcripts and telemetry payloads out of routine logs and GitHub.
+[OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data)
 
 ## Operations and rollout
 
