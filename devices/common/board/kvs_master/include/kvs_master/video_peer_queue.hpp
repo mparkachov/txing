@@ -40,12 +40,23 @@ class VideoPeerQueue {
     Frame Take() {
         std::unique_lock lock(mutex_);
         ready_.wait(lock, [&] { return closed_ || !pending_.empty(); });
-        if (closed_) return {};
+        return Pop();
+    }
+
+    Frame TryTake() {
+        std::lock_guard lock(mutex_);
+        return Pop();
+    }
+
+  private:
+    Frame Pop() {
+        if (closed_ || pending_.empty()) return {};
         auto frame = std::move(pending_.front());
         pending_.pop_front();
         return frame;
     }
 
+  public:
     void RequireKeyframe() {
         std::lock_guard lock(mutex_);
         pending_.clear();

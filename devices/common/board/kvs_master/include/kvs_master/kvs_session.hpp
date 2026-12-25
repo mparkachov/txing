@@ -7,10 +7,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <string_view>
 
 namespace txing::board::kvs_master {
+
+using DataRequest = std::function<std::optional<std::string>(std::string_view peer, std::string_view request)>;
 
 class KvsSession {
   public:
@@ -30,6 +34,9 @@ class KvsSession {
 };
 
 std::unique_ptr<KvsSession> CreateKvsSession(const RuntimeConfig& config, const AwsCredentials& credentials);
+
+std::unique_ptr<KvsSession> CreateKvsDataSession(RuntimeConfig config, const AwsCredentials& credentials,
+                                                std::string label, std::size_t message_limit, DataRequest request);
 std::unique_ptr<KvsSession> CreateKvsSessionWithMavlinkBridge(
     const RuntimeConfig& config,
     const AwsCredentials& credentials,

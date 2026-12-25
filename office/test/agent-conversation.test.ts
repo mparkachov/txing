@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { AgentConversationSession, readAgentConversationRun, type ConversationState } from '../src/agent-conversation'
 
 const shadow = (state: string, deadline = 100) => ({
@@ -60,7 +60,8 @@ test('reports chat unavailable when signaling cannot open', async () => {
   try {
     session.start(async () => { throw new Error('Signaling channel unavailable') })
     await Bun.sleep(0)
-    expect(states.at(-1)).toMatchObject({ phase: 'ended', detail: 'Chat unavailable for this run.' })
+    expect(states.at(-1)?.phase).toBe('ended')
+    expect(states.at(-1)?.detail).toMatch(/^Chat unavailable for this run\./)
     expect(session.submit('message')).toBe(false)
   } finally { session.end('Test complete') }
 })
@@ -228,6 +229,21 @@ test('model replies carry correlated evidence and provider failure leaves chat u
     f.channel.receive({ type: 'turn_error', id: 4, code: 'private untrusted detail' })
     expect(f.state()?.turns[3].failure).toBe('The agent could not complete this reply. Try again.')
   } finally { f.session.end('Test complete') }
+})
+
+test('allows the longer camera reply timeout advertised by the telemetry agent', async () => {
+  const f = fixture()
+  const scheduler = spyOn(globalThis, 'setTimeout')
+  try {
+    f.channel.receive(f.hello)
+    await Promise.resolve()
+    f.channel.receive({ type: 'ready', features: ['text', 'telemetry_v1'], replyTimeoutMs: 65_000 })
+    expect(f.session.submit('What does the quad see?')).toBe(true)
+    expect(scheduler.mock.calls.at(-1)?.[1]).toBe(65_000)
+  } finally {
+    scheduler.mockRestore()
+    f.session.end('Test complete')
+  }
 })
 
 test('closes the conversation if a parameter grant is not acknowledged', async () => {

@@ -48,7 +48,13 @@ func TestStartInvocationOwnsWorkloadUntilStopNotification(t *testing.T) {
 	}
 	workload := &fakeSimulator{done: make(chan struct{}), stopped: make(chan struct{})}
 	started := make(chan struct{})
-	h.startWorkload = func(string, string) (simulator, error) { close(started); return workload, nil }
+	h.startWorkload = func(_ string, device, activation string) (simulator, error) {
+		if device != testAssignment.DeviceID || activation != startID {
+			t.Errorf("unexpected workload identity: %q %q", device, activation)
+		}
+		close(started)
+		return workload, nil
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 900*time.Second)
 	defer cancel()
 	ctx = lambdacontext.NewContext(ctx, &lambdacontext.LambdaContext{AwsRequestID: "owner-1"})
@@ -100,7 +106,10 @@ func TestStopDuringSubscriptionPreventsWorkloadLaunch(t *testing.T) {
 		return events, func() {}, nil
 	}
 	launched := false
-	h.startWorkload = func(string, string) (simulator, error) { launched = true; return nil, errors.New("unexpected launch") }
+	h.startWorkload = func(string, string, string) (simulator, error) {
+		launched = true
+		return nil, errors.New("unexpected launch")
+	}
 	done := make(chan error, 1)
 	go func() { done <- h.run(t.Context(), testAssignment, "owner-1") }()
 	select {
@@ -146,7 +155,7 @@ func TestDisconnectedNotificationsStopRunningWorkload(t *testing.T) {
 	}
 	workload := &fakeSimulator{done: make(chan struct{}), stopped: make(chan struct{})}
 	started := make(chan struct{})
-	h.startWorkload = func(string, string) (simulator, error) { close(started); return workload, nil }
+	h.startWorkload = func(string, string, string) (simulator, error) { close(started); return workload, nil }
 	done := make(chan error, 1)
 	go func() { done <- h.run(t.Context(), testAssignment, "owner-1") }()
 	select {
@@ -191,7 +200,7 @@ func TestReconnectRechecksMissedStop(t *testing.T) {
 	}
 	workload := &fakeSimulator{done: make(chan struct{}), stopped: make(chan struct{})}
 	started := make(chan struct{})
-	h.startWorkload = func(string, string) (simulator, error) { close(started); return workload, nil }
+	h.startWorkload = func(string, string, string) (simulator, error) { close(started); return workload, nil }
 	done := make(chan error, 1)
 	go func() { done <- h.run(t.Context(), testAssignment, "owner-1") }()
 	select {
@@ -246,7 +255,7 @@ func TestReconnectStopsBeforeReadinessExpires(t *testing.T) {
 	}
 	workload := &fakeSimulator{done: make(chan struct{}), stopped: make(chan struct{})}
 	started := make(chan struct{})
-	h.startWorkload = func(string, string) (simulator, error) { close(started); return workload, nil }
+	h.startWorkload = func(string, string, string) (simulator, error) { close(started); return workload, nil }
 	done := make(chan error, 1)
 	go func() { done <- h.run(t.Context(), testAssignment, "owner-1") }()
 	select {
@@ -286,7 +295,7 @@ func TestReconnectCannotFinishReplacementSession(t *testing.T) {
 	}
 	workload := &fakeSimulator{done: make(chan struct{}), stopped: make(chan struct{})}
 	started := make(chan struct{})
-	h.startWorkload = func(string, string) (simulator, error) { close(started); return workload, nil }
+	h.startWorkload = func(string, string, string) (simulator, error) { close(started); return workload, nil }
 	done := make(chan error, 1)
 	go func() { done <- h.run(t.Context(), testAssignment, "owner-1") }()
 	select {
@@ -343,7 +352,7 @@ func TestReconnectPausesAndResumesHealth(t *testing.T) {
 	}
 	workload := &fakeSimulator{done: make(chan struct{}), stopped: make(chan struct{})}
 	started := make(chan struct{})
-	h.startWorkload = func(string, string) (simulator, error) { close(started); return workload, nil }
+	h.startWorkload = func(string, string, string) (simulator, error) { close(started); return workload, nil }
 	done := make(chan error, 1)
 	go func() { done <- h.run(t.Context(), testAssignment, "owner-1") }()
 	select {
@@ -402,7 +411,7 @@ func TestStartupDeadlineStopsWorkloadWithoutWaitingForHealthTick(t *testing.T) {
 		return events, func() {}, nil
 	}
 	workload := &fakeSimulator{done: make(chan struct{}), stopped: make(chan struct{})}
-	h.startWorkload = func(string, string) (simulator, error) { return workload, nil }
+	h.startWorkload = func(string, string, string) (simulator, error) { return workload, nil }
 	done := make(chan error, 1)
 	go func() { done <- h.run(t.Context(), testAssignment, "owner-1") }()
 	select {
@@ -444,7 +453,7 @@ func TestFlightDeadlineStopsWorkloadWithoutWaitingForHealthTick(t *testing.T) {
 		return events, func() {}, nil
 	}
 	workload := &fakeSimulator{done: make(chan struct{}), stopped: make(chan struct{})}
-	h.startWorkload = func(string, string) (simulator, error) { return workload, nil }
+	h.startWorkload = func(string, string, string) (simulator, error) { return workload, nil }
 	done := make(chan error, 1)
 	go func() { done <- h.run(t.Context(), testAssignment, "owner-1") }()
 	select {
@@ -502,7 +511,7 @@ func TestFlightDeadlineCancelsBlockedRigRead(t *testing.T) {
 	}
 	workload := &fakeSimulator{done: make(chan struct{}), stopped: make(chan struct{})}
 	started := make(chan struct{})
-	h.startWorkload = func(string, string) (simulator, error) { close(started); return workload, nil }
+	h.startWorkload = func(string, string, string) (simulator, error) { close(started); return workload, nil }
 	done := make(chan error, 1)
 	go func() { done <- h.run(t.Context(), testAssignment, "owner-1") }()
 	select {

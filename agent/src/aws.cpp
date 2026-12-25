@@ -148,7 +148,7 @@ Lifecycle observing_simulation(const ProjectionObservation& projection, std::str
     const auto& simulation = *projection.simulation;
     if (session_id.empty()) session_id = simulation.session_id;
     if (session_id != simulation.session_id) return {false, 4};
-    return {true, projection.redcon, simulation.expires_at};
+    return {true, projection.redcon, simulation.expires_at, simulation.session_id};
 }
 
 AwsDevice::AwsDevice(std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials,

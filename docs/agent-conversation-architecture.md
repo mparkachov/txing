@@ -419,7 +419,7 @@ the end-to-end camera check. The native foreground probe owns the OpenAI
 session for that simulator activation. The simulator remains the authority for
 readiness and control. The PoC scope is passive telemetry and video on virtual
 quad. Flight, active parameter queries, and changes to Office, the managed
-AgentCore harness, or cloud deployment are outside the experiment.
+AgentCore harness, or production rollout are outside the experiment.
 [Virtual quad lifecycle and agent observation](virtual-quadcopter-architecture.md#agent-observation)
 · [MAVLink authority](contracts/board-mavlink.md#shared-local-and-webrtc-interfaces)
 
@@ -437,16 +437,18 @@ zero MAVLink frames forwarded upstream.
 · [MAVLink MCP](https://pypi.org/project/mavlink-mcp/0.1.4/)
 · [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
 
-The foreground probe's `--live-poc telemetry|video` mode uses the pinned
-WebRTC SDK and libcurl to negotiate a direct peer with `gpt-live-1.2`.
-The peer carries Opus silence and the `oai-events` data channel, plus a
-send-only H.264 track in video mode. The agent forwards the quad's existing
+The foreground `--live-poc telemetry|video` probe uses the pinned WebRTC SDK and
+libcurl to negotiate a direct peer with `gpt-live-1.2`. The peer carries Opus
+silence and the `oai-events` data channel. Video mode adds a send-only
+H.264 track. The agent forwards the quad's existing
 encoded access units through a bounded worker. It derives keyframe status from
 the H.264 payload, translates the incoming RTP clock for the outgoing sender,
 and resumes after a discontinuity at a usable keyframe with SPS and PPS.
 Probe mode rejects combinations with manual control, cloud attachment, or
 local chat. The session uses `store: false` and `include_input_audio: false`.
 [Live session API](https://developers.openai.com/api/reference/resources/live/methods/create)
+· [Native telemetry qualification](components/agent.md#native-gpt-live-telemetry-qualification)
+· [Headless camera qualification](components/agent.md#headless-gpt-live-camera-qualification)
 · [Visual delegation](https://developers.openai.com/api/docs/guides/live-delegation#add-images-and-visual-context)
 
 Responses delegation uses `gpt-6-luna` by default. A standalone Luna request
@@ -455,10 +457,12 @@ mode, a fixed typed status question then verifies the managed delegation and
 the MCP result. For the camera check, GPT-Live delegates when it has a stable
 view. A passing response describes an independently corroborated scene detail
 omitted from the prompt and agrees with a current `get_status` result from the
-same delegation. A separate camera-withheld attempt checks that the model
-acknowledges the missing view. Once Luna passes, repeat the positive headless
-case in a fresh session with `--live-poc-model astra`, using the same prompt,
-scene, media path, tunnel, tools and pass criteria.
+same delegation. The native probe compares the answer to an operator-observed
+landmark locally. A separate camera-withheld attempt in a fresh session leaves
+the track empty and checks that the model acknowledges the missing view. Repeat
+the positive headless case with `--live-poc-model astra` after Luna qualifies
+direct simulator media. Use the same prompt, scene, direct media path, tunnel,
+tools and pass criteria in the fresh Astra session.
 
 Start a Live session only with fresh telemetry and, in video mode, ready
 camera input. End the attempt within two minutes and close on telemetry loss,
@@ -474,10 +478,66 @@ outcomes, and retain failed attempts. Keep credentials, SDP, raw media,
 transcripts and telemetry payloads out of routine logs and GitHub.
 [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data)
 
+### Direct simulator media
+
+[#241](https://github.com/mparkachov/txing/issues/241) qualifies direct video
+with Luna before the [Astra compatibility check](https://github.com/mparkachov/txing/issues/240).
+The simulator media worker sends access units from its existing H.264 encoder
+to GPT-Live on a separate WebRTC peer. That peer uses the encoder clock and
+waits for a decodable keyframe after a discontinuity. The agent opens its
+MAVLink observer and signaling connections, with zero incoming camera frames
+in direct mode. The agent relay remains an explicit comparison mode.
+
+A dedicated authenticated KVS data-only connection on `<Thing>-live-signaling` carries offers, answers,
+and session status between the simulator and agent. The simulator owns the
+WebRTC peer. The agent uses its OpenAI project key to create the Live session,
+returns the SDP answer to the simulator, and observes and closes the session
+over the Live sideband connection. Bind the exchange to the current simulator
+activation and attempt, and expire it on signaling loss or activation
+replacement. The agent supplies read-only telemetry through the same loopback
+UDP and Secure MCP Tunnel path.
+[Live sideband](https://developers.openai.com/api/reference/resources/live/sideband-websocket)
+
+Qualify ICE connectivity from the simulator Lambda using synthetic input,
+then run the headless Luna scenario, camera-withheld comparison, and
+independent signaling, tunnel, and simulator interruption checks. Capture the
+ICE route, camera frame counters at both endpoints, and the passive MAVLink
+counters before Astra uses the direct path.
+
+## Local Office chat through GPT-Live
+
+The foreground Mac agent can select a Live/Luna turn handler for the existing
+authenticated local Office conversation. Each typed status turn opens a fresh
+GPT-Live session, passes the Office question to managed Responses delegation,
+and uses Luna with the existing passive MCP tunnel. The agent correlates the
+delegation, `get_status` result, and Luna answer before returning a text reply
+and evidence to that Office turn. The turn follows the verified simulator
+activation and fresh MAVLink heartbeat, and it closes on viewer disconnect or
+deadline. This provider selects the read-only virtual-quad profile and exposes
+only `get_status`.
+[Local operation](components/agent.md#local-office-chat-with-gpt-live-and-luna) · [#242](https://github.com/mparkachov/txing/issues/242)
+
+For the opt-in direct camera path, the Mac agent opens Live as soon as it
+verifies REDCON 1 for the current simulator activation. It brokers SDP through
+the authenticated KVS signaling channel while the simulator sends encoded
+frames directly to GPT-Live. The agent receives zero camera frames. The camera
+keeps streaming with Office closed, subject to the simulator readiness and
+signaling lease. The agent reconnects after transport loss or session expiry
+while the activation remains current.
+
+In Office, Send adds a typed user item and requests a Luna response over Live
+sideband. The agent matches the completed response and `get_status` evidence
+to the pending turn before delivering a reply. Returning a turn leaves Live
+open. Office disconnect cancels delivery of the pending turn. Per-turn
+deadlines and activation checks prevent late results from crossing into a new
+turn or simulator run.
+[Direct camera in local Office chat](components/agent.md#direct-camera-in-local-office-chat) · [#245](https://github.com/mparkachov/txing/issues/245)
+
 ## Operations and rollout
 
 Use the existing run deadline and REDCON 4 idle contract for all stages.
-Closing a conversation releases peer and provider resources. Bound harness
+Closing a conversation releases its chat peer. The agent-owned direct camera
+session follows simulator readiness and the signaling lease. Bound harness
 session idle time and lifetime to limit residual compute if a client or agent
 disappears. A provisioned signaling channel, TURN usage, model requests and
 speech processing have distinct costs. Measure them separately from the

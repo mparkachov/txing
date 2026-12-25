@@ -23,6 +23,7 @@ struct CameraConfig {
 enum class KvsSessionKind {
     kVideo,
     kMavlinkControl,
+    kDataOnly,
 };
 
 struct RuntimeConfig {

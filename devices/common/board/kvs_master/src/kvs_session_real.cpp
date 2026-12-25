@@ -474,6 +474,8 @@ struct StreamingSession {
     PRtcPeerConnection peer_connection = nullptr;
     PRtcRtpTransceiver video_transceiver = nullptr;
     PRtcDataChannel mcp_data_channel = nullptr;
+    std::atomic<PRtcDataChannel> application_channel{nullptr};
+    SerializedDataChannel<PRtcDataChannel> application_writes;
     SerializedDataChannel<PRtcDataChannel> mavlink_data_channel;
     MavlinkDiagnostics mavlink_diagnostics;
     RtcSessionDescriptionInit answer_description{};
@@ -501,7 +503,10 @@ class RealKvsSession final : public KvsSession {
     RealKvsSession(
         const RuntimeConfig& config,
         const AwsCredentials& credentials,
-        std::unique_ptr<BoardMavlinkBridgeClient> bridge = nullptr
+        std::unique_ptr<BoardMavlinkBridgeClient> bridge = nullptr,
+        std::string application_label = {},
+        std::size_t application_limit = 0,
+        DataRequest application_request = {}
     )
         : region_(config.region),
           channel_name_(config.channel_name),
@@ -515,6 +520,9 @@ class RealKvsSession final : public KvsSession {
           mcp_data_channel_label_(config.mcp_data_channel_label.empty() ? kDefaultMcpDataChannelLabel : config.mcp_data_channel_label),
           session_kind_(config.session_kind),
           mcp_data_channel_enabled_(config.mcp_data_channel_enabled),
+          application_label_(std::move(application_label)),
+          application_limit_(application_limit),
+          application_request_(std::move(application_request)),
           mavlink_bridge_socket_path_(config.mavlink_bridge_socket_path),
           mavlink_bridge_client_(
               bridge ? std::move(bridge)
@@ -976,7 +984,7 @@ class RealKvsSession final : public KvsSession {
         if (session_kind_ == KvsSessionKind::kVideo && !mcp_data_channel_enabled_) {
             return STATUS_SUCCESS;
         }
-        if (bridge_client_ == nullptr && mavlink_bridge_client_ == nullptr) {
+        if (bridge_client_ == nullptr && mavlink_bridge_client_ == nullptr && !application_request_) {
             return STATUS_SUCCESS;
         }
         return peerConnectionOnDataChannel(
@@ -1762,6 +1770,8 @@ class RealKvsSession final : public KvsSession {
         if (session_kind_ == KvsSessionKind::kMavlinkControl) {
             EmitMavlinkDiagnostics(*session, true);
             CloseMavlinkDataChannel(session.get(), "MAVLink WebRTC peer session destroyed");
+        } else if (session_kind_ == KvsSessionKind::kDataOnly) {
+            session->application_writes.Close();
         } else {
             CloseMcpIpc(session.get(), "MCP WebRTC peer session destroyed");
         }
@@ -1962,6 +1972,18 @@ class RealKvsSession final : public KvsSession {
         if (session == nullptr || session->owner == nullptr || data_channel == nullptr) {
             return;
         }
+        if (session->owner->session_kind_ == KvsSessionKind::kDataOnly) {
+            PRtcDataChannel empty = nullptr;
+            if (session->owner->application_label_ == data_channel->name &&
+                session->application_channel.compare_exchange_strong(empty, data_channel) &&
+                session->application_writes.Bind(data_channel)) {
+                if (STATUS_FAILED(dataChannelOnMessage(data_channel, custom_data, OnDataChannelMessage))) {
+                    session->application_writes.Close();
+                    session->terminate_requested = true;
+                }
+            }
+            return;
+        }
         const bool is_mavlink = session->owner->session_kind_ == KvsSessionKind::kMavlinkControl;
         if (!is_mavlink && !session->owner->mcp_data_channel_enabled_) {
             return;
@@ -2016,6 +2038,25 @@ class RealKvsSession final : public KvsSession {
             data_channel == nullptr ||
             message == nullptr
         ) {
+            return;
+        }
+        if (session->owner->session_kind_ == KvsSessionKind::kDataOnly) {
+            auto& owner = *session->owner;
+            if (is_binary || !message_len || message_len > owner.application_limit_ ||
+                session->application_channel != data_channel || session->terminate_requested) return;
+            try {
+                const std::string_view request(reinterpret_cast<const char*>(message), message_len);
+                const auto response = owner.application_request_(session->peer_id, request);
+                if (!response || response->size() > owner.application_limit_) return;
+                session->application_writes.Send(data_channel, [&](PRtcDataChannel channel) {
+                    if (STATUS_FAILED(dataChannelSend(channel, FALSE,
+                            reinterpret_cast<PBYTE>(const_cast<char*>(response->data())), response->size()))) {
+                        session->terminate_requested = true;
+                    }
+                });
+            } catch (...) {
+                session->terminate_requested = true;
+            }
             return;
         }
         if (session->owner->session_kind_ == KvsSessionKind::kMavlinkControl) {
@@ -2111,6 +2152,9 @@ class RealKvsSession final : public KvsSession {
     std::string mcp_data_channel_label_;
     KvsSessionKind session_kind_ = KvsSessionKind::kVideo;
     bool mcp_data_channel_enabled_ = false;
+    const std::string application_label_;
+    const std::size_t application_limit_;
+    const DataRequest application_request_;
     std::optional<std::string> mavlink_bridge_socket_path_;
     std::unique_ptr<BoardMavlinkBridgeClient> mavlink_bridge_client_;
     std::string mavlink_data_channel_label_;
@@ -2148,6 +2192,16 @@ class RealKvsSession final : public KvsSession {
 
 std::unique_ptr<KvsSession> CreateKvsSession(const RuntimeConfig& config, const AwsCredentials& credentials) {
     return std::make_unique<RealKvsSession>(config, credentials);
+}
+
+std::unique_ptr<KvsSession> CreateKvsDataSession(RuntimeConfig config, const AwsCredentials& credentials,
+                                                std::string label, std::size_t message_limit, DataRequest request) {
+    if (label.empty() || !message_limit || message_limit > MAX_UINT32 || !request ||
+        config.board_video_bridge_socket_path || config.mavlink_bridge_socket_path || config.mcp_data_channel_enabled) {
+        throw std::invalid_argument("invalid data-only KVS session configuration");
+    }
+    config.session_kind = KvsSessionKind::kDataOnly;
+    return std::make_unique<RealKvsSession>(config, credentials, nullptr, std::move(label), message_limit, std::move(request));
 }
 
 std::unique_ptr<KvsSession> CreateKvsSessionWithMavlinkBridge(

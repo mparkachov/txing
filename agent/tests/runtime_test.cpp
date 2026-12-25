@@ -132,6 +132,24 @@ void discovery_peer_lifecycle() {
     f.session.shutdown("test run ended");
     REQUIRE(f.session.discovery().snapshot(std::chrono::steady_clock::now()).availability == "peer_unavailable");
 }
+
+void direct_video_observation() {
+    auto config = profile("virtual-quad", "id", "region", "ca");
+    config.observe_video = false;
+    config.allows_control = false;
+    RecordingOperator op;
+    auto peer = std::make_shared<FakeState>();
+    unsigned connections = 0;
+    const auto now = std::chrono::steady_clock::now();
+    Session session(std::move(config), [&] {
+        ++connections;
+        return std::make_unique<FakeTransport>(peer);
+    }, op, now);
+    session.verified({true, 1, now + 5s, "sim-activation"}, now);
+    REQUIRE(session.tick(now));
+    REQUIRE(connections == 1 && peer->config.channel == "id-mavlink" && peer->config.media == Media::data);
+    REQUIRE(!session.acquire("direct-poc") && op.video_count == 0 && peer->binary.empty() && peer->text.empty());
+}
 void parameter_tools_authority() {
     RecordingOperator op;
     std::vector<std::shared_ptr<FakeState>> links;
@@ -1035,6 +1053,7 @@ int main() {
         KvsRuntime runtime;
         for (const auto& test : std::vector<std::pair<const char*, void(*)()>>{
             {"profile and framing", profile_and_framing}, {"virtual quad observation", virtual_quad_observation},
+            {"direct video observation", direct_video_observation},
             {"discovery peer lifecycle", discovery_peer_lifecycle},
             {"parameter tools authority", parameter_tools_authority},
             {"parameter encoding fallback", test_parameter_encoding_fallback},

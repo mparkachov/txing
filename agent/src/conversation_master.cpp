@@ -13,6 +13,9 @@
 #include <stdexcept>
 #include <string_view>
 #include <openssl/rand.h>
+#ifdef TXING_AGENT_TESTING
+#include <mavlink/v2.0/common/mavlink.h>
+#endif
 
 namespace txing::agent {
 namespace {
@@ -277,29 +280,34 @@ struct ConversationMaster::Impl {
         auto& context = *viewer.turn;
         if (context.pending) return send(viewer, JsonValue{}.WithString("type", "turn_error").WithInt64("id", turn).WithString("code", "turn_busy"));
         if (context.worker.joinable()) context.worker.join();
-        if (context.session_id.empty()) context.session_id = new_session_id();
+        if (!harness.local_turn && context.session_id.empty()) context.session_id = new_session_id();
         context.cancelled = false; context.pending = true; context.turn_id = turn;
         context.identity_generation = harness.session->discovery().identity(std::chrono::steady_clock::now()).identity_generation;
         context.evidence_expires = Time::max();
         const auto generation = viewer.generation;
         const auto expires = viewer.identity->expires_at;
         const auto grant = viewer.parameter_grant;
-        const auto deadline = std::min(std::chrono::steady_clock::now() + 30s, viewer.expires);
+        const auto deadline = std::min(std::chrono::steady_clock::now() + (harness.local_camera ? 60s : 30s), viewer.expires);
         context.worker = std::thread([this, id, generation, turn, text = std::move(text), grant, expires, deadline, &context] {
             JsonValue reply;
             try {
                 std::cerr << "conversation turn started parameterQueries=" << (grant ? "enabled" : "disabled") << '\n';
                 const auto valid = [this, &context, expires, deadline] {
-                    return !stopping && !context.cancelled && wall_seconds() < expires &&
-                           harness.session->discovery().identity(std::chrono::steady_clock::now()).identity_generation == context.identity_generation &&
-                           std::chrono::steady_clock::now() < deadline && authorized();
+                    const auto now = std::chrono::steady_clock::now();
+                    if (stopping || context.cancelled || wall_seconds() >= expires || now >= deadline || !authorized()) return false;
+                    const auto identity = harness.session->discovery().identity(now);
+                    return identity.identity_generation == context.identity_generation &&
+                           (!harness.local_turn || (identity.available && now - identity.heartbeat_received < 2500ms));
                 };
                 HarnessAnswer answer;
 #ifdef TXING_AGENT_TESTING
                 if (test_turn) answer = test_turn(text, valid);
                 else
 #endif
-                {
+                if (harness.local_turn) {
+                    answer = harness.local_turn(text, deadline, valid);
+                    if (!valid()) throw std::runtime_error("turn cancelled");
+                } else {
                 const auto provider = [&](const std::string& messages) {
                     const auto configured = read_harness_config(config.region, config.ca_path, aws_credentials);
                     const auto& settings = authorized_harness_settings(configured, harness.arn, harness.settings, valid());
@@ -382,7 +390,8 @@ struct ConversationMaster::Impl {
                     if (features[i].IsString()) {
                         if (features[i].AsString() == "parameter_queries_v1" && parameter_grants.enable && parameter_grants.disable && parameter_grants.status)
                             viewer.parameter_feature = true;
-                        if (features[i].AsString() == "telemetry_v1" && harness.session && !harness.arn.empty()) viewer.telemetry_feature = true;
+                        if (features[i].AsString() == "telemetry_v1" && harness.session &&
+                            (harness.local_turn || !harness.arn.empty())) viewer.telemetry_feature = true;
                     }
             }
             Aws::Utils::Array<Aws::String> accepted(1 + (viewer.parameter_feature ? 1 : 0) + (viewer.telemetry_feature ? 1 : 0));
@@ -391,6 +400,7 @@ struct ConversationMaster::Impl {
             if (viewer.parameter_feature) accepted[index++] = "parameter_queries_v1";
             if (viewer.telemetry_feature) accepted[index++] = "telemetry_v1";
             JsonValue ready; ready.WithString("type", "ready").WithArray("features", accepted);
+            if (harness.local_camera && viewer.telemetry_feature) ready.WithInteger("replyTimeoutMs", 65000);
             return send(viewer, ready);
         }
         if (viewer.identity->expires_at <= wall_seconds()) return false;
@@ -471,11 +481,14 @@ struct ConversationMaster::Impl {
                 if (!viewer.turn || !viewer.turn->pending || event.turn_id != viewer.turn->turn_id) break;
                 if (viewer.turn->worker.joinable()) viewer.turn->worker.join();
                 viewer.turn->pending = false;
-                const bool invalidated = viewer.turn->cancelled || std::chrono::steady_clock::now() >= viewer.turn->evidence_expires ||
-                    harness.session->discovery().identity(std::chrono::steady_clock::now()).identity_generation != viewer.turn->identity_generation;
+                const auto now = std::chrono::steady_clock::now();
+                const auto identity = harness.session->discovery().identity(now);
+                const bool evidence_expired = now >= viewer.turn->evidence_expires ||
+                    (harness.local_turn && (!identity.available || now - identity.heartbeat_received >= 2500ms));
+                const bool invalidated = viewer.turn->cancelled || evidence_expired ||
+                    identity.identity_generation != viewer.turn->identity_generation;
                 if (invalidated) std::cerr << "conversation delivery failed: "
-                    << (viewer.turn->cancelled ? "cancelled" :
-                        std::chrono::steady_clock::now() >= viewer.turn->evidence_expires ? "evidence_expired" : "identity_changed") << '\n';
+                    << (viewer.turn->cancelled ? "cancelled" : evidence_expired ? "evidence_expired" : "identity_changed") << '\n';
                 JsonValue response = invalidated
                     ? JsonValue{}.WithString("type", "turn_error").WithInt64("id", viewer.turn->turn_id).WithString("code", "turn_unavailable")
                     : JsonValue(event.payload.c_str());
@@ -763,7 +776,7 @@ void test_conversation_master() {
         void control(bool, const std::string&) override {}
     } test_operator;
     Session test_session(Profile{}, [] { return std::unique_ptr<Transport>{}; }, test_operator, std::chrono::steady_clock::now());
-    master.harness = {&test_session, "synthetic", {}, {}};
+    master.harness = {&test_session, "synthetic", {}, {}, {}, false};
     std::atomic<unsigned> invocations{0};
     std::atomic<bool> waiting{false};
     master.test_turn = [&](const std::string& question, const std::function<bool()>& valid) -> HarnessAnswer {
@@ -805,16 +818,43 @@ void test_conversation_master() {
     require(master.viewers.count("first") == 0, "disconnect did not cancel the model turn");
     master.disconnect();
 
-    // Exercise the production local signaling mode with real SDK peers and
-    // the same token admission and conversation state machine as cloud runs.
+    // Exercise the local turn handler with a real SDK peer and a passive heartbeat.
+    struct LocalTelemetry : Transport {
+        explicit LocalTelemetry(TransportEvents& callbacks) : callbacks(callbacks) {}
+        void start(const TransportConfig&, TransportEvents events) override { callbacks = std::move(events); }
+        void stop() noexcept override {}
+        bool finished() const override { return true; }
+        Connection state() const override { return Connection::connected; }
+        std::string error() const override { return {}; }
+        bool send(const Bytes&, bool) override { return false; }
+        TransportEvents& callbacks;
+    };
+    TransportEvents telemetry;
+    auto local_profile = profile("virtual-quad", "local-thing", "eu-central-1", "ca");
+    local_profile.observe_video = false;
+    local_profile.allows_control = false;
+    const auto now = std::chrono::steady_clock::now();
+    Session local_session(local_profile, [&] { return std::make_unique<LocalTelemetry>(telemetry); }, test_operator, now);
+    local_session.verified({true, 1}, now);
+    require(local_session.tick(now) && telemetry.data, "local telemetry observer did not start");
+    mavlink_message_t heartbeat{};
+    mavlink_msg_heartbeat_pack(1, 1, &heartbeat, MAV_TYPE_QUADROTOR, MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 0, MAV_STATE_ACTIVE);
+    Bytes heartbeat_bytes(MAVLINK_MAX_PACKET_LEN);
+    heartbeat_bytes.resize(mavlink_msg_to_send_buffer(heartbeat_bytes.data(), &heartbeat));
     std::mutex wire_mutex;
     std::deque<std::pair<std::string, std::string>> wire;
-    std::atomic<unsigned> local_hello{0}, local_ready{0}, local_reply{0};
+    std::atomic<unsigned> local_hello{0}, local_ready{0}, local_reply{0}, local_error{0};
+    std::atomic<bool> local_telemetry{false}, local_parameters{false};
     ConversationMaster local_master(config, "local-thing", "local-run", credentials, [] { return true; }, [] { return true; },
         [] { return AuthenticateConversation([](std::string_view token) -> std::optional<ConversationOperator> {
             if (token == "local-test-token") return ConversationOperator{"operator", wall_seconds() + 30};
             return {};
-        }); }, {}, {}, [&](const std::string&, const std::string& type, const std::string& payload) {
+        }); }, {}, {&local_session, {}, {}, {}, [&](const std::string& text, Time, const ConversationMaster::Verify& fresh) -> HarnessAnswer {
+            if (text == "unavailable") throw std::runtime_error("stale or unavailable current evidence");
+            require(text == "What flight mode is it in?" && fresh(), "local handler did not receive the typed message and telemetry");
+            return {"Flight mode is Stabilize.", {{"status", "get_status", R"({"availability":"available","mode":"Stabilize"})",
+                     std::chrono::steady_clock::now()}}, Time::max()};
+        }, false}, [&](const std::string&, const std::string& type, const std::string& payload) {
             std::lock_guard<std::mutex> lock(wire_mutex); wire.emplace_back(type, payload);
         });
     TransportEvents local_events;
@@ -824,8 +864,18 @@ void test_conversation_master() {
         if (!json.WasParseSuccessful()) return;
         const auto v = json.View();
         if (v.GetString("type") == "hello" && v.GetString("thingId") == "local-thing" && v.GetString("runId") == "local-run") ++local_hello;
-        if (v.GetString("type") == "ready") ++local_ready;
-        if (v.GetString("type") == "reply" && v.GetString("text") == "Roger") ++local_reply;
+        if (v.GetString("type") == "ready") {
+            const auto features = v.GetArray("features");
+            for (std::size_t i = 0; i < features.GetLength(); ++i) {
+                if (features[i].AsString() == "telemetry_v1") local_telemetry = true;
+                if (features[i].AsString() == "parameter_queries_v1") local_parameters = true;
+            }
+            ++local_ready;
+        }
+        if (v.GetString("type") == "reply" && v.GetInt64("id") == 1 && v.GetString("text") == "Flight mode is Stabilize." &&
+            v.GetArray("evidence").GetLength() == 1 && v.GetArray("evidence")[0].GetString("tool") == "get_status") ++local_reply;
+        if (v.GetString("type") == "turn_error" && v.GetInt64("id") == 2 && v.GetString("code") == "evidence_unavailable")
+            ++local_error;
     };
     Peer local_viewer(viewer_config, RtcConfiguration{}, std::move(local_events),
         [&](std::string candidate) { local_master.local_signal("viewer", "ice", candidate); }, [](Connection) {});
@@ -847,10 +897,14 @@ void test_conversation_master() {
         require(done(), "local conversation did not complete");
     };
     local_wait([&] { return local_hello.load() == 1; });
-    send(local_viewer, R"({"type":"auth","token":"local-test-token"})");
+    send(local_viewer, R"({"type":"auth","token":"local-test-token","features":["telemetry_v1","parameter_queries_v1"]})");
     local_wait([&] { return local_ready.load() == 1; });
-    send(local_viewer, R"({"type":"message","id":1,"text":"hello"})");
+    require(local_telemetry && !local_parameters, "read-only local handler advertised the wrong capabilities");
+    telemetry.data(heartbeat_bytes, true);
+    send(local_viewer, R"({"type":"message","id":1,"text":"What flight mode is it in?"})");
     local_wait([&] { return local_reply.load() == 1; });
+    send(local_viewer, R"({"type":"message","id":2,"text":"unavailable"})");
+    local_wait([&] { return local_error.load() == 1; });
     local_master.local_signal("viewer", "close", {});
     local_master.stop();
 }

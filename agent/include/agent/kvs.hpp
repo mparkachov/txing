@@ -1,6 +1,7 @@
 #pragma once
 #include "agent/core.hpp"
 #include "agent/conversation_auth.hpp"
+#include "agent/harness_conversation.hpp"
 #include "agent/harness_provider.hpp"
 #include <aws/core/auth/AWSCredentialsProvider.h>
 extern "C" {
@@ -53,6 +54,9 @@ public:
         std::function<void(const std::string&, const std::string&)> observe_tool;
         // Pinned at activation; privacy authorization is checked separately per invocation.
         HarnessSettings settings;
+        // Optional turn handler for an authenticated local Office connection.
+        std::function<HarnessAnswer(const std::string&, Time, const Verify&)> local_turn;
+        bool local_camera;
     };
     using LocalSignal = std::function<void(const std::string&, const std::string&, const std::string&)>;
     ConversationMaster(TransportConfig, std::string thing, std::string run,
@@ -74,15 +78,20 @@ class Peer {
 public:
     using Candidate = std::function<void(std::string)>;
     Peer(const TransportConfig&, const RtcConfiguration&, TransportEvents,
-         Candidate, std::function<void(Connection)>);
+         Candidate, std::function<void(Connection)>, bool opus = false,
+         std::optional<Role> video_role = {});
     ~Peer();
     Peer(const Peer&) = delete;
     Peer& operator=(const Peer&) = delete;
     std::string description(bool offer);
     void remote_description(const std::string&);
+    void start_gathering_offer();
+    std::optional<std::string> gathered_offer();
+    void remote_answer(const std::string& sdp);
     void candidate(const std::string&);
     bool send(const Bytes&, bool);
-    bool send_video(const EncodedVideo&);
+    bool send_silence(std::uint64_t presentation_100ns);
+    bool send_video(const EncodedVideo&, bool keyframe = true);
     // Numeric transport counters only; no addresses, labels or peer content.
     std::string diagnostics();
 private:

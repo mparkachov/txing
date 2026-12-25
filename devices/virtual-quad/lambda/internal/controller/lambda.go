@@ -29,7 +29,7 @@ type LambdaHandler struct {
 	root           string
 	reconnectLimit time.Duration
 	healthInterval time.Duration
-	startWorkload  func(string, string) (simulator, error)
+	startWorkload  func(string, string, string) (simulator, error)
 	subscribe      func(context.Context, aws.Config, string, string, string, string) (<-chan session.Notification, func(), error)
 }
 
@@ -43,7 +43,9 @@ type simulator interface {
 func NewLambdaHandler(cfg aws.Config, endpoint string, registry Registry, client ReportClient) LambdaHandler {
 	return LambdaHandler{registry: registry, shadow: session.NewShadow(client), client: client,
 		cfg: cfg, endpoint: endpoint, root: filepath.Join(os.Getenv("LAMBDA_TASK_ROOT"), "quad"), reconnectLimit: 10 * time.Second, healthInterval: 5 * time.Second,
-		startWorkload: func(root, device string) (simulator, error) { return session.StartWorkload(root, device) },
+		startWorkload: func(root, device, activation string) (simulator, error) {
+			return session.StartWorkload(root, device, activation)
+		},
 		subscribe: func(ctx context.Context, cfg aws.Config, endpoint, device, rig, owner string) (<-chan session.Notification, func(), error) {
 			n, err := session.Subscribe(ctx, cfg, endpoint, device, rig, owner)
 			return n.Events, n.Close, err
@@ -252,7 +254,7 @@ subscribed:
 	if deadlineReached() {
 		return nil
 	}
-	workload, err := h.startWorkload(h.root, target.DeviceID)
+	workload, err := h.startWorkload(h.root, target.DeviceID, state.Run.StartRequestID)
 	if err != nil {
 		return err
 	}

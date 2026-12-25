@@ -25,7 +25,7 @@ bool valid_mavlink2(const Bytes& b) {
            b.size() == 12u + b[1] + ((b[2] & 1u) ? 13u : 0u);
 }
 
-Session::Session(Profile p, TransportFactory f, Operator& op, Time now)
+Session::Session(Profile p, TransportFactory f, Operator& op, Time now, VideoObserver observe_video)
     : profile_(std::move(p)), factory_(std::move(f)), operator_(op),
       discovery_(std::make_unique<Discovery>(profile_.position_qualified)),
       parameter_tools_(std::make_unique<ParameterTools>()), last_verified_(now) {
@@ -49,9 +49,12 @@ Session::Session(Profile p, TransportFactory f, Operator& op, Time now)
         }
     });
     try {
-        video_thread_ = std::thread([this] {
+        video_thread_ = std::thread([this, observe = std::move(observe_video)] {
             while (auto frame = videos_.pop(true)) {
-                try { operator_.video(*frame); } catch (...) { response_overflow_ = true; }
+                try {
+                    operator_.video(*frame);
+                    if (observe) observe(std::move(*frame));
+                } catch (...) { response_overflow_ = true; }
             }
         });
     } catch (...) {
@@ -260,8 +263,13 @@ void Session::update(Link& link, Stream stream, bool wanted, Time now) {
                 if (before != responses_.dropped()) response_overflow_ = true;
             } else response_overflow_ = true;
         };
-        events.video = [this, accepting](EncodedVideo frame) {
+        const auto video_source = stream == Stream::video ? ++video_source_ : 0;
+        events.video = [this, accepting, received, video_source](EncodedVideo frame) {
             if (!*accepting) return;
+            if (frame.rtp) {
+                frame.rtp->source = video_source;
+                frame.rtp->sequence = ++*received;
+            }
             auto size = frame.bytes.size(); videos_.push(std::move(frame), size);
         };
         try { link.transport->start(link.config, std::move(events)); state = link.transport->state(); }
@@ -297,7 +305,7 @@ bool Session::tick(Time now) {
         shutdown("device inactive or dead"); return false;
     }
     update(telemetry_, Stream::telemetry, has_verification_, now);
-    update(video_, Stream::video, has_verification_ && lifecycle_.redcon == 1, now);
+    if (profile_.observe_video) update(video_, Stream::video, has_verification_ && lifecycle_.redcon == 1, now);
     const bool control_ready = has_verification_ && lifecycle_.redcon <= profile_.highest_control_redcon;
     if (!control_ready && (held_ || !pending_id_.empty())) lose("device posture does not permit control");
     if (response_overflow_.exchange(false)) lose("operator exception or control response overload");

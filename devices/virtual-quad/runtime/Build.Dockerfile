@@ -38,9 +38,10 @@ COPY devices/common/board/mavlink/include devices/common/board/mavlink/include
 COPY devices/common/kvs devices/common/kvs
 COPY devices/virtual-quad/runtime/CMakeLists.txt devices/virtual-quad/runtime/*.cpp devices/virtual-quad/runtime/*.hpp devices/virtual-quad/runtime/
 RUN cmake -S devices/virtual-quad/runtime -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTXING_KVS_REAL_SDK=ON \
-    && CMAKE_BUILD_PARALLEL_LEVEL="${BUILD_JOBS}" cmake --build /build --target virtual-quad-media virtual-quad-camera-test virtual-quad-flight-test \
+    && CMAKE_BUILD_PARALLEL_LEVEL="${BUILD_JOBS}" cmake --build /build --target virtual-quad-media virtual-quad-camera-test virtual-quad-flight-test virtual-quad-live-test \
     && /build/virtual-quad-camera-test \
     && /build/virtual-quad-flight-test \
+    && /build/virtual-quad-live-test \
     && strip -o /out/virtual-quad-media /build/virtual-quad-media
 
 RUN sdk=/build/kvs-master/aws-kvs-webrtc-sdk/src \
@@ -69,6 +70,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=payload /quad/ /stage/quad/
 COPY --from=native-build /out/srtp-test /stage/srtp-test
+COPY --from=native-build /build/virtual-quad-live-test /stage/virtual-quad-live-test
 RUN set -eu \
     && mkdir -p /stage/quad/lib /stage/quad/plugins /stage/quad/certs \
     && cp -L /lib/ld-linux-aarch64.so.1 /stage/quad/lib/ld-linux-aarch64.so.1 \
@@ -91,12 +93,29 @@ RUN set -eu \
          patchelf --set-interpreter /var/task/quad/lib/ld-linux-aarch64.so.1 "$binary"; \
        done \
     && patchelf --set-interpreter /var/task/quad/lib/ld-linux-aarch64.so.1 /stage/srtp-test \
+    && patchelf --set-interpreter /var/task/quad/lib/ld-linux-aarch64.so.1 /stage/virtual-quad-live-test \
     && dpkg-query -W > /stage/quad/evidence/lambda-runtime-packages.txt
 
 FROM public.ecr.aws/amazonlinux/amazonlinux:2023-minimal@sha256:158a9044f9dc0777f098b76c8b54346f6ed4560b9a6a416dec7a5ba3bc483af4 AS lambda-verify
 COPY --from=lambda-runtime /stage/quad/ /var/task/quad/
 COPY --from=lambda-runtime /stage/srtp-test /tmp/srtp-test
-RUN LD_LIBRARY_PATH=/var/task/quad/lib /tmp/srtp-test
+COPY --from=lambda-runtime /stage/virtual-quad-live-test /tmp/virtual-quad-live-test
+RUN LD_LIBRARY_PATH=/var/task/quad/lib /tmp/srtp-test \
+    && LD_LIBRARY_PATH=/var/task/quad/lib /tmp/virtual-quad-live-test
 
 FROM scratch AS lambda-payload
 COPY --from=lambda-verify /var/task/quad/ /quad/
+
+FROM native-build AS local-live-build
+RUN cmake --build /build --target virtual-quad-local-live --parallel "${BUILD_JOBS}"
+
+FROM lambda-runtime AS local-live
+COPY --from=local-live-build /build/virtual-quad-local-live /stage/quad/bin/virtual-quad-media
+RUN patchelf --set-interpreter /var/task/quad/lib/ld-linux-aarch64.so.1 /stage/quad/bin/virtual-quad-media \
+    && mkdir -p /var/task && mv /stage/quad /var/task/quad
+ENV TXING_QUAD_ROOT=/var/task/quad \
+    LD_LIBRARY_PATH=/var/task/quad/lib \
+    GST_PLUGIN_SYSTEM_PATH_1_0=/var/task/quad/plugins \
+    GST_REGISTRY_FORK=no \
+    QUAD_LOCAL_LIVE_DIR=/local-live
+ENTRYPOINT ["/var/task/quad/bin/virtual-quad-supervisor", "smoke"]

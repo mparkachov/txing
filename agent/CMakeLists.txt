@@ -37,12 +37,13 @@ target_include_directories(agent_cloud_core PUBLIC include)
 target_link_libraries(agent_cloud_core PUBLIC aws-cpp-sdk-core aws-cpp-sdk-iot aws-cpp-sdk-iot-data aws-cpp-sdk-lambda-microvms Threads::Threads)
 target_compile_options(agent_cloud_core PRIVATE -Wall -Wextra -Wpedantic)
 add_library(agent_core src/core.cpp src/discovery.cpp src/parameter_inventory.cpp src/parameter_tools.cpp src/harness_stream.cpp src/harness_tools.cpp src/harness_provider.cpp src/harness_conversation.cpp src/credentials.cpp src/kvs.cpp src/peer.cpp src/conversation_master.cpp src/local_conversation.cpp
-            src/conversation_auth.cpp src/microvm.cpp src/microvm_server.cpp src/manual.cpp src/attach.cpp)
+            src/conversation_auth.cpp src/microvm.cpp src/microvm_server.cpp src/manual.cpp src/attach.cpp
+            src/live_poc.cpp src/live_poc_events.cpp src/live_video.cpp src/live_direct.cpp)
 target_include_directories(agent_core PUBLIC include)
 target_link_libraries(agent_core PUBLIC agent_cloud_core Threads::Threads PRIVATE aws-cpp-sdk-ssm aws-cpp-sdk-bedrock-agentcore)
 include(../devices/common/kvs/cmake/AwsKvsWebRtc.cmake)
 txing_link_kvs_sdk(agent_core)
-# Apply the signaling fixes to the agent's private checkout of the pinned SDK.
+# Apply the agent fixes to its private checkout of the pinned SDK.
 # CMake 3.27+ uses a separate patch step for UPDATE_DISCONNECTED builds.
 # Depending on the normal patch step would force an update/rebuild every time.
 set(agent_kvs_patch_step patch)
@@ -58,7 +59,8 @@ ExternalProject_Add_Step(txing_aws_kvs_webrtc_sdk agent_signaling_fixes
   DEPENDERS configure
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplyKvsEventLoopFix.cmake"
           "${CMAKE_CURRENT_SOURCE_DIR}/cmake/kvs-lws-event-loop.patch"
-          "${CMAKE_CURRENT_SOURCE_DIR}/cmake/kvs-ice-refresh.patch")
+          "${CMAKE_CURRENT_SOURCE_DIR}/cmake/kvs-ice-refresh.patch"
+          "${CMAKE_CURRENT_SOURCE_DIR}/../devices/common/kvs/patches/sctp-heartbeat.patch")
 ExternalProject_Add_Step(txing_aws_kvs_webrtc_sdk agent_stage_archives
   COMMAND "${CMAKE_COMMAND}"
     "-DSYSTEM_DEPS_DIR=${TXING_AWS_KVS_WEBRTC_SDK_SYSTEM_DEPS_DIR}"
@@ -69,6 +71,7 @@ ExternalProject_Add_Step(txing_aws_kvs_webrtc_sdk agent_stage_archives
 target_include_directories(agent_core PUBLIC "${TXING_AWS_KVS_WEBRTC_SDK_INSTALL_DIR}/include")
 find_path(AGENT_LWS_INCLUDE_DIR libwebsockets.h REQUIRED)
 target_include_directories(agent_core SYSTEM PRIVATE "${AGENT_LWS_INCLUDE_DIR}" ../devices/common/board/mavlink/include)
+target_include_directories(agent_core PRIVATE ../devices/common/kvs)
 set(TXING_AGENT_BUILD_ID "development" CACHE STRING "Source manifest identifier recorded by the probe")
 target_compile_definitions(agent_core PRIVATE TXING_AGENT_BUILD_ID="${TXING_AGENT_BUILD_ID}")
 target_compile_options(agent_core PRIVATE -Wall -Wextra -Wpedantic)
@@ -140,4 +143,11 @@ if(BUILD_TESTING)
   add_executable(agent-model-comparison-case tests/model_comparison/model_comparison_case.cpp)
   target_link_libraries(agent-model-comparison-case PRIVATE agent_core)
   add_test(NAME agent-model-comparison-fixtures COMMAND agent-model-comparison-case --self-test)
+  add_executable(agent-live-poc-tests tests/live_poc/live_poc_test.cpp)
+  target_link_libraries(agent-live-poc-tests PRIVATE agent_core)
+  add_test(NAME agent-live-poc COMMAND agent-live-poc-tests)
+  set_tests_properties(agent-live-poc PROPERTIES TIMEOUT 20)
+  add_executable(agent-live-local-test tests/live_poc/local_direct.cpp)
+  target_include_directories(agent-live-local-test PRIVATE ../devices/common/kvs)
+  target_link_libraries(agent-live-local-test PRIVATE agent_core)
 endif()

@@ -1,6 +1,13 @@
 #include "kvs_master/kvs_session.hpp"
 #include "camera.hpp"
+#include "live_output.hpp"
+#include "live_signaling.hpp"
 #include "flight.hpp"
+
+#if defined(TXING_QUAD_LOCAL_LIVE_TEST)
+#include "test_local_live_io.hpp"
+#include <com/amazonaws/kinesis/video/webrtcclient/Include.h>
+#endif
 
 #include <arpa/inet.h>
 #include <gst/app/gstappsink.h>
@@ -435,6 +442,24 @@ void Run(bool local) {
     std::unique_ptr<kvs::KvsSession> video;
     std::unique_ptr<kvs::KvsSession> data;
     const std::unique_ptr<quad::FlightControl, decltype(&LandBeforeExit)> landing(flight, LandBeforeExit);
+    std::unique_ptr<quad::LiveOutput> live;
+    std::unique_ptr<kvs::KvsSession> live_signaling;
+#if defined(TXING_QUAD_LOCAL_LIVE_TEST)
+    namespace bridge = txing::test_local_live;
+    const auto scratch = std::filesystem::path(RequireEnv("QUAD_LOCAL_LIVE_DIR"));
+    if (!local || !std::filesystem::is_directory(scratch))
+        throw std::runtime_error("local Live test needs smoke mode and a shared test directory");
+    live = std::make_unique<quad::LiveOutput>(bridge::activation, "eu-central-1");
+    std::atomic<bool> local_telemetry_failed{false};
+    TelemetryPeer local_mavlink(telemetry, [&](Frame frame) {
+        if (!quad::FlightControl::IsAutopilotHeartbeat(frame)) return;
+        try { bridge::write(scratch / bridge::heartbeat, {reinterpret_cast<const char*>(frame.data()), frame.size()}); }
+        catch (const std::exception&) { local_telemetry_failed = true; }
+    }, nullptr, 0);
+#endif
+    const auto* live_channel_env = std::getenv("QUAD_DIRECT_LIVE_CHANNEL");
+    const std::string live_channel = live_channel_env ? live_channel_env : "";
+    if (!live_channel.empty()) unsetenv("DEBUG_LOG_SDP");
     if (!local) {
         kvs::RuntimeConfig config;
         config.region = RequireEnv("AWS_REGION");
@@ -454,6 +479,21 @@ void Run(bool local) {
         data = kvs::CreateKvsSessionWithMavlinkBridge(
             config, credentials, std::make_unique<SitlBridge>(telemetry, flight));
         data->Start();
+        if (!live_channel.empty()) {
+            try {
+                live = std::make_unique<quad::LiveOutput>(RequireEnv("QUAD_SIMULATION_ACTIVATION"), config.region);
+                config.channel_name = live_channel;
+                live_signaling = kvs::CreateKvsDataSession(config, credentials, txing::live_signaling::label,
+                    txing::live_signaling::message_limit, [sender = live.get()](std::string_view peer, std::string_view request) {
+                        return sender->Signal(peer, request);
+                    });
+                live_signaling->Start();
+            } catch (...) {
+                std::fputs("QUAD_DIRECT_LIVE_SIGNALING_UNAVAILABLE\n", stderr);
+                live_signaling.reset();
+                live.reset();
+            }
+        }
         std::puts("QUAD_MAVLINK_MASTER_STARTED");
     }
 
@@ -541,6 +581,7 @@ void Run(bool local) {
             try {
                 if (video) video->PushH264AccessUnit(
                     bytes.data, bytes.size, (pts - first_pts) / 100, GST_SECOND / 15 / 100, keyframe);
+                if (live) live->Observe(bytes.data, bytes.size, (pts - first_pts) / 100, GST_SECOND / 15 / 100, keyframe);
             } catch (...) {
                 gst_buffer_unmap(buffer, &bytes);
                 throw;
@@ -554,6 +595,18 @@ void Run(bool local) {
             last_frame = Clock::now();
         }
         camera_producer.Check();
+#if defined(TXING_QUAD_LOCAL_LIVE_TEST)
+        if (local_telemetry_failed) throw std::runtime_error("local Live test heartbeat write failed");
+        if (auto request = bridge::read(scratch / bridge::request, txing::live_signaling::message_limit)) {
+            std::filesystem::remove(scratch / bridge::request);
+            auto reply = live->Signal("local-test-agent", *request);
+            bridge::write(scratch / bridge::response, reply.value_or("{}"));
+        }
+#endif
+        if (live_signaling && live_signaling->TakeFatalError()) {
+            std::fputs("QUAD_DIRECT_LIVE_SIGNALING_UNAVAILABLE\n", stderr);
+            live->Retire();
+        }
         for (auto* session : {video.get(), data.get()}) {
             if (session) {
                 if (auto fatal = session->TakeFatalError()) throw std::runtime_error(*fatal);
@@ -625,6 +678,11 @@ int main(int argc, char** argv) {
     try {
         const bool local = argc == 2 && std::string(argv[1]) == "--local";
         if (argc != 1 && !local) throw std::runtime_error("unknown simulator media option");
+#if defined(TXING_QUAD_LOCAL_LIVE_TEST)
+        unsetenv("DEBUG_LOG_SDP");
+        if (STATUS_FAILED(initKvsWebRtc())) throw std::runtime_error("local Live test SDK initialization failed");
+        struct WebRtc { ~WebRtc() { deinitKvsWebRtc(); } } sdk;
+#endif
         Run(local);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "QUAD_MEDIA_ERROR %s\n", error.what());

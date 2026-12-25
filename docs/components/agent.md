@@ -352,6 +352,226 @@ Record the tool versions, verdicts, timings, any failures, the independent
 comparison, and the zero-send evidence in #237. Retain sanitized results and
 remove the scratch log once its evidence is recorded.
 
+#### Native GPT-Live telemetry qualification
+
+For [#238](https://github.com/mparkachov/txing/issues/238), use the same project
+and tunnel. Give the project's `OPENAI_API_KEY` **Live API Write** permission
+in addition to the Responses permission used for the standalone probe. In the
+project's model limits, confirm `gpt-live-1.2` and the selected backend are
+allowed. Export
+`OPENAI_API_KEY` and `TXING_MCP_TUNNEL_ID` in the agent terminal. The tunnel
+container uses its separate runtime key. Keep the project's data settings
+verified before sharing simulator telemetry.
+[Live session API](https://developers.openai.com/api/reference/resources/live/methods/create) ·
+[WebRTC guide](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live)
+
+Build the passive container target for simulator-backed Live tests. This uses
+the pinned MCP server and skips its active stream and fence requests on first
+use. A synthetic heartbeat check verifies that `get_status` works without
+sending UDP messages back to the source.
+
+```sh
+mkdir -p tmp/mcp-telemetry-image
+cp agent/tests/mcp_telemetry/passive_startup.py \
+  agent/tests/mcp_telemetry/passive_backend_smoke.py tmp/mcp-telemetry-image/
+container build --platform linux/arm64 --target passive \
+  --file agent/tests/mcp_telemetry/Dockerfile \
+  --tag txing-mcp-telemetry:238 tmp/mcp-telemetry-image
+```
+
+Start the registered virtual quad in observation mode. Use the fake tunnel
+above for a synthetic provider check. For a simulator-backed attempt, start
+the simulator tunnel with the same UDP mapping and backend arguments and the
+`txing-mcp-telemetry:238` image. The native agent supplies telemetry and opens
+the Live session in one process.
+
+```sh
+umask 077
+mkdir -p tmp
+just agent::run virtual-quad-1knemq --region eu-central-1 --live-poc telemetry \
+  2>tmp/live-poc-agent.log
+```
+
+Luna is the default backend. To select Astra for a separate attempt, add
+`--live-poc-model astra`. Restart the tunnel container between attempts so the
+MCP server starts with fresh state. The agent waits for a verified simulation
+and a current MAVLink heartbeat before creating the Live session. It sends
+Opus silence and a fixed typed status question. The Live data channel uses a
+five-second SCTP heartbeat interval during idle periods. The probe disables session
+storage and audio forwarding to Responses and rejects manual control, local
+chat, and cloud attachment. The camera check is tracked in #239.
+
+A passing run emits `live-poc outcome=pass`. The probe checks the discovered
+tool, a successful `get_status` from the selected backend, and agreement
+between the tool status and Live's spoken transcript. If the spoken status
+is missing or unclear after Responses completes, the probe prompts Live
+once to say the verified armed state and mode. It still requires a matching
+transcript. It reports booleans,
+elapsed time and usage when supplied. API and MCP errors, a missing or
+mismatched answer, and unconfirmed session finalization produce a nonzero
+exit. The attempt ends within two minutes and discards results after telemetry
+loss or simulator replacement. For failure qualification, stop the tunnel
+and stop the simulator in separate attempts. Confirm that each failure is
+reported and the probe terminates without a verified answer.
+[Live delegation events](https://developers.openai.com/api/docs/guides/live-delegation)
+
+Keep the diagnostic log private. Record the verdict and the same telemetry
+shutdown counters used for the standalone check.
+
+```sh
+rg 'live-poc outcome=|sdk counters stream=telemetry .*phase=stop ' tmp/live-poc-agent.log
+```
+
+Stop the tunnel and simulator after qualification.
+
+#### Headless GPT-Live camera qualification
+
+For [#239](https://github.com/mparkachov/txing/issues/239), use the same passive
+tunnel, simulator and project. In Office View only, identify the prominent
+stationary landmark nearest the center of the camera view. Choose a short
+phrase with at least two words that identifies a visible attribute and object.
+Close Office before the positive run and leave the simulator running. Enter
+the phrase when `read`
+waits for input. The probe uses this phrase locally to corroborate the answer.
+
+```sh
+umask 077
+mkdir -p tmp
+read -r landmark
+just agent::run virtual-quad-1knemq --region eu-central-1 --live-poc video \
+  --live-poc-landmark "$landmark" 2>tmp/live-poc-video-agent.log
+```
+
+The probe waits for a current MAVLink heartbeat and a decodable camera stream.
+It negotiates a send-only H.264 track on the same connection as Opus and the
+Live event channel. A bounded worker forwards Annex B access units, translates
+the 90 kHz source clock, and resumes at an IDR with SPS and PPS after a dropped
+frame or a source change. The probe sends the camera feed and encoded silence.
+The session instructions ask GPT-Live to initiate a single delegation when the
+scene is stable. Live can include sampled frames in that delegation. The
+local corroboration phrase stays out of the session request.
+[Live video over WebRTC](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live)
+· [Visual delegation](https://developers.openai.com/api/docs/guides/live-delegation#add-images-and-visual-context)
+
+The positive verdict requires `reason=verified_visual_status`, `sceneMatches=1`,
+`backendStatusMatches=1`, and a close acknowledgement. Luna must describe the
+landmark and complete `get_status` in the same delegation. The probe checks
+Luna's answer directly against the local landmark and the tool's status. Use
+the final telemetry counters to confirm zero upstream sends. The scene check
+permits an extra orientation word when the reference omits orientation. If
+the scene check fails, the probe can show the backend's short normalized
+landmark claim on the local terminal. The captured log records the match result.
+
+Restart the tunnel between attempts. For the camera-withheld comparison, run
+the video mode with `--live-poc-withhold-camera` in place of `--live-poc-landmark`
+and its phrase. The native camera must still be ready. The probe negotiates the
+video track and withholds frames for the entire fresh session. The expected
+verdict is `reason=verified_camera_unavailable`, `videoSent=0`,
+`cameraUnavailable=1`, and a close acknowledgement.
+
+In separate fresh video attempts, stop the tunnel after
+`live-poc visual delegation started` and stop the simulator after
+`live-poc camera forwarding active`. The failure verdict must leave the answer
+unverified. Camera or telemetry loss, simulator replacement, expiry, and
+operator exit stop forwarding and close the attempt. Each attempt is capped at
+two minutes. Record the numeric media and telemetry counters, outcome, timing,
+and usage where reported. Keep the local log private and retain only sanitized
+evidence in the issue.
+
+##### Direct simulator media
+
+Run the [local direct Live check](#local-direct-live-check) from the working
+tree before deploying the Lambda candidate.
+
+For [#241](https://github.com/mparkachov/txing/issues/241), use the isolated
+[simulator Lambda qualification stack](../../devices/virtual-quad/README.md#qualify-direct-live-media).
+The agent connects to its dedicated `-live-signaling` data channel alongside
+the existing passive MAVLink observer. The simulator offers H.264 and Opus to
+Live. The agent exchanges SDP, uses the Live sideband for events and close,
+and supplies `get_status` through the same passive tunnel. The two-minute
+attempt is tied to the verified simulator activation. The signaling connection
+renews a short sender lease while media is live.
+[Live sideband](https://developers.openai.com/api/reference/resources/live/sideband-websocket)
+
+Start the passive MCP tunnel for a fresh attempt and run the headless check
+against the qualification Thing with `--live-poc-media direct`.
+
+```sh
+umask 077
+mkdir -p tmp
+read -r landmark
+just agent::run virtual-quad-qualification192 --region eu-central-1 --live-poc video \
+  --live-poc-media direct --live-poc-landmark "$landmark" 2>tmp/live-poc-direct-agent.log
+```
+
+Use the same landmark and tool verification as the relay baseline. Record the
+simulator's `videoSent`, `videoKeyframes`, `simulatorLocalIce` and
+`simulatorRemoteIce` fields, alongside `media=direct`, `agentVideoFrames=0`,
+and the final upstream MAVLink counters. The camera-withheld attempt uses
+`--live-poc-withhold-camera` in place of `--live-poc-landmark` and its phrase.
+It should report `videoSent=0` and `cameraUnavailable=1`. Keep Office closed
+for the positive check. Terminate the tunnel and stop the simulator in separate
+attempts. For the signaling-loss check, add `--live-poc-interrupt-signaling`
+to the direct landmark command. The probe drops the dedicated signaling peer
+as soon as Live delegates, leaving the simulator's sender lease to expire.
+Confirm that each failure ends without accepting a status for the lost attempt.
+Explicitly select `--live-poc-media relay` for a baseline rerun.
+
+For the [Astra compatibility check](https://github.com/mparkachov/txing/issues/240),
+verify Astra project access with synthetic text, then use the same direct
+command with `--live-poc-model astra` in a fresh tunnel and Live session. Use
+the same isolated simulator configuration, fixed prompt, local landmark
+phrase, and read-only `get_status` tool as the Luna run. Before and after the
+headless runs, check the scene and MAVLink status in Office View only. The
+foreground probe displays the verified armed state and mode on the local
+terminal after a successful close, separate from the captured log. Compare
+them with Office on the same simulator activation. Record the two results
+and any failed attempts as qualification evidence for that scenario.
+
+###### Local direct Live check
+
+Run from the repository root on Apple Silicon with Apple Container active.
+Build the local SITL image and Mac test executable from the working tree
+before starting the tunnel. Rebuild when changing either runtime.
+
+```sh
+just virtual-quad::local-live-build
+```
+
+The run recipe starts a disposable simulator from the built image.
+The simulator renders and encodes the camera through its usual media worker
+and sends H.264 and Opus directly to GPT-Live. The Mac agent's test executable
+runs the same Live session exchange, sideband, and Luna delegation. A private
+bind mount carries SDP and a passive copy of the simulator's heartbeat. The
+agent sends the heartbeat to the same read-only MCP backend over loopback UDP
+14560. The recipe removes the simulator and signaling files on exit. This
+checks the Live media route from the local container. The isolated Lambda run
+qualifies KVS signaling and Lambda network connectivity.
+
+Start a fresh passive tunnel in one terminal with the already built
+`txing-mcp-telemetry:238` image and the existing tunnel environment.
+
+```sh
+container run --rm -p 127.0.0.1:14560:14550/udp -e CONTROL_PLANE_API_KEY \
+  -e "CONTROL_PLANE_TUNNEL_ID=$TXING_MCP_TUNNEL_ID" txing-mcp-telemetry:238 \
+  'env -i PATH=/usr/local/bin:/usr/bin:/bin mavlink-mcp --transport stdio --backend ardupilot --conn udpin:0.0.0.0:14550'
+```
+
+In the agent terminal with `OPENAI_API_KEY` and `TXING_MCP_TUNNEL_ID` set, run
+the camera-withheld check first. Keep Office closed for the visual run.
+
+```sh
+just virtual-quad::local-live --withhold-camera
+```
+
+Restart the tunnel before the visual attempt and pass the independently
+observed landmark phrase in place of `--withhold-camera`, for example
+`'orange rectangular'` for the previously corroborated default scene.
+Expect `media=direct`, `agentVideoFrames=0`, and `finalized=1` in both runs.
+For the camera-withheld run, verify `videoSent=0` and `cameraUnavailable=1`.
+For the visual run, verify `videoSent>0`, `sceneMatches=1`, `getStatus=1`,
+and `backendStatusMatches=1`.
+
 ### Local Office chat
 
 To test the checked-out agent and Office without publishing an agent release,
@@ -521,6 +741,87 @@ valid wording and cannot prove that all claims in an answer are correct.
 To apply an improved checker to an existing report without another model call,
 run `python3 agent/tests/model_comparison/model_comparison.py --rescore <report>`.
 This writes a new report and preserves previous assessments.
+
+#### Local Office chat with GPT-Live and Luna
+
+For a read-only status turn on a registered virtual quad, start it at REDCON 1
+and start the [passive MCP tunnel](#native-gpt-live-telemetry-qualification) with
+UDP `14550` published on Mac loopback. In the agent terminal, export
+`OPENAI_API_KEY` and `TXING_MCP_TUNNEL_ID` and run:
+
+```sh
+umask 077
+mkdir -p tmp
+just agent::run <registered-virtual-quad-id> --region eu-central-1 \
+  --local-chat --chat-provider live-luna 2>tmp/office-live-luna-chat.log
+```
+
+Open the quad in local Office, select **Debug → Use local agent**, and send
+**What flight mode is the quad in?** Compare the reply with the independent
+MAVLink panel. The agent starts a fresh GPT-Live session for the typed turn.
+It returns a text reply after Luna's answer agrees with `get_status` from the
+same delegation and Live confirms close. The agent log should show
+`live-chat outcome=pass`, `backend=gpt-6-luna`, `delegated=1`, `getStatus=1`,
+`answerMatches=1`, and `finalized=1`. Keep microphone, video, control, and
+parameter queries out of this status check.
+
+To check failure handling, stop the tunnel and send a different status
+question in the same Office chat. Expect an evidence-unavailable turn error.
+The provider records the outcome and tool counters without recording the
+question, reply, or telemetry payload. `--local-chat` by itself uses AgentCore.
+[Live delegation](https://developers.openai.com/api/docs/guides/live-delegation)
+
+##### Direct camera in local Office chat
+
+Start the [isolated virtual quad](../../devices/virtual-quad/README.md#qualify-direct-live-media)
+through its qualification command topic. Leave Office closed, start the
+passive tunnel on UDP `14550`, and add `--chat-media direct` to the local
+Live/Luna agent command:
+
+```sh
+umask 077
+mkdir -p tmp
+just agent::run virtual-quad-qualification192 --region eu-central-1 \
+  --local-chat --chat-provider live-luna --chat-media direct \
+  2>tmp/office-live-luna-camera.log
+```
+
+The agent starts Live when it verifies video readiness at REDCON 1. Before
+opening Office, check for `live-camera streaming media=direct` and increasing
+`videoSent` with `agentVideoFrames=0`. The agent keeps forwarding video until
+readiness is lost or the agent stops. It reconnects on transport loss or
+session expiry while the same simulator remains ready. If a provider error
+leaves the active turn unresolved, the agent discards the reply and replaces
+the session before accepting evidence for another question.
+
+Open the qualification Thing in local Office, select **Debug → Use local
+agent**, and send **What does the quad see right now?** Send a second question
+and check that both `verified_chat_visual_status` entries have the same
+`connection` number, `getStatus=1`, and `agentVideoFrames=0`. Compare a concrete
+detail with the simulator view. The agent sends each question as a user item
+and explicitly requests a Luna response over Live sideband. It returns the
+result after the corresponding response and tool evidence are verified. The
+camera turn has a 60-second agent deadline and a 65-second Office reply
+timeout.
+
+Close Office and confirm the same connection still reports increasing frame
+counters. To check lifecycle teardown, leave the foreground agent running
+until the simulator reaches its flight deadline. Look for `live-camera
+session=ended` followed by agent exit and no further camera connection.
+`closeReceived=1` records a Live close event, and `finalized=1` confirms that
+Live acknowledged the agent's close request. Stopping the foreground agent
+also releases the sender. Older simulator builds will rotate the connection
+at their two-minute cap. Qualify sustained reuse with a simulator build
+that supports continuous Live signaling. Live charges accrue while the
+connection streams, including when Office is closed.
+
+To check the updated sender before packaging a Lambda release, build the
+[local simulator](#local-direct-live-check), stop the Office agent, and use
+the passive tunnel on UDP `14550`. Run
+`just virtual-quad::local-live --persistent-camera`. This asks two questions
+over one direct connection, with the second question after 40 seconds of
+streaming, and reports `local-persistent-camera outcome=pass`.
+[Live visual delegation](https://developers.openai.com/api/docs/guides/live-delegation#add-images-and-visual-context)
 
 ### Build cache
 

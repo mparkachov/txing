@@ -29,22 +29,36 @@ struct TransportConfig {
     Role role = Role::viewer;
     bool force_relay = false;
     std::size_t max_data_bytes = 4096;
+    std::size_t max_data_send_bytes = 4096;
 };
 struct Profile {
     TransportConfig telemetry, video;
     bool allows_control = true;
     int highest_control_redcon = 2;
     bool position_qualified = false;
+    bool observe_video = true;
 };
 Profile profile(const std::string& registered_type, const std::string& thing,
                 const std::string& region, const std::string& ca_path);
-struct Lifecycle { bool born = false; int redcon = 4; Time expires_at = Time::max(); };
+struct Lifecycle {
+    bool born = false;
+    int redcon = 4;
+    Time expires_at = Time::max();
+    std::string simulation_activation{};
+};
+struct VideoRtp {
+    std::uint32_t timestamp_90khz;
+    Time received;
+    std::uint64_t source = 0, sequence = 0;
+};
 struct EncodedVideo {
     Bytes bytes;
     std::string codec;
-    // KVS presentation timestamp: 100 ns media clock ticks, not wall time.
+    // Outbound KVS presentation timestamp in 100 ns units. Receive callbacks
+    // preserve the SDK's legacy value here and supply rtp for clock arithmetic.
     std::uint64_t presentation_100ns = 0;
     std::chrono::system_clock::time_point received;
+    std::optional<VideoRtp> rtp;
 };
 bool valid_mavlink2(const Bytes& bytes);
 
@@ -123,7 +137,8 @@ public:
 
 class Session final : public Actions {
 public:
-    Session(Profile, TransportFactory, Operator&, Time now);
+    using VideoObserver = std::function<void(EncodedVideo)>;
+    Session(Profile, TransportFactory, Operator&, Time now, VideoObserver = {});
     ~Session();
     // Hosting calls tick regularly and supplies a new authoritative lifecycle
     // only after a successful read. The monotonic verification deadline is
@@ -194,6 +209,7 @@ private:
     bool tool_current_ = false;
     std::string tool_error_;
     std::uint64_t epoch_ = 0, sequence_ = 0;
+    std::uint64_t video_source_ = 0;
     std::uint64_t control_generation_ = 0;
     std::atomic<std::uint64_t> authorized_generation_{0};
     std::atomic<std::uint64_t> evidence_generation_{0};

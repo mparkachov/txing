@@ -3,9 +3,18 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
   buildMcpActivateArguments,
+  createShadowSessionRuntime,
   normalizeMcpActor,
   parseRobotState,
+  type ShadowSession,
 } from '../src/shadow-api-runtime'
+import {
+  buildShadowTopics,
+  extractShadowClientToken,
+  parseShadowPayload,
+  type ShadowPublishPacket,
+  type ShadowSubscriptionPacket,
+} from '../src/shadow-protocol'
 
 const repoRoot = resolve(import.meta.dir, '../..')
 const runtimeSource = readFileSync(resolve(repoRoot, 'office/src/shadow-api-runtime.ts'), 'utf-8')
@@ -128,4 +137,89 @@ describe('shadow api runtime helpers', () => {
     expect(runtimeSource).toContain('buildMcpSessionC2sTopic(this.options.thingName, this.mcpSessionId)')
     expect(runtimeSource.match(/as mqtt5\.PublishPacket/g)?.length ?? 0).toBeGreaterThanOrEqual(4)
   })
+})
+
+test('reports only rejections of pending Office shadow requests', async () => {
+  const errors: string[] = []
+  const documents: unknown[] = []
+  const requests: ShadowPublishPacket[] = []
+  const session = createShadowSessionRuntime({
+    thingName: 'test-quad',
+    awsRegion: 'eu-central-1',
+    sparkplugGroupId: 'test-town',
+    sparkplugEdgeNodeId: 'test-rig',
+    capabilities: ['sparkplug', 'simulation'],
+    mcpActor: 'office-test',
+    resolveIdToken: async () => 'unused',
+    onShadowDocument: (document) => documents.push(document),
+    onRobotStateChange: () => {},
+    onMcpTransportChange: () => {},
+    onConnectionStateChange: () => {},
+    onError: (message) => errors.push(message),
+    onActiveControlLost: () => {},
+  }) as ShadowSession & {
+    subscribeAndRefresh: () => Promise<void>
+    handleMessageReceived: (event: { message: { topicName: string; payload: string } }) => void
+  }
+  Object.assign(session, {
+    client: {
+      isConnected: () => true,
+      subscribe: async (packet: ShadowSubscriptionPacket) => ({
+        reasonCodes: packet.subscriptions.map(() => 1),
+      }),
+      publish: async (packet: ShadowPublishPacket) => {
+        requests.push(packet)
+      },
+      removeListener: () => {},
+      stop: () => {},
+      close: () => {},
+    },
+  })
+
+  const sparkplug = buildShadowTopics('test-quad', 'sparkplug')
+  const simulation = buildShadowTopics('test-quad', 'simulation')
+  const latestToken = (topic: string) => {
+    const request = requests.filter((packet) => packet.topicName === topic).at(-1)
+    return extractShadowClientToken(parseShadowPayload(request?.payload))
+  }
+  const receive = (topicName: string, payload: Record<string, unknown>) => {
+    session.handleMessageReceived({ message: { topicName, payload: JSON.stringify(payload) } })
+  }
+  const unrelated = { code: 409, message: 'Version conflict' }
+
+  try {
+    await session.subscribeAndRefresh()
+    const initialToken = latestToken(sparkplug.get)
+    expect(initialToken).toBeString()
+
+    receive(sparkplug.updateRejected, unrelated)
+    receive(sparkplug.getRejected, { ...unrelated, clientToken: 'another-client' })
+    receive(simulation.getRejected, { ...unrelated, clientToken: initialToken })
+    receive(sparkplug.updateRejected, { ...unrelated, clientToken: initialToken })
+    expect(errors).toEqual([])
+
+    const rejectedInitial = { clientToken: initialToken, message: 'Initial shadow unavailable' }
+    receive(sparkplug.getRejected, rejectedInitial)
+    receive(sparkplug.getRejected, rejectedInitial)
+    expect(errors).toEqual(['Initial shadow unavailable'])
+
+    const snapshot = session.requestSnapshot()
+    const refreshToken = latestToken(sparkplug.get)
+    expect(refreshToken).toBeString()
+    expect(refreshToken).not.toBe(initialToken)
+
+    const update = { state: { reported: { redcon: 1 } }, version: 6 }
+    receive(sparkplug.updateAccepted, update)
+    expect(documents).toEqual([{
+      state: update.state,
+      namedShadows: { sparkplug: update },
+    }])
+
+    const rejectedRefresh = { clientToken: refreshToken, message: 'Refresh denied' }
+    receive(sparkplug.getRejected, rejectedRefresh)
+    await expect(snapshot).rejects.toThrow('Refresh denied')
+    expect(errors).toEqual(['Initial shadow unavailable', 'Refresh denied'])
+  } finally {
+    session.close()
+  }
 })

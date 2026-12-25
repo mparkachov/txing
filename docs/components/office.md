@@ -182,10 +182,11 @@ rovers. [DJI stick layout](https://developer.dji.com/mobile-sdk/documentation/in
 Open **Debug** from the profile menu or from a device's video overlay. Debug
 includes Session Log on every route. On a device page, Office also shows one
 read-only JSON panel per declared named shadow. **Load Shadow** refreshes the
-MQTT snapshots. The Agent panel
-refreshes over HTTPS and shows its own read status. Virtual quad, TBot, and
-Cyberbrick use the same **ArduPilot / MAVLink** panel above the shadows for
-connection, control ownership, and telemetry details.
+MQTT snapshots. The Session Log displays a shadow rejection when its client
+token, named shadow, and operation match a pending Office request. The Agent
+panel refreshes over HTTPS and shows its own read status. Virtual quad, TBot,
+and Cyberbrick use the same **ArduPilot / MAVLink** panel above the shadows
+for connection, control ownership, and telemetry details.
 
 ## Local Development
 
@@ -224,6 +225,13 @@ To use the checked-out agent instead of the assigned cloud agent, select
 `--local-chat`. This control appears only in local development. See
 [Local Office chat](agent.md#local-office-chat) for lifecycle, credentials,
 and parameter-query behavior.
+
+For a typed read-only virtual-quad status check through GPT-Live and Luna,
+select the [Live/Luna provider in the local agent](agent.md#local-office-chat-with-gpt-live-and-luna)
+before connecting with **Use local agent**. The [direct camera option](agent.md#direct-camera-in-local-office-chat)
+uses the same chat panel on an isolated virtual quad. The Mac agent starts
+the camera session at video readiness so the panel can attach after Live is
+already receiving video.
 
 ## Cloudflare Pages
 

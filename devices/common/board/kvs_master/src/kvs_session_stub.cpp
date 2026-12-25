@@ -44,6 +44,11 @@ std::unique_ptr<KvsSession> CreateKvsSession(const RuntimeConfig&, const AwsCred
     return std::make_unique<StubKvsSession>();
 }
 
+std::unique_ptr<KvsSession> CreateKvsDataSession(RuntimeConfig, const AwsCredentials&,
+                                                std::string, std::size_t, DataRequest) {
+    throw std::runtime_error("an application data channel requires the real KVS SDK");
+}
+
 std::unique_ptr<KvsSession> CreateKvsSessionWithMavlinkBridge(
     const RuntimeConfig&, const AwsCredentials&, std::unique_ptr<BoardMavlinkBridgeClient>
 ) {

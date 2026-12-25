@@ -35,7 +35,7 @@ public:
     }
     bool send(const Bytes& bytes, bool binary) override {
         std::lock_guard<std::mutex> lock(peer_mutex_);
-        if (state_ != Connection::connected || !peer_ || bytes.size() > 4096) return false;
+        if (state_ != Connection::connected || !peer_ || bytes.size() > config_.max_data_send_bytes) return false;
         const bool sent = peer_->send(bytes, binary);
         if (!sent) fail(STATUS_INVALID_OPERATION, "dataChannelSend");
         return sent;

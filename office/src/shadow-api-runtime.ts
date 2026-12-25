@@ -75,8 +75,8 @@ type ResolveIdToken = () => Promise<string>
 type PendingRequest = {
   operation: ShadowOperation
   shadowName: ShadowName
-  resolve: (shadow: unknown) => void
-  reject: (error: Error) => void
+  resolve?: (shadow: unknown) => void
+  reject?: (error: Error) => void
 }
 type SnapshotWaiter = {
   predicate: (shadow: unknown) => boolean
@@ -659,6 +659,12 @@ class AwsIotShadowSession implements ShadowSession {
       return
     }
 
+    const { clientToken } = decoded
+    const pending = clientToken ? this.pendingRequests.get(clientToken) : undefined
+    const matchingToken = pending?.shadowName === decoded.shadowName && pending?.operation === decoded.operation
+      ? clientToken
+      : null
+
     if (decoded.kind === 'getAccepted' || decoded.kind === 'updateAccepted') {
       if (decoded.shadowName === null) {
         return
@@ -674,16 +680,17 @@ class AwsIotShadowSession implements ShadowSession {
       const assembledShadow = this.assembleShadowSnapshot()
       this.options.onShadowDocument(assembledShadow, decoded.operation ?? 'get')
       this.resolveSnapshotWaiters(assembledShadow)
-      if (decoded.clientToken) {
-        this.resolvePendingRequest(decoded.clientToken, assembledShadow)
+      if (matchingToken) {
+        this.resolvePendingRequest(matchingToken, assembledShadow)
       }
       return
     }
 
-    const error = new Error(getShadowRejectedMessage(decoded))
-    if (decoded.clientToken) {
-      this.rejectPendingRequest(decoded.clientToken, error)
+    if (!matchingToken) {
+      return
     }
+    const error = new Error(getShadowRejectedMessage(decoded))
+    this.rejectPendingRequest(matchingToken, error)
     this.options.onError(error.message)
   }
 
@@ -749,16 +756,16 @@ class AwsIotShadowSession implements ShadowSession {
         if (!topics) {
           throw new Error('Missing named shadow topics')
         }
-        const packet = buildGetShadowPublishPacket(
-          topics,
-          createShadowClientToken('get'),
-        )
-        const result = await client.publish(packet as mqtt5.PublishPacket)
-        ensureSuccessfulPuback(
-          result,
-          packet.topicName,
-          `Initial shadow get for ${topics.shadowName}`,
-        )
+        const clientToken = createShadowClientToken('get')
+        const packet = buildGetShadowPublishPacket(topics, clientToken)
+        this.pendingRequests.set(clientToken, { operation: 'get', shadowName: topics.shadowName })
+        try {
+          const result = await client.publish(packet as mqtt5.PublishPacket)
+          ensureSuccessfulPuback(result, packet.topicName, `Initial shadow get for ${topics.shadowName}`)
+        } catch (error) {
+          this.pendingRequests.delete(clientToken)
+          throw error
+        }
       }),
     )
   }
@@ -978,6 +985,7 @@ class AwsIotShadowSession implements ShadowSession {
     client.close()
     if (this.client === client) {
       this.client = null
+      this.rejectPendingRequests(new Error('Shadow connection closed before response'))
     }
   }
 
@@ -1127,7 +1135,7 @@ class AwsIotShadowSession implements ShadowSession {
       return
     }
     this.pendingRequests.delete(clientToken)
-    pendingRequest.resolve(shadow)
+    pendingRequest.resolve?.(shadow)
   }
 
   private rejectPendingRequest(clientToken: string, error: Error): void {
@@ -1136,7 +1144,7 @@ class AwsIotShadowSession implements ShadowSession {
       return
     }
     this.pendingRequests.delete(clientToken)
-    pendingRequest.reject(error)
+    pendingRequest.reject?.(error)
   }
 
   private rejectPendingRequests(error: Error): void {

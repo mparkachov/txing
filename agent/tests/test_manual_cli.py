@@ -32,6 +32,54 @@ class ManualCliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("UDP port", result.stderr)
 
+    def test_live_probe_rejects_mixed_modes_before_network(self):
+        for args in (("fixture", "--live-poc", "telemetry", "--control"),
+                     ("fixture", "--live-poc", "telemetry", "--local-chat"),
+                     ("fixture", "--live-poc", "video", "--live-poc-withhold-camera", "--control"),
+                     ("--attach", "fixture", "--live-poc", "telemetry"),
+                     ("--attach", "fixture", "--live-poc", "video", "--live-poc-withhold-camera"),
+                     ("fixture", "--live-poc-model", "astra"),
+                     ("fixture", "--live-poc", "telemetry", "--live-poc-model", "other"),
+                     ("fixture", "--live-poc", "telemetry", "--live-poc-media", "direct"),
+                     ("fixture", "--live-poc", "video", "--live-poc-withhold-camera", "--live-poc-media", "bad"),
+                     ("fixture", "--live-poc", "video", "--live-poc-landmark", "orange tower", "--live-poc-interrupt-signaling"),
+                     ("fixture", "--live-poc", "video", "--live-poc-withhold-camera", "--live-poc-media", "direct", "--live-poc-interrupt-signaling"),
+                     ("fixture", "--live-poc", "video"),
+                     ("fixture", "--live-poc", "video", "--live-poc-landmark", "tower"),
+                     ("fixture", "--live-poc", "video", "--live-poc-landmark", "orange tower", "--live-poc-withhold-camera"),
+                     ("fixture", "--live-poc", "telemetry", "--live-poc-withhold-camera")):
+            with self.subTest(args=args):
+                result = self.invoke(*args, env={**os.environ, "OPENAI_API_KEY": "", "TXING_MCP_TUNNEL_ID": ""})
+                self.assertEqual(result.returncode, 2)
+                self.assertNotIn("require OPENAI_API_KEY and TXING_MCP_TUNNEL_ID", result.stderr)
+
+    def test_live_probe_requires_local_provider_configuration(self):
+        env = {**os.environ, "OPENAI_API_KEY": "", "TXING_MCP_TUNNEL_ID": ""}
+        for args in (("telemetry",), ("telemetry", "--live-poc-model", "astra"),
+                     ("video", "--live-poc-landmark", "orange tower"),
+                     ("video", "--live-poc-withhold-camera", "--live-poc-media", "direct"),
+                     ("video", "--live-poc-landmark", "orange tower", "--live-poc-media", "direct", "--live-poc-interrupt-signaling")):
+            result = self.invoke("fixture", "--live-poc", *args, env=env)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("require OPENAI_API_KEY and TXING_MCP_TUNNEL_ID", result.stderr)
+
+    def test_live_chat_requires_local_observation_and_credentials(self):
+        env = {**os.environ, "OPENAI_API_KEY": "", "TXING_MCP_TUNNEL_ID": ""}
+        for args in (("--chat-provider", "live-luna"),
+                     ("--local-chat", "--chat-provider", "live-luna", "--control"),
+                     ("--local-chat", "--chat-provider", "live-luna", "--live-poc", "telemetry"),
+                     ("--local-chat", "--chat-media", "direct"),
+                     ("--local-chat", "--chat-provider", "live-luna", "--chat-media", "relay"),
+                     ("--local-chat", "--chat-provider", "other")):
+            with self.subTest(args=args):
+                result = self.invoke("fixture", *args, env=env)
+                self.assertEqual(result.returncode, 2)
+                self.assertNotIn("require OPENAI_API_KEY", result.stderr)
+        for media_args in ((), ("--chat-media", "direct")):
+            result = self.invoke("fixture", "--local-chat", "--chat-provider", "live-luna", *media_args, env=env)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("Live chat requires OPENAI_API_KEY and TXING_MCP_TUNNEL_ID", result.stderr)
+
     def test_occupied_port_precedes_sdk_configuration_reads(self):
         (ROOT / "tmp").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="manual-cli-") as directory:

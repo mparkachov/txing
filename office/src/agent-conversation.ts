@@ -93,6 +93,7 @@ export class AgentConversationSession {
   private connectTimeout?: ReturnType<typeof setTimeout>
   private runTimeout?: ReturnType<typeof setTimeout>
   private replyTimeout?: ReturnType<typeof setTimeout>
+  private replyTimeoutMs = 10_000
   private parameterTimeout?: ReturnType<typeof setTimeout>
   private nextParameterRequest = 1
   private pendingParameterRequest?: { id: number; enabled: boolean }
@@ -171,7 +172,11 @@ export class AgentConversationSession {
       } else if (this.credentialsSent && message?.type === 'ready' &&
                  Array.isArray(message.features) && message.features.includes('text')) {
         clearTimeout(this.connectTimeout)
-        this.set({ ...this.state, phase: 'ready', telemetry: message.features.includes('telemetry_v1'), parameterQueries: {
+        const telemetry = message.features.includes('telemetry_v1')
+        const timeout = message.replyTimeoutMs
+        this.replyTimeoutMs = telemetry && typeof timeout === 'number' && Number.isInteger(timeout) && timeout >= 35_000 && timeout <= 65_000
+          ? timeout : telemetry ? 35_000 : 10_000
+        this.set({ ...this.state, phase: 'ready', telemetry, parameterQueries: {
           supported: message.features.includes('parameter_queries_v1'), enabled: false, pending: false, status: 'disabled', detail: '',
         } })
       } else if (this.credentialsSent && message?.type === 'busy') {
@@ -249,7 +254,7 @@ export class AgentConversationSession {
       return false
     }
     this.set({ ...this.state, turns: [...this.state.turns.slice(-99), { id, text, status: 'pending' }] })
-    this.replyTimeout = setTimeout(() => { this.onTimeout('reply'); this.end('The agent did not reply. Reconnect to chat.') }, this.state.telemetry ? 35_000 : 10_000)
+    this.replyTimeout = setTimeout(() => { this.onTimeout('reply'); this.end('The agent did not reply. Reconnect to chat.') }, this.replyTimeoutMs)
     return true
   }
 

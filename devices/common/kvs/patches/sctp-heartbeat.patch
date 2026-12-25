@@ -1,0 +1,72 @@
+--- a/src/include/com/amazonaws/kinesis/video/webrtcclient/Include.h
++++ b/src/include/com/amazonaws/kinesis/video/webrtcclient/Include.h
+@@ -1451,6 +1451,7 @@
+     BOOL enableIceStats; //!< Control whether ICE agent stats are to be calculated. ENABLE_STATS_CALCULATION_CONTROL compiler flag must be defined
+                          //!< to use this member, else stats are enabled by default.
+ #endif
++    UINT32 sctpHeartbeatIntervalMs; //!< Optional SCTP path heartbeat interval. Zero keeps the association default.
+ } KvsRtcConfiguration, *PKvsRtcConfiguration;
+ 
+ /**
+--- a/src/source/PeerConnection/PeerConnection.h
++++ b/src/source/PeerConnection/PeerConnection.h
+@@ -95,6 +95,7 @@
+     PSrtpSession pSrtpSession;
+ 
+     PSctpSession pSctpSession;
++    UINT32 sctpHeartbeatIntervalMs;
+ 
+     PSessionDescription pRemoteSessionDescription;
+     PDoubleList pTransceivers;
+--- a/src/source/PeerConnection/PeerConnection.c
++++ b/src/source/PeerConnection/PeerConnection.c
+@@ -133,7 +133,7 @@
+     sctpSessionCallbacks.dataChannelMessageFunc = onSctpSessionDataChannelMessage;
+     sctpSessionCallbacks.dataChannelOpenFunc = onSctpSessionDataChannelOpen;
+     sctpSessionCallbacks.customData = (UINT64) pKvsPeerConnection;
+-    CHK_STATUS(createSctpSession(&sctpSessionCallbacks, &(pKvsPeerConnection->pSctpSession)));
++    CHK_STATUS(createSctpSession(&sctpSessionCallbacks, pKvsPeerConnection->sctpHeartbeatIntervalMs, &(pKvsPeerConnection->pSctpSession)));
+ 
+     for (; currentDataChannelId < data.currentDataChannelId; currentDataChannelId += 2) {
+         pKvsDataChannel = NULL;
+@@ -1033,6 +1033,7 @@
+     pKvsPeerConnection->MTU = pConfiguration->kvsRtcConfiguration.maximumTransmissionUnit == 0
+         ? DEFAULT_MTU_SIZE_BYTES
+         : pConfiguration->kvsRtcConfiguration.maximumTransmissionUnit;
++    pKvsPeerConnection->sctpHeartbeatIntervalMs = pConfiguration->kvsRtcConfiguration.sctpHeartbeatIntervalMs;
+     ATOMIC_STORE_BOOL(&pKvsPeerConnection->sctpIsEnabled, FALSE);
+ 
+     iceAgentCallbacks.customData = (UINT64) pKvsPeerConnection;
+--- a/src/source/Sctp/Sctp.h
++++ b/src/source/Sctp/Sctp.h
+@@ -70,7 +70,7 @@
+ 
+ STATUS initSctpSession();
+ VOID deinitSctpSession();
+-STATUS createSctpSession(PSctpSessionCallbacks, PSctpSession*);
++STATUS createSctpSession(PSctpSessionCallbacks, UINT32 heartbeatIntervalMs, PSctpSession*);
+ STATUS freeSctpSession(PSctpSession*);
+ STATUS putSctpPacket(PSctpSession, PBYTE, UINT32);
+ STATUS sctpSessionWriteMessage(PSctpSession, UINT32, BOOL, PBYTE, UINT32);
+--- a/src/source/Sctp/Sctp.c
++++ b/src/source/Sctp/Sctp.c
+@@ -75,7 +75,7 @@
+     }
+ }
+ 
+-STATUS createSctpSession(PSctpSessionCallbacks pSctpSessionCallbacks, PSctpSession* ppSctpSession)
++STATUS createSctpSession(PSctpSessionCallbacks pSctpSessionCallbacks, UINT32 heartbeatIntervalMs, PSctpSession* ppSctpSession)
+ {
+     ENTERS();
+     STATUS retStatus = STATUS_SUCCESS;
+@@ -112,6 +112,10 @@
+     memcpy(&params.spp_address, &remoteConn, SIZEOF(remoteConn));
+     params.spp_flags = SPP_PMTUD_DISABLE;
+     params.spp_pathmtu = SCTP_MTU;
++    if (heartbeatIntervalMs != 0) {
++        params.spp_flags |= SPP_HB_ENABLE;
++        params.spp_hbinterval = heartbeatIntervalMs;
++    }
+     CHK(usrsctp_setsockopt(pSctpSession->socket, IPPROTO_SCTP, SCTP_PEER_ADDR_PARAMS, &params, SIZEOF(params)) == 0,
+         STATUS_SCTP_SESSION_SETUP_FAILED);
+ 

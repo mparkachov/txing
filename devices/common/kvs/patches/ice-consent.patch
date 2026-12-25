@@ -1,0 +1,194 @@
+--- a/src/include/com/amazonaws/kinesis/video/webrtcclient/Include.h
++++ b/src/include/com/amazonaws/kinesis/video/webrtcclient/Include.h
+@@ -1452,6 +1452,7 @@
+                          //!< to use this member, else stats are enabled by default.
+ #endif
+     UINT32 sctpHeartbeatIntervalMs; //!< Optional SCTP path heartbeat interval. Zero keeps the association default.
++    BOOL iceSendConsentRequests; //!< Refresh consent on the selected pair with authenticated STUN requests.
+ } KvsRtcConfiguration, *PKvsRtcConfiguration;
+ 
+ /**
+--- a/src/source/Ice/IceAgent.h
++++ b/src/source/Ice/IceAgent.h
+@@ -267,6 +267,10 @@
+ 
+     // Pre-allocated stun packets
+     PStunPacket pBindingIndication;
++    PStunPacket pConsentRequest;
++    PTransactionIdStore pConsentTransactions;
++    UINT64 consentValidUntil;
++    UINT64 nextConsentCheck;
+     PStunPacket pBindingRequest;
+ 
+     // store transaction ids for stun binding request.
+--- a/src/source/Ice/IceAgent.c
++++ b/src/source/Ice/IceAgent.c
+@@ -3,6 +3,13 @@
+  */
+ #define LOG_CLASS "IceAgent"
+ #include "../Include_i.h"
++
++#ifdef KVS_USE_OPENSSL
++#include <openssl/rand.h>
++#endif
++
++#define KVS_ICE_CONSENT_TIMEOUT (30 * HUNDREDS_OF_NANOS_IN_A_SECOND)
++#define KVS_ICE_CONSENT_TIMER_INTERVAL (250 * HUNDREDS_OF_NANOS_IN_A_MILLISECOND)
+ 
+ // https://developer.mozilla.org/en-US/docs/Web/API/RTCIceCandidate/candidate
+ // https://tools.ietf.org/html/rfc5245#section-15.1
+@@ -60,6 +67,12 @@
+     pIceAgent->iceTransportPolicy = pRtcConfiguration->iceTransportPolicy;
+     pIceAgent->kvsRtcConfiguration = pRtcConfiguration->kvsRtcConfiguration;
+     CHK_STATUS(iceAgentValidateKvsRtcConfig(&pIceAgent->kvsRtcConfiguration));
++#ifndef KVS_USE_OPENSSL
++    CHK(!pIceAgent->kvsRtcConfiguration.iceSendConsentRequests, STATUS_INVALID_ARG);
++#endif
++    if (pIceAgent->kvsRtcConfiguration.iceSendConsentRequests) {
++        CHK_STATUS(createTransactionIdStore(16, &pIceAgent->pConsentTransactions));
++    }
+ 
+     if (pIceAgentCallbacks != NULL) {
+         pIceAgent->iceAgentCallbacks = *pIceAgentCallbacks;
+@@ -296,6 +309,12 @@
+ 
+     if (pIceAgent->pBindingIndication != NULL) {
+         freeStunPacket(&pIceAgent->pBindingIndication);
++    }
++    if (pIceAgent->pConsentRequest != NULL) {
++        freeStunPacket(&pIceAgent->pConsentRequest);
++    }
++    if (pIceAgent->pConsentTransactions != NULL) {
++        freeTransactionIdStore(&pIceAgent->pConsentTransactions);
+     }
+ 
+     if (pIceAgent->pBindingRequest != NULL) {
+@@ -847,6 +866,8 @@
+              "Invalid state for data sending candidate pair.");
+ 
+     CHK_WARN(pIceAgent->pDataSendingIceCandidatePair->local != NULL, retStatus, "Local ice candidate is invalid");
++    CHK(pIceAgent->pConsentTransactions == NULL || GETTIME() < pIceAgent->consentValidUntil,
++        STATUS_ICE_FAILED_TO_RECOVER_FROM_DISCONNECTION);
+ 
+     isRelay = IS_CANN_PAIR_SENDING_FROM_RELAYED(pIceAgent->pDataSendingIceCandidatePair);
+     if (isRelay) {
+@@ -1138,6 +1159,14 @@
+     pIceAgent->disconnectionGracePeriodEndTime = INVALID_TIMESTAMP_VALUE;
+ 
+     transactionIdStoreClear(pIceAgent->pStunBindingRequestTransactionIdStore);
++    if (pIceAgent->pConsentTransactions != NULL) {
++        transactionIdStoreClear(pIceAgent->pConsentTransactions);
++        if (pIceAgent->pConsentRequest != NULL) {
++            freeStunPacket(&pIceAgent->pConsentRequest);
++        }
++        pIceAgent->consentValidUntil = 0;
++        pIceAgent->nextConsentCheck = 0;
++    }
+ 
+     STRNCPY(pIceAgent->localUsername, localIceUfrag, MAX_ICE_CONFIG_USER_NAME_LEN);
+     STRNCPY(pIceAgent->localPassword, localIcePwd, MAX_ICE_CONFIG_CREDENTIAL_LEN);
+@@ -1757,6 +1786,40 @@
+     return retStatus;
+ }
+ 
++static STATUS iceAgentSendConsentRequest(PIceAgent pIceAgent, UINT64 now)
++{
++    STATUS retStatus = STATUS_SUCCESS;
++    PIceCandidatePair pair = pIceAgent->pDataSendingIceCandidatePair;
++    CHK(pair != NULL && pair->state == ICE_CANDIDATE_PAIR_STATE_SUCCEEDED, retStatus);
++    CHK(now < pIceAgent->consentValidUntil, STATUS_ICE_FAILED_TO_RECOVER_FROM_DISCONNECTION);
++    CHK(now >= pIceAgent->nextConsentCheck, retStatus);
++
++#ifdef KVS_USE_OPENSSL
++    if (pIceAgent->pConsentRequest == NULL) {
++        CHK_STATUS(createStunPacket(STUN_PACKET_TYPE_BINDING_REQUEST, NULL, &pIceAgent->pConsentRequest));
++        CHK_STATUS(appendStunUsernameAttribute(pIceAgent->pConsentRequest, pIceAgent->combinedUserName));
++    }
++    PStunPacket request = pIceAgent->pConsentRequest;
++    CHK(RAND_bytes(request->header.transactionId, STUN_TRANSACTION_ID_LEN) == 1, STATUS_INTERNAL_ERROR);
++    transactionIdStoreInsert(pIceAgent->pConsentTransactions, request->header.transactionId);
++    CHK_STATUS(iceAgentSendStunPacket(request, (PBYTE) pIceAgent->remotePassword, (UINT32) STRLEN(pIceAgent->remotePassword),
++                                      pIceAgent, pair->local, &pair->remote->ipAddress));
++
++    // The timer ticks every 250 ms. Jitter the next check within the 4–6 s window.
++    const UINT32 jitter = ((UINT32) request->header.transactionId[0] << 8) | request->header.transactionId[1];
++    pIceAgent->nextConsentCheck = now + (4000 + jitter % 1751) * HUNDREDS_OF_NANOS_IN_A_MILLISECOND;
++    if (pair->pRtcIceCandidatePairDiagnostics != NULL) {
++        pair->pRtcIceCandidatePairDiagnostics->lastRequestTimestamp = now;
++        pair->pRtcIceCandidatePairDiagnostics->requestsSent++;
++    }
++#else
++    CHK(FALSE, STATUS_INVALID_ARG);
++#endif
++
++CleanUp:
++    return retStatus;
++}
++
+ STATUS iceAgentSendKeepAliveTimerCallback(UINT32 timerId, UINT64 currentTime, UINT64 customData)
+ {
+     UNUSED_PARAM(timerId);
+@@ -1770,6 +1833,11 @@
+ 
+     MUTEX_LOCK(pIceAgent->lock);
+     locked = TRUE;
++
++    if (pIceAgent->pConsentTransactions != NULL) {
++        CHK_STATUS(iceAgentSendConsentRequest(pIceAgent, currentTime));
++        goto CleanUp;
++    }
+ 
+     CHK_STATUS(doubleListGetHeadNode(pIceAgent->iceCandidatePairs, &pCurNode));
+     while (pCurNode != NULL) {
+@@ -2420,8 +2488,12 @@
+         }
+     }
+ 
+-    // schedule sending keep alive
+-    CHK_STATUS(timerQueueAddTimer(pIceAgent->timerQueueHandle, KVS_ICE_DEFAULT_TIMER_START_DELAY, KVS_ICE_SEND_KEEP_ALIVE_INTERVAL,
++    // The selected pair starts with consent from the successful ICE exchange.
++    if (pIceAgent->pConsentTransactions != NULL) {
++        pIceAgent->consentValidUntil = GETTIME() + KVS_ICE_CONSENT_TIMEOUT;
++    }
++    CHK_STATUS(timerQueueAddTimer(pIceAgent->timerQueueHandle, KVS_ICE_DEFAULT_TIMER_START_DELAY,
++                                  pIceAgent->pConsentTransactions != NULL ? KVS_ICE_CONSENT_TIMER_INTERVAL : KVS_ICE_SEND_KEEP_ALIVE_INTERVAL,
+                                   iceAgentSendKeepAliveTimerCallback, (UINT64) pIceAgent, &pIceAgent->keepAliveTimerTask));
+ 
+ CleanUp:
+@@ -2818,6 +2890,36 @@
+ 
+     // need to determine stunPacketType before deserializing because different password should be used depending on the packet type
+     stunPacketType = (UINT16) getInt16(*((PUINT16) pBuffer));
++
++    if (pIceAgent->pConsentTransactions != NULL &&
++        (stunPacketType == STUN_PACKET_TYPE_BINDING_RESPONSE_SUCCESS || stunPacketType == STUN_PACKET_TYPE_BINDING_RESPONSE_ERROR) &&
++        bufferLen >= STUN_HEADER_LEN &&
++        transactionIdStoreHasId(pIceAgent->pConsentTransactions, pBuffer + STUN_PACKET_TRANSACTION_ID_OFFSET)) {
++        const UINT64 now = GETTIME();
++        CHK(now < pIceAgent->consentValidUntil, retStatus);
++        CHK_STATUS(findIceCandidatePairWithLocalSocketConnectionAndRemoteAddr(pIceAgent, pSocketConnection, pSrcAddr, TRUE, &pIceCandidatePair));
++        CHK(pIceCandidatePair != NULL && pIceCandidatePair == pIceAgent->pDataSendingIceCandidatePair, retStatus);
++        CHK_STATUS(deserializeStunPacket(pBuffer, bufferLen, (PBYTE) pIceAgent->remotePassword,
++                                         (UINT32) STRLEN(pIceAgent->remotePassword), &pStunPacket));
++        CHK_STATUS(getStunAttribute(pStunPacket, STUN_ATTRIBUTE_TYPE_MESSAGE_INTEGRITY, &pStunAttr));
++        CHK(pStunAttr != NULL, retStatus);
++        transactionIdStoreRemove(pIceAgent->pConsentTransactions, pBuffer + STUN_PACKET_TRANSACTION_ID_OFFSET);
++
++        if (stunPacketType == STUN_PACKET_TYPE_BINDING_RESPONSE_SUCCESS) {
++            pIceAgent->consentValidUntil = now + KVS_ICE_CONSENT_TIMEOUT;
++            if (pIceCandidatePair->pRtcIceCandidatePairDiagnostics != NULL) {
++                pIceCandidatePair->pRtcIceCandidatePairDiagnostics->lastResponseTimestamp = now;
++                pIceCandidatePair->pRtcIceCandidatePairDiagnostics->responsesReceived++;
++            }
++        } else {
++            CHK_STATUS(getStunAttribute(pStunPacket, STUN_ATTRIBUTE_TYPE_ERROR_CODE, &pStunAttr));
++            if (pStunAttr != NULL && ((PStunAttributeErrorCode) pStunAttr)->errorCode == 403) {
++                pIceAgent->consentValidUntil = 0;
++                iceAgentFatalError(pIceAgent, STATUS_ICE_FAILED_TO_RECOVER_FROM_DISCONNECTION);
++            }
++        }
++        goto CleanUp;
++    }
+ 
+     switch (stunPacketType) {
+         case STUN_PACKET_TYPE_BINDING_REQUEST:

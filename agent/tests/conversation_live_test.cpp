@@ -498,7 +498,7 @@ void run(const std::string& thing, const std::string& region, const std::string&
                     ++trace.values;
                 }
             }
-        }, settings},
+        }, settings, {}, false},
         [&](const std::string&, const std::string& signal, const std::string& payload) {
             std::lock_guard<std::mutex> lock(mutex); signals.emplace_back(signal, payload);
         });

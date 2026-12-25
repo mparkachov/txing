@@ -137,7 +137,8 @@ _image-package kind:
         agent/probe/CMakeLists.txt agent/probe/Dockerfile \
         agent/probe/hooks.json agent/probe/stack.yaml agent/cloud/Dockerfile agent/cloud/Release.Dockerfile agent/stack.yaml \
         release/versions/agent docs/history/acceptance/agent-physical-acceptance.md \
-        devices/common/kvs/sdk.commit ':(glob)devices/common/kvs/cmake/*.cmake' \
+        devices/common/kvs/sdk.commit devices/common/kvs/live_signaling.hpp ':(glob)devices/common/kvs/cmake/*.cmake' \
+        devices/common/kvs/patches/sctp-heartbeat.patch \
         devices/common/board/kvs_master/include/kvs_master/serialized_data_channel.hpp \
         ':(glob)devices/common/board/mavlink/include/**/*.h' \
         ':(glob)devices/common/board/mavlink/LICENSES/*' devices/common/board/mavlink/PROVENANCE.md \

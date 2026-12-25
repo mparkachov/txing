@@ -89,13 +89,28 @@ function(txing_link_kvs_sdk target)
     )
   endif()
 
+  set(_txing_kvs_patches)
   if(TXING_KVS_PATCH_WSS_WRITE)
-    set(_txing_kvs_patch_step PATCH_COMMAND "${CMAKE_COMMAND}"
+    list(APPEND _txing_kvs_patches signaling-wss-write.patch)
+  endif()
+  if(TXING_KVS_PATCH_SCTP_HEARTBEAT)
+    list(APPEND _txing_kvs_patches sctp-heartbeat.patch)
+  endif()
+  if(TXING_KVS_PATCH_ICE_CONSENT)
+    list(APPEND _txing_kvs_patches ice-consent.patch)
+  endif()
+  foreach(_txing_kvs_patch IN LISTS _txing_kvs_patches)
+    if(_txing_kvs_patch_step)
+      list(APPEND _txing_kvs_patch_step COMMAND)
+    else()
+      set(_txing_kvs_patch_step PATCH_COMMAND)
+    endif()
+    list(APPEND _txing_kvs_patch_step "${CMAKE_COMMAND}"
       "-DTXING_KVS_SOURCE_DIR=<SOURCE_DIR>"
-      "-DTXING_KVS_PATCH=${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../patches/signaling-wss-write.patch"
+      "-DTXING_KVS_PATCH=${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../patches/${_txing_kvs_patch}"
       -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ApplyAwsKvsPatch.cmake"
     )
-  endif()
+  endforeach()
 
   ExternalProject_Add(
     txing_aws_kvs_webrtc_sdk

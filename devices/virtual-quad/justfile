@@ -17,13 +17,8 @@ lambda-package:
     package=$(mktemp -d "{{ tmp_dir }}/virtual-quad-lambda.XXXXXXXX")
     build="$package/build"
     payload="$package/payload"
-    mkdir -p "$build" "$payload"
-    for file in devices/common/board/kvs_master/CMakeLists.txt devices/common/board/kvs_master/include \
-      devices/common/board/kvs_master/src devices/common/board/mavlink/include devices/common/kvs \
-      devices/virtual-quad/runtime; do
-      mkdir -p "$build/$(dirname "$file")"
-      cp -R "$file" "$build/$file"
-    done
+    mkdir -p "$payload"
+    just --justfile "{{ quad_dir }}/justfile" _runtime-context "$build"
     container build --cpus 4 --memory 6g --platform linux/arm64 --progress plain \
       --file "$build/devices/virtual-quad/runtime/Build.Dockerfile" --target lambda-payload \
       --output "type=local,dest=$payload" "$build" >&2
@@ -42,6 +37,57 @@ lambda-package:
     test "$(du -sk "$payload" | cut -f1)" -lt 256000
     (cd "$payload" && zip -q -r "$package/txing-virtual-quad-lambda-linux-aarch64.zip" bootstrap quad)
     printf '%s\n' "$package/txing-virtual-quad-lambda-linux-aarch64.zip"
+
+local-live-image:
+    #!/bin/sh
+    set -eu
+    mkdir -p "{{ tmp_dir }}"
+    build=$(mktemp -d "{{ tmp_dir }}/virtual-quad-local-build.XXXXXXXX")
+    just --justfile "{{ quad_dir }}/justfile" _runtime-context "$build"
+    container build --cpus 4 --memory 6g --platform linux/arm64 --progress plain \
+      --file "$build/devices/virtual-quad/runtime/Build.Dockerfile" --target local-live \
+      --tag txing-virtual-quad:local-live "$build"
+
+local-live-build: local-live-image
+    just --justfile "{{ root_justfile }}" agent::build
+
+[positional-arguments]
+local-live expectation:
+    #!/bin/sh
+    set -eu
+    : "${OPENAI_API_KEY:?set the Live project key in this terminal}"
+    : "${TXING_MCP_TUNNEL_ID:?set the tunnel ID in this terminal}"
+    probe="{{ tmp_dir }}/agent-build/agent-live-local-test"
+    if [ ! -x "$probe" ]; then
+      echo 'Build the local test with just virtual-quad::local-live-build first.' >&2
+      exit 1
+    fi
+    umask 077
+    scratch=$(mktemp -d "{{ tmp_dir }}/virtual-quad-local-live.XXXXXXXX")
+    name="$(basename "$scratch" | tr '.' '-')"
+    cleanup() {
+      container stop "$name" >/dev/null 2>&1 || true
+      rm -f "$scratch"/request "$scratch"/request.pending "$scratch"/response "$scratch"/response.pending \
+        "$scratch"/heartbeat "$scratch"/heartbeat.pending
+      rmdir "$scratch"
+    }
+    trap cleanup EXIT
+    container run --detach --rm --name "$name" --cpus 2 --memory 2g \
+      --volume "$scratch:/local-live" txing-virtual-quad:local-live >/dev/null
+    "$probe" "$scratch" "$1"
+
+[private]
+[positional-arguments]
+_runtime-context build:
+    #!/bin/sh
+    set -eu
+    cd "{{ project_root }}"
+    for file in devices/common/board/kvs_master/CMakeLists.txt devices/common/board/kvs_master/include \
+      devices/common/board/kvs_master/src devices/common/board/mavlink/include devices/common/kvs \
+      devices/virtual-quad/runtime; do
+      mkdir -p "$1/$(dirname "$file")"
+      cp -R "$file" "$1/$file"
+    done
 
 
 [positional-arguments]

@@ -40,6 +40,12 @@ Resources:
       Name: !Sub '${DeviceId}-mavlink'
       Type: SINGLE_MASTER
 
+  LiveSignalingChannel:
+    Type: AWS::KinesisVideo::SignalingChannel
+    Properties:
+      Name: !Sub '${DeviceId}-live-signaling'
+      Type: SINGLE_MASTER
+
   Role:
     Type: AWS::IAM::Role
     Properties:
@@ -64,10 +70,12 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:thing/${DeviceId}'
                   - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:thing/${RigId}'
+              # IoT Data Plane authorizes these requests against the named shadow.
               - Effect: Allow
                 Action: iot:GetThingShadow
                 Resource:
-                  - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:thing/${DeviceId}/*'
+                  - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:thing/${DeviceId}/simulation'
+                  - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:thing/${DeviceId}/sparkplug'
                   - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:thing/${RigId}/sparkplug'
               - Effect: Allow
                 Action: iot:UpdateThingShadow
@@ -100,7 +108,7 @@ Resources:
                   - kinesisvideo:GetSignalingChannelEndpoint
                   - kinesisvideo:GetIceServerConfig
                   - kinesisvideo:ConnectAsMaster
-                Resource: [!GetAtt VideoChannel.Arn, !GetAtt MavlinkChannel.Arn]
+                Resource: [!GetAtt VideoChannel.Arn, !GetAtt MavlinkChannel.Arn, !GetAtt LiveSignalingChannel.Arn]
               - !If
                 - DenyMedia
                 - Effect: Deny
@@ -120,6 +128,9 @@ Resources:
       Role: !GetAtt Role.Arn
       Timeout: 900
       MemorySize: 3008
+      Environment:
+        Variables:
+          QUAD_DIRECT_LIVE_CHANNEL: !Sub '${DeviceId}-live-signaling'
       Code:
         S3Bucket: !Ref ArtifactBucket
         S3Key: !Ref ArtifactKey
@@ -209,5 +220,7 @@ Outputs:
     Value: !Ref Function
   DeviceId:
     Value: !Ref DeviceId
+  LiveSignalingChannel:
+    Value: !Sub '${DeviceId}-live-signaling'
   CommandTopic:
     Value: txing/qualification/virtual-quad-192/dcmd

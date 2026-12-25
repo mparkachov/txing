@@ -21,7 +21,7 @@ type Workload struct {
 	health  string
 }
 
-func StartWorkload(root, device string) (*Workload, error) {
+func StartWorkload(root, device, activation string) (*Workload, error) {
 	dir, err := os.MkdirTemp("", "virtual-quad-session-")
 	if err != nil {
 		return nil, fmt.Errorf("create session workspace: %w", err)
@@ -36,6 +36,7 @@ func StartWorkload(root, device string) (*Workload, error) {
 		"TXING_KVS_SYSTEM_CA_CERT_PATH="+filepath.Join(root, "certs", "starfield.pem"),
 		"QUAD_VIDEO_CHANNEL="+device+"-board-video",
 		"QUAD_MAVLINK_CHANNEL="+device+"-mavlink",
+		"QUAD_SIMULATION_ACTIVATION="+activation,
 	)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Start(); err != nil {

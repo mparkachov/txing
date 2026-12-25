@@ -12,6 +12,9 @@ struct Peer::Impl {
     PRtcPeerConnection peer = nullptr;
     std::atomic<PRtcDataChannel> channel{nullptr};
     PRtcRtpTransceiver video = nullptr;
+    PRtcRtpTransceiver audio = nullptr;
+    bool video_sender = false;
+    std::atomic<bool> gathering_complete{false};
     std::mutex mutex;
     std::atomic<std::uint64_t> sent{0}, received{0}, sent_bytes{0}, received_bytes{0};
     std::atomic<std::uint64_t> binary_sent{0}, binary_received{0}, send_failures{0};
@@ -19,7 +22,10 @@ struct Peer::Impl {
     static Impl& self(UINT64 p) { return *reinterpret_cast<Impl*>(p); }
     static void ice(UINT64 p, PCHAR c) noexcept {
         auto& s = self(p);
-        try { if (c) s.on_candidate(c); } catch (...) { s.on_state(Connection::failed); }
+        try {
+            if (!c) s.gathering_complete = true;
+            else if (s.on_candidate) s.on_candidate(c);
+        } catch (...) { s.on_state(Connection::failed); }
     }
     static void state(UINT64 p, RTC_PEER_CONNECTION_STATE value) noexcept {
         auto& s = self(p);
@@ -57,16 +63,21 @@ struct Peer::Impl {
     static void frame(UINT64 p, PFrame f) noexcept {
         auto& s = self(p);
         try {
-            if (!f || f->size > 2 * 1024 * 1024) return;
+            if (!f || !f->frameData || !f->size || f->size > 2 * 1024 * 1024) return;
+            // This SDK's onFrameReadyFunc multiplies the RTP timestamp by
+            // 10,000 regardless of the media clock. Preserve the 90 kHz value.
+            const auto rtp = static_cast<std::uint32_t>(f->presentationTs / HUNDREDS_OF_NANOS_IN_A_MILLISECOND);
             if (s.events.video) s.events.video({Bytes(f->frameData, f->frameData + f->size), "h264",
-                                              f->presentationTs, std::chrono::system_clock::now()});
+                                              f->presentationTs, std::chrono::system_clock::now(),
+                                              VideoRtp{rtp, std::chrono::steady_clock::now()}});
         } catch (...) { s.on_state(Connection::failed); }
     }
     ~Impl() { if (peer) { closePeerConnection(peer); freePeerConnection(&peer); } }
 };
 
 Peer::Peer(const TransportConfig& config, const RtcConfiguration& rtc, TransportEvents events,
-           Candidate candidate, std::function<void(Connection)> state) : impl_(std::make_unique<Impl>()) {
+           Candidate candidate, std::function<void(Connection)> state, bool opus,
+           std::optional<Role> video_role) : impl_(std::make_unique<Impl>()) {
     auto& s = *impl_; s.config = config; s.events = std::move(events);
     s.on_candidate = std::move(candidate); s.on_state = std::move(state);
     auto rtc_copy = rtc;
@@ -74,6 +85,13 @@ Peer::Peer(const TransportConfig& config, const RtcConfiguration& rtc, Transport
     auto context = reinterpret_cast<UINT64>(&s);
     check_kvs(peerConnectionOnIceCandidate(s.peer, context, Impl::ice), "peerConnectionOnIceCandidate");
     check_kvs(peerConnectionOnConnectionStateChange(s.peer, context, Impl::state), "peerConnectionOnConnectionStateChange");
+    if (opus) {
+        check_kvs(addSupportedCodec(s.peer, RTC_CODEC_OPUS), "add Opus codec");
+        RtcMediaStreamTrack track{}; track.kind = MEDIA_STREAM_TRACK_KIND_AUDIO; track.codec = RTC_CODEC_OPUS;
+        std::strcpy(track.streamId, "agentAudio"); std::strcpy(track.trackId, "agentAudioTrack");
+        RtcRtpTransceiverInit init{}; init.direction = RTC_RTP_TRANSCEIVER_DIRECTION_SENDRECV;
+        check_kvs(addTransceiver(s.peer, &track, &init, &s.audio), "add Opus transceiver");
+    }
     if (config.media == Media::data) {
         if (config.role == Role::viewer) {
             RtcDataChannelInit init{}; init.ordered = TRUE;
@@ -85,15 +103,18 @@ Peer::Peer(const TransportConfig& config, const RtcConfiguration& rtc, Transport
             check_kvs(dataChannelOnOpen(channel, context, Impl::open), "dataChannelOnOpen");
             check_kvs(dataChannelOnMessage(channel, context, Impl::message), "dataChannelOnMessage");
         } else check_kvs(peerConnectionOnDataChannel(s.peer, context, Impl::incoming_channel), "peerConnectionOnDataChannel");
-    } else {
+    }
+    if (config.media == Media::h264) video_role = config.role;
+    if (video_role) {
+        s.video_sender = *video_role == Role::master;
         auto codec = RTC_CODEC_H264_PROFILE_42E01F_LEVEL_ASYMMETRY_ALLOWED_PACKETIZATION_MODE;
         check_kvs(addSupportedCodec(s.peer, codec), "addSupportedCodec");
         RtcMediaStreamTrack track{}; track.kind = MEDIA_STREAM_TRACK_KIND_VIDEO; track.codec = codec;
         std::strcpy(track.streamId, "agentVideo"); std::strcpy(track.trackId, "agentVideoTrack");
         RtcRtpTransceiverInit init{};
-        init.direction = config.role == Role::viewer ? RTC_RTP_TRANSCEIVER_DIRECTION_RECVONLY : RTC_RTP_TRANSCEIVER_DIRECTION_SENDONLY;
+        init.direction = s.video_sender ? RTC_RTP_TRANSCEIVER_DIRECTION_SENDONLY : RTC_RTP_TRANSCEIVER_DIRECTION_RECVONLY;
         check_kvs(addTransceiver(s.peer, &track, &init, &s.video), "addTransceiver");
-        if (config.role == Role::viewer) check_kvs(transceiverOnFrame(s.video, context, Impl::frame), "transceiverOnFrame");
+        if (!s.video_sender) check_kvs(transceiverOnFrame(s.video, context, Impl::frame), "transceiverOnFrame");
     }
 }
 Peer::~Peer() = default;
@@ -113,6 +134,24 @@ void Peer::remote_description(const std::string& json) {
     check_kvs(deserializeSessionDescriptionInit(const_cast<PCHAR>(json.c_str()), json.size(), &description), "deserializeSessionDescriptionInit");
     check_kvs(setRemoteDescription(impl_->peer, &description), "setRemoteDescription");
 }
+void Peer::start_gathering_offer() {
+    RtcSessionDescriptionInit description{};
+    check_kvs(createOffer(impl_->peer, &description), "create direct offer");
+    check_kvs(setLocalDescription(impl_->peer, &description), "gather direct ICE candidates");
+}
+std::optional<std::string> Peer::gathered_offer() {
+    if (!impl_->gathering_complete) return {};
+    RtcSessionDescriptionInit description{};
+    check_kvs(createOffer(impl_->peer, &description), "serialize gathered offer");
+    return description.sdp;
+}
+void Peer::remote_answer(const std::string& sdp) {
+    RtcSessionDescriptionInit description{}; description.type = SDP_TYPE_ANSWER;
+    if (sdp.empty() || sdp.size() >= sizeof(description.sdp) || sdp.find('\0') != std::string::npos)
+        throw std::invalid_argument("invalid direct SDP answer");
+    std::memcpy(description.sdp, sdp.data(), sdp.size());
+    check_kvs(setRemoteDescription(impl_->peer, &description), "set direct SDP answer");
+}
 void Peer::candidate(const std::string& json) {
     RtcIceCandidateInit candidate{};
     check_kvs(deserializeRtcIceCandidateInit(const_cast<PCHAR>(json.c_str()), json.size(), &candidate), "deserializeRtcIceCandidateInit");
@@ -130,14 +169,25 @@ bool Peer::send(const Bytes& bytes, bool binary) {
     if (binary) ++s.binary_sent;
     return true;
 }
-bool Peer::send_video(const EncodedVideo& video) {
+bool Peer::send_video(const EncodedVideo& video, bool keyframe) {
     auto& s = *impl_;
-    if (!s.video || s.config.role != Role::master) return false;
-    Frame frame{}; frame.version = FRAME_CURRENT_VERSION; frame.flags = FRAME_FLAG_KEY_FRAME;
+    if (!s.video || !s.video_sender) return false;
+    Frame frame{}; frame.version = FRAME_CURRENT_VERSION;
+    if (keyframe) frame.flags = FRAME_FLAG_KEY_FRAME;
     frame.frameData = const_cast<PBYTE>(video.bytes.data()); frame.size = video.bytes.size();
     frame.presentationTs = video.presentation_100ns; frame.decodingTs = frame.presentationTs;
     frame.duration = HUNDREDS_OF_NANOS_IN_A_SECOND / 30;
     return STATUS_SUCCEEDED(writeFrame(s.video, &frame));
+}
+bool Peer::send_silence(std::uint64_t presentation_100ns) {
+    if (!impl_->audio) return false;
+    // One encoded 20 ms Opus silence packet at the 48 kHz RTP clock rate.
+    BYTE silence[] = {0xf8, 0xff, 0xfe};
+    Frame frame{}; frame.version = FRAME_CURRENT_VERSION;
+    frame.frameData = silence; frame.size = sizeof(silence);
+    frame.presentationTs = frame.decodingTs = presentation_100ns;
+    frame.duration = HUNDREDS_OF_NANOS_IN_A_SECOND / 50;
+    return STATUS_SUCCEEDED(writeFrame(impl_->audio, &frame));
 }
 std::string Peer::diagnostics() {
     auto& s = *impl_;

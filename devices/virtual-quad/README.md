@@ -65,6 +65,48 @@ declare the `agent` capability on the disposable Thing and initialize the
 delete the test shadows, Thing and stack afterward. Verify the permanent-device
 command route and cutover on the target registration as described below.
 
+### Qualify direct Live media
+
+Use the [local direct Live check](../../docs/components/agent.md#local-direct-live-check)
+to test the working-tree simulator sender and Mac agent before uploading an
+artifact.
+
+Use the candidate ARM64 ZIP and `lambda/lifecycle-qualification.template.yaml`
+for the disposable Thing and awake rig described above. The stack provisions
+`<DeviceId>-live-signaling` and grants its simulator Lambda the KVS master
+permissions for that channel. Give the qualifying agent identity
+`DescribeSignalingChannel`, `GetSignalingChannelEndpoint`, `GetIceServerConfig`,
+and `ConnectAsViewer` on that channel, alongside its existing Thing and passive
+MAVLink channel permissions. Keep the OpenAI project key in the agent terminal.
+
+Send the existing Sparkplug Start and Stop commands on the isolated stack's
+`CommandTopic` output. Each command needs a fresh `virtualQuad.requestId` UUID.
+For Start, set `redcon=1` and `virtualQuad.terminalRevision` to the current
+terminal revision from the test Thing's `simulation` shadow. For Stop, use
+`redcon=4` and `virtualQuad.sessionId` from the active session. Use the existing
+[Sparkplug protobuf](../../shared/sparkplug/sparkplug_b.proto) when preparing a
+packet by hand. This example prepares Start for a fresh terminal revision of
+`0`. Publish the resulting binary file to `CommandTopic` from the operator
+terminal.
+
+```sh
+mkdir -p tmp
+request_id=$(uuidgen | tr '[:upper:]' '[:lower:]')
+protoc -I shared/sparkplug --encode=org.eclipse.tahu.protobuf.Payload sparkplug_b.proto >tmp/quad-start.pb <<EOF
+seq: 1
+metrics { name: "redcon" datatype: 3 int_value: 1 }
+metrics { name: "virtualQuad.requestId" datatype: 12 string_value: "$request_id" }
+metrics { name: "virtualQuad.terminalRevision" datatype: 12 string_value: "0" }
+EOF
+```
+
+Run the [direct agent qualification](../../docs/components/agent.md#direct-simulator-media)
+against this Thing. Start with a fresh camera-withheld attempt to check provider
+access, Opus silence, and the ICE route from Lambda. Then qualify the rendered
+camera with Office closed. Record sender counters, agent video frame count,
+and final MAVLink counters. Reuse the same isolated simulator configuration
+for the Astra comparison after Luna qualifies.
+
 ### Cutover and rollback
 
 The `town` stack was updated on 2026-11-25 and its function was updated to

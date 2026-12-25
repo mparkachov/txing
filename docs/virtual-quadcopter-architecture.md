@@ -136,6 +136,17 @@ Agent health is diagnostic and independent of simulator readiness.
 [Agent shadow contract](contracts/agent-shadow.md)
 · [Agent profiles](components/agent.md#profiles-and-lifecycle)
 
+The isolated direct-Live qualification uses a separate data-only signaling
+channel bound to the same simulator activation. The media worker feeds GPT-Live
+from the existing encoder. The agent brokers SDP, observes Live over sideband,
+and connects to MAVLink for read-only telemetry. Losing the signaling lease
+retires the Live sender independently of the simulator's normal video service.
+Continuous local-chat attempts use the same short signaling lease and remain
+eligible for the active simulator session. Their sender uses authenticated
+ICE consent checks on the selected pair, and stops sending if consent expires.
+The standalone qualification attempts use a two-minute cap.
+[Direct-media qualification](../devices/virtual-quad/README.md#qualify-direct-live-media)
+
 ## Release and verification
 
 Build and publish the shared Lambda release, then apply the device stack in a
