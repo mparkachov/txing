@@ -55,8 +55,13 @@ development paths have independent OS baselines.
 
 TBot provisioning writes `TXING_LIVE_SIGNALING_CHANNEL` to the daemon
 environment and scopes KVS master access to the matching registered channel.
-Refresh that environment and the device policy when upgrading an existing
-board. Install the matching Alpine KVS master with its JSON-C dependency.
+For an existing MAVLink TBot, re-enlist the Thing and [refresh its daemon
+role](#refresh-the-daemon-role) from the operator machine. During the board
+maintenance window, set `TXING_LIVE_SIGNALING_CHANNEL=<thing-id>-live-signaling`
+once in the root-owned `daemon.env`, replacing `<thing-id>` with the registered
+Thing name. Preserve the existing certificate, calibration and
+`TXING_DAEMON_CAPABILITIES=board,mavlink,video`. Install the matching Alpine
+KVS master with its JSON-C dependency as part of the TBot upgrade.
 The worker uses a separate signaling peer at REDCON 2 and the existing
 encoder at REDCON 1. Devices without `agent` keep their ordinary viewers.
 [Board media contract](../contracts/board-video-bridge.md#direct-live-viewer)
@@ -1035,12 +1040,20 @@ Motor calibration, including
 `TXING_MOTOR_LEFT_TRACK_POWER_PERCENT`/`TXING_MOTOR_RIGHT_TRACK_POWER_PERCENT`
 track trim, follows the board contract above.
 
-If the device daemon role policy needs to be refreshed later (for example
-after policy changes on the operator side), run this on the operator machine:
+#### Refresh the daemon role
+
+After re-enlistment, run the following command on the operator machine.
+It updates the existing role's device policy using the same registered
+capabilities as certificate provisioning. It leaves the board's files and
+certificate unchanged.
 
 ```sh
 just ${TXING_DEVICE}::board::role-policy "$THING_ID"
 ```
+
+Verify that KVS master access covers only this Thing's board video channel,
+its MAVLink channel when it declares `mavlink`, and its Live signaling channel
+when it declares `agent`. Office chat remains on the agent's separate channel.
 
 ### 5. Enable PWM Overlay And Camera
 

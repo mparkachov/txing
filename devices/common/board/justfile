@@ -145,13 +145,20 @@ role-policy device thing_id='':
       export TXING_THING_ID="$requested_thing_name"
     fi
     . "{{aws_lib}}"
-    eval "$(just --justfile "{{root_justfile}}" _project-aws-env device)"
+    aws_env="$(just --justfile "{{root_justfile}}" _project-aws-env device)"
+    eval "$aws_env"
     txing_aws_init
     effective_thing_name="${requested_thing_name:-$THING_NAME}"
     case "$effective_thing_name" in *=*) echo "Invalid Thing ID '$effective_thing_name'. Use positional just arguments, for example: just common::board::role-policy {{device}} {{device}}-bl95f2" >&2; exit 2 ;; esac
     if ! printf '%s\n' "$effective_thing_name" | grep -E -q '^[a-zA-Z0-9:_-]+$'; then
       echo "Invalid Thing ID '$effective_thing_name'. Allowed characters: letters, digits, colon, underscore, hyphen." >&2
       exit 2
+    fi
+    thing_json="$(aws iot describe-thing --thing-name "$effective_thing_name" --output json)"
+    if ! printf '%s\n' "$thing_json" | jq -e --arg device "{{device}}" \
+      '.attributes.kind == "deviceType" and .thingTypeName == $device' >/dev/null; then
+      echo "Thing $effective_thing_name is not a registered {{device}} device." >&2
+      exit 1
     fi
     account_id="$(aws sts get-caller-identity --query Account --output text)"
     caller_arn="$(aws sts get-caller-identity --query Arn --output text)"
@@ -167,17 +174,9 @@ role-policy device thing_id='':
       rm -f "$credential_policy_file"
     }
     trap cleanup EXIT
-    jq -n \
-      --arg iotShadowArn "arn:${partition}:iot:${TXING_AWS_REGION}:${account_id}:thing/${effective_thing_name}/sparkplug" \
-      --arg cloudwatchLogGroupArn "arn:${partition}:logs:${TXING_AWS_REGION}:${account_id}:log-group:${cloudwatch_log_group}" \
-      --arg cloudwatchLogStreamArn "arn:${partition}:logs:${TXING_AWS_REGION}:${account_id}:log-group:${cloudwatch_log_group}:log-stream:*" \
-      --arg kvsChannelArn "arn:${partition}:kinesisvideo:${TXING_AWS_REGION}:${account_id}:channel/${effective_thing_name}-board-video/*" \
-      '{Version: "2012-10-17", Statement: [
-        {Sid: "DaemonSparkplugShadowRead", Effect: "Allow", Action: "iot:GetThingShadow", Resource: $iotShadowArn},
-        {Sid: "DaemonCloudWatchLogsWrite", Effect: "Allow", Action: ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:DescribeLogStreams", "logs:PutRetentionPolicy", "logs:PutLogEvents"], Resource: [$cloudwatchLogGroupArn, $cloudwatchLogStreamArn]},
-        {Sid: "DaemonBoardVideoMaster", Effect: "Allow", Action: ["kinesisvideo:DescribeSignalingChannel", "kinesisvideo:GetSignalingChannelEndpoint", "kinesisvideo:GetIceServerConfig", "kinesisvideo:ConnectAsMaster"], Resource: $kvsChannelArn}
-      ]}' \
-      >"$credential_policy_file"
+    txing_cert_write_device_daemon_policy \
+      "$credential_policy_file" "$partition" "$account_id" "$effective_thing_name" \
+      "$cloudwatch_log_group" "$thing_json"
     aws iam put-role-policy \
       --role-name "$daemon_role_name" \
       --policy-name txing-daemon-own-thing \

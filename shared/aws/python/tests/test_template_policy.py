@@ -67,10 +67,10 @@ def _parse_env_template_exports(text: str) -> dict[str, str]:
 
 
 class AwsTemplatePolicyTests(unittest.TestCase):
-    def test_device_daemon_policy_scopes_mavlink_master_access_to_capability(self) -> None:
+    def test_device_daemon_policy_scopes_master_access_to_registered_capabilities(self) -> None:
         script = AWS_DIR / "scripts" / "aws_lib.sh"
 
-        def render(thing_id: str, capabilities: str, live: str = "") -> dict[str, object]:
+        def render(thing_id: str, capabilities: str) -> dict[str, object]:
             with tempfile.TemporaryDirectory() as tempdir:
                 policy_path = Path(tempdir) / "policy.json"
                 subprocess.run(
@@ -79,19 +79,18 @@ class AwsTemplatePolicyTests(unittest.TestCase):
                         "-c",
                         'set -eu; . "$1"; TXING_AWS_REGION=eu-central-1; export TXING_AWS_REGION; '
                         'txing_cert_write_device_daemon_policy "$2" aws 123456789012 "$3" '
-                        'txing/town/rig/tbot-local "$4" "$5"',
+                        '"txing/town/rig/$3" "$4"',
                         "sh",
                         str(script),
                         str(policy_path),
                         thing_id,
-                        capabilities,
-                        live,
+                        json.dumps({"attributes": {"capabilities": capabilities}}),
                     ],
                     check=True,
                 )
                 return json.loads(policy_path.read_text(encoding="utf-8"))
 
-        tbot_policy = render("tbot-local", "board,mavlink,video", "tbot-local-live-signaling")
+        tbot_policy = render("tbot-local", "sparkplug,board,mavlink,video, agent ")
         cyberbrick_policy = render("cyberbrick-local", "board,mavlink,video")
         unit_policy = render("unit-local", "board,mcp,video")
 
@@ -124,6 +123,14 @@ class AwsTemplatePolicyTests(unittest.TestCase):
                 "arn:aws:kinesisvideo:eu-central-1:123456789012:channel/cyberbrick-local-mavlink/*",
             ],
         )
+
+    def test_board_role_refresh_uses_the_same_policy_as_provisioning(self) -> None:
+        board = (REPO_ROOT / "devices/common/board/justfile").read_text(encoding="utf-8")
+        refresh = board.split("\nrole-policy device ", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("aws iot describe-thing", refresh)
+        self.assertIn("txing_cert_write_device_daemon_policy", refresh)
+        self.assertIn('"$cloudwatch_log_group" "$thing_json"', refresh)
+        self.assertNotIn("kinesisvideo:", refresh)
 
     def test_rig_and_device_video_topics_are_authorized(self) -> None:
         template = _template_text()

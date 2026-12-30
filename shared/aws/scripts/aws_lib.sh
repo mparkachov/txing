@@ -307,13 +307,22 @@ txing_cert_device_daemon_capabilities() {
   printf '%s\n' "$capabilities"
 }
 
-txing_cert_write_device_daemon_policy() {
+txing_cert_device_live_channel() {
+  printf '%s\n' "$1" | jq -r --arg thing "$2" '
+    .attributes.capabilities | split(",") | map(gsub("^\\s+|\\s+$"; ""))
+    | if index("agent") != null then $thing + "-live-signaling" else empty end
+  '
+}
+
+txing_cert_write_device_daemon_policy() (
   credential_policy_file="$1"
   partition="$2"
   account_id="$3"
   thing_id="$4"
   cloudwatch_log_group="$5"
-  daemon_capabilities="$6"
+  thing_json="$6"
+  daemon_capabilities="$(txing_cert_device_daemon_capabilities "$thing_json" "$thing_id")" || return 1
+  live_channel="$(txing_cert_device_live_channel "$thing_json" "$thing_id")" || return 1
 
   jq -n \
     --arg iotShadowArn "arn:${partition}:iot:${TXING_AWS_REGION}:${account_id}:thing/${thing_id}/sparkplug" \
@@ -322,15 +331,15 @@ txing_cert_write_device_daemon_policy() {
     --arg boardVideoChannelArn "arn:${partition}:kinesisvideo:${TXING_AWS_REGION}:${account_id}:channel/${thing_id}-board-video/*" \
     --arg mavlinkChannelArn "arn:${partition}:kinesisvideo:${TXING_AWS_REGION}:${account_id}:channel/${thing_id}-mavlink/*" \
     --arg daemonCapabilities "$daemon_capabilities" \
-    --arg liveChannel "${7:-}" \
-    --arg liveChannelArn "arn:${partition}:kinesisvideo:${TXING_AWS_REGION}:${account_id}:channel/${thing_id}-live-signaling/*" \
+    --arg liveChannel "$live_channel" \
+    --arg liveChannelArn "arn:${partition}:kinesisvideo:${TXING_AWS_REGION}:${account_id}:channel/${live_channel}/*" \
     '{Version: "2012-10-17", Statement: [
       {Sid: "DaemonSparkplugShadowRead", Effect: "Allow", Action: "iot:GetThingShadow", Resource: $iotShadowArn},
       {Sid: "DaemonCloudWatchLogsWrite", Effect: "Allow", Action: ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:DescribeLogStreams", "logs:PutRetentionPolicy", "logs:PutLogEvents"], Resource: [$cloudwatchLogGroupArn, $cloudwatchLogStreamArn]},
       {Sid: "DaemonKvsMaster", Effect: "Allow", Action: ["kinesisvideo:DescribeSignalingChannel", "kinesisvideo:GetSignalingChannelEndpoint", "kinesisvideo:GetIceServerConfig", "kinesisvideo:ConnectAsMaster"], Resource: ([$boardVideoChannelArn] + (if ($daemonCapabilities | split(",") | index("mavlink")) != null then [$mavlinkChannelArn] else [] end) + (if $liveChannel != "" then [$liveChannelArn] else [] end))}
     ]}' \
     >"$credential_policy_file"
-}
+)
 
 txing_cert_upsert_credential_role() {
   role_name="$1"
@@ -470,10 +479,7 @@ txing_cert_generate_device_daemon_bundle() {
   cloudwatch_log_group="txing/${town_id}/${rig_id}/${thing_id}"
   video_channel_name="${TXING_BOARD_VIDEO_CHANNEL_NAME:-${thing_id}-board-video}"
   daemon_capabilities="$(txing_cert_device_daemon_capabilities "$thing_json" "$thing_id")"
-  live_channel=""
-  if printf '%s\n' "$thing_json" | jq -e '(.attributes.capabilities | split(",") | map(gsub("^\\s+|\\s+$"; "")) | index("agent")) != null' >/dev/null; then
-    live_channel="${thing_id}-live-signaling"
-  fi
+  live_channel="$(txing_cert_device_live_channel "$thing_json" "$thing_id")"
   tarball_path="$output_dir/${thing_id}-daemon-config.tgz"
 
   if [ "${#daemon_role_name}" -gt 64 ]; then
@@ -507,8 +513,7 @@ txing_cert_generate_device_daemon_bundle() {
     "$partition" \
     "$account_id" \
     "$thing_id" \
-    "$cloudwatch_log_group" \
-    "$daemon_capabilities" "$live_channel"
+    "$cloudwatch_log_group" "$thing_json"
   daemon_role_arn="$(txing_cert_upsert_credential_role "$daemon_role_name" "" txing-daemon-own-thing "$credential_policy_file" "$trust_policy_file")"
   txing_cert_upsert_role_alias "$iot_role_alias" "$daemon_role_arn"
   iot_data_endpoint="$(aws iot describe-endpoint --endpoint-type iot:Data-ATS --query endpointAddress --output text)"
