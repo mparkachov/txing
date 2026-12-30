@@ -76,7 +76,9 @@ Office, snapshots, shadow fields and the MCP child process.
 5. The controller projects the proof and current health. Office requires
    fresh verified execution **and** fresh `runtime.chat` before it shows
    the agent. A dependency loss invalidates the proof. Recovery requires a
-   fresh passive check. Camera changes alone preserve it.
+   fresh passive check. Camera changes alone preserve it. The [running
+   MicroVM requests fresh controller samples](cloud-agent-event-driven-architecture.md#health-checks-during-a-quiet-run)
+   during quiet periods without repeating the model turn or rotating the MCP token.
 
 ## One hosted session across camera changes
 

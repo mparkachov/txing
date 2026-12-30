@@ -58,6 +58,7 @@ Rules:
         AssertDescription: An immutable agent release is required.
 Conditions:
   Enabled: !Equals [!Ref AutomationEnabled, 'true']
+  FirstPublication: !Equals [!Ref ImageName, disabled]
 Resources:
   ControllerFailures:
     Type: AWS::SQS::Queue
@@ -76,7 +77,9 @@ Resources:
             Condition:
               StringEquals: {aws:SourceAccount: !Ref AWS::AccountId}
               ArnEquals:
-                aws:SourceArn: !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:rule/${LifecycleRuleName}'
+                aws:SourceArn:
+                  - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:rule/${LifecycleRuleName}'
+                  - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:rule/${LifecycleRuleName}_sample'
       Policies:
         - PolicyName: RecordLifecycleDeliveryFailure
           PolicyDocument:
@@ -143,6 +146,13 @@ Resources:
               - Effect: Allow
                 Action: iot:GetThingShadow
                 Resource: !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:thing/*'
+              - Sid: RequestRuntimeSample
+                Effect: Allow
+                Action: iot:Publish
+                # The publisher creates the first image under the stack name.
+                Resource: !Sub
+                  - 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/txing/agent/${Scope}/sample'
+                  - Scope: !If [FirstPublication, !Ref 'AWS::StackName', !Ref ImageName]
               - Effect: Allow
                 Action: iot:DescribeEndpoint
                 Resource: '*'
@@ -319,6 +329,33 @@ Resources:
       Principal: iot.amazonaws.com
       SourceAccount: !Ref AWS::AccountId
       SourceArn: !GetAtt LifecycleRule.Arn
+  RuntimeSampleRule:
+    Type: AWS::IoT::TopicRule
+    Properties:
+      RuleName: !Sub '${LifecycleRuleName}_sample'
+      TopicRulePayload:
+        AwsIotSqlVersion: '2016-03-23'
+        RuleDisabled: !If [Enabled, false, true]
+        Sql: !Sub
+          - >-
+            SELECT 'txing.agent.sample' AS source, sampleThing, runId, activationId, microvmId, shadowVersion
+            FROM 'txing/agent/${Scope}/sample'
+          - Scope: !If [FirstPublication, !Ref 'AWS::StackName', !Ref ImageName]
+        Actions:
+          - Lambda: {FunctionArn: !GetAtt Controller.Arn}
+        ErrorAction:
+          Sqs:
+            QueueUrl: !Ref ControllerFailures
+            RoleArn: !GetAtt LifecycleErrorRole.Arn
+            UseBase64: false
+  RuntimeSamplePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref Controller
+      Principal: iot.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !GetAtt RuntimeSampleRule.Arn
   RunScheduleGroup:
     Type: AWS::Scheduler::ScheduleGroup
   RepairScheduleRole:

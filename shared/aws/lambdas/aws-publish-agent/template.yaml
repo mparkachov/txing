@@ -96,7 +96,9 @@ Resources:
                 Condition: {StringEquals: {'iam:PassedToService': iot.amazonaws.com}}
               - Effect: Allow
                 Action: [iot:GetTopicRule, iot:ListTagsForResource, iot:ReplaceTopicRule, iot:TagResource, iot:UntagResource]
-                Resource: !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:rule/${AgentLifecycleRuleName}'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:rule/${AgentLifecycleRuleName}'
+                  - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:rule/${AgentLifecycleRuleName}_sample'
               - Effect: Allow
                 Action: [iam:GetPolicy, iam:GetPolicyVersion, iam:ListPolicyVersions,
                          iam:CreatePolicyVersion, iam:DeletePolicyVersion]

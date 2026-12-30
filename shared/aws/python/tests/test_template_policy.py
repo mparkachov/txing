@@ -711,6 +711,31 @@ class AwsTemplatePolicyTests(unittest.TestCase):
         self.assertNotIn("live-signaling", _template_text().split("Sid: BoardVideoViewer", 1)[1].split(
             "TxingAdminIdentityPoolRoleAttachment:", 1)[0])
 
+    def test_agent_sample_hint_is_scoped_and_has_no_lifecycle_payload(self) -> None:
+        template = (REPO_ROOT / "agent/stack.yaml").read_text(encoding="utf-8")
+        role = template.split("  ExecutionRole:\n", 1)[1].split("  ControllerRole:\n", 1)[0]
+        self.assertEqual(role.count("iot:Publish"), 1)
+        self.assertNotIn("iot:RetainPublish", role)
+        self.assertNotIn("iot:UpdateThingShadow", role)
+        self.assertNotIn("lambda:InvokeFunction", role)
+        topic = "txing/agent/${Scope}/sample"
+        scope = "Scope: !If [FirstPublication, !Ref 'AWS::StackName', !Ref ImageName]"
+        self.assertIn(f":topic/{topic}'", role)
+        self.assertIn(scope, role)
+        rule, permission = template.split("  RuntimeSampleRule:\n", 1)[1].split("  RuntimeSamplePermission:\n", 1)
+        self.assertIn("RuleName: !Sub '${LifecycleRuleName}_sample'", rule)
+        self.assertIn("RuleDisabled: !If [Enabled, false, true]", rule)
+        self.assertIn("SELECT 'txing.agent.sample' AS source, sampleThing, runId, activationId, microvmId, shadowVersion", rule)
+        self.assertIn(f"FROM '{topic}'", rule)
+        self.assertIn(scope, rule)
+        for unsafe in ("SELECT *", "thingName", "projection", "available", "endpoint"):
+            self.assertNotIn(unsafe, rule)
+        self.assertIn("Lambda: {FunctionArn: !GetAtt Controller.Arn}", rule)
+        self.assertIn("RoleArn: !GetAtt LifecycleErrorRole.Arn", rule)
+        self.assertIn(":rule/${LifecycleRuleName}_sample'", template.split("  ReleaseArtifacts:", 1)[0])
+        self.assertIn("SourceAccount: !Ref AWS::AccountId", permission)
+        self.assertIn("SourceArn: !GetAtt RuntimeSampleRule.Arn", permission)
+
     def test_live_models_and_secret_permissions_are_separate(self) -> None:
         template = (REPO_ROOT / "agent/stack.yaml").read_text(encoding="utf-8")
         role = template.split("  ExecutionRole:\n", 1)[1].split("  ControllerRole:\n", 1)[0]

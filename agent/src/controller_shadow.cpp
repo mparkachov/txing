@@ -98,12 +98,27 @@ ControllerSnapshot parse_controller_shadow(const std::string& text) {
         if (value.ValueExists("microvmId")) run.microvm_id = str(value, "microvmId");
         if (run.phase == RunPhase::running && run.microvm_id.empty())
             throw std::runtime_error("agent shadow: running without MicroVM identity");
+        if (reported.ValueExists("runtime") && reported.GetObject("runtime").IsObject()) {
+            const auto runtime = reported.GetObject("runtime");
+            if (runtime.ValueExists("runId") && runtime.GetObject("runId").IsString() &&
+                runtime.GetString("runId") == run.run_id.c_str() &&
+                runtime.ValueExists("sampledAt") && runtime.GetObject("sampledAt").IsIntegerType())
+                snapshot.sampled_at = runtime.GetInt64("sampledAt");
+        }
         state.run = std::move(run);
     } else if (controller.ValueExists("runActivationId") || controller.ValueExists("runPhase") ||
                controller.ValueExists("launchRequest")) {
         throw std::runtime_error("agent shadow: orphan run metadata");
     }
     return snapshot;
+}
+
+bool runtime_sample_due(const ControllerSnapshot& snapshot, std::int64_t now) {
+    const auto& state = snapshot.state;
+    if (!state.run || !state.run->live_mcp || state.run->phase != RunPhase::running ||
+        state.run->microvm_id.empty() || snapshot.stop_requested_at || !activation_authorized(state.activation, now) ||
+        state.activation.activation->id != state.run->activation_id) return false;
+    return snapshot.sampled_at <= 0 || snapshot.sampled_at > now || now - snapshot.sampled_at >= 5;
 }
 
 std::string controller_shadow_patch(const ControllerSnapshot& snapshot, std::int64_t now,

@@ -88,8 +88,12 @@ class PublisherDeployTest(unittest.TestCase):
                       "                Condition: {StringEquals: {'iam:PassedToService': iot.amazonaws.com}}", template)
         self.assertIn("Action: [iot:GetTopicRule, iot:ListTagsForResource, iot:ReplaceTopicRule, "
                       "iot:TagResource, iot:UntagResource]\n"
-                      "                Resource: !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:"
-                      "${AWS::AccountId}:rule/${AgentLifecycleRuleName}'", template)
+                      "                Resource:\n"
+                      "                  - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:"
+                      "${AWS::AccountId}:rule/${AgentLifecycleRuleName}'\n"
+                      "                  - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:"
+                      "${AWS::AccountId}:rule/${AgentLifecycleRuleName}_sample'", template)
+        self.assertNotIn(":rule/*", template)
 
     def test_missing_incomplete_or_unrecognized_inventory_stops_deployment(self):
         for inventory in ({"items": []}, {"items": [], "nextToken": "more"},

@@ -32,9 +32,12 @@ void controller_event_repair(const std::function<void()>& reconcile,
                              const std::function<void(bool stop_only)>& sample);
 // Invoked only by the Lambda bootstrap. The function reads current registry and
 // shadow state; it never trusts lifecycle state in an event notification.
+using RuntimeStatusReader = std::function<std::string(CloudMicrovms&, const CloudRun&)>;
+std::string read_runtime_status(CloudMicrovms&, const CloudRun&);
 void handle_controller_event(const std::string& event, const ControllerConfig&,
                              std::shared_ptr<Aws::Auth::AWSCredentialsProvider>,
-                             Aws::Client::ClientConfiguration);
+                             Aws::Client::ClientConfiguration,
+                             const RuntimeStatusReader& read_status = read_runtime_status);
 // Disabled callbacks and the explicit operator drain can only stop compute.
 void handle_disabled_event(const std::string& event, const ControllerConfig&,
                            std::shared_ptr<Aws::Auth::AWSCredentialsProvider>,

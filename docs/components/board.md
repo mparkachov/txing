@@ -1585,9 +1585,10 @@ MISE_TRUSTED_CONFIG_PATHS=/root/.config/mise \
 /root/.local/bin/mise list
 ```
 
-The `0s` settings make a newly published matching release visible immediately;
-the default mise age and remote-version cache can otherwise leave `latest`
-unresolved or stale. The ArduPilot archive installs both its executable and
+The `0s` settings disable mise's local release age and version cache limits.
+If `latest` still lags a published release, follow the
+[TBot upgrade procedure](#maintenance).
+The ArduPilot archive installs both its executable and
 tracked defaults file; it does not install an ArduPilot source checkout.
 
 Run [Check KVS compatibility](#check-kvs-compatibility) before installing or
@@ -2504,15 +2505,57 @@ MISE_TRUSTED_CONFIG_PATHS=/root/.config/mise \
     txing-tbot-ardupilot
 ```
 
-Run [Check KVS compatibility](#check-kvs-compatibility), then restart the
-services in order:
+Compare the selected versions in `/root/.local/bin/mise list` with the
+published releases. If `mise upgrade` reports everything up to date but the
+selected KVS version is older, check the two `0s` settings above and run
+`/root/.local/bin/mise cache clear`. If the release list still lags, verify the
+ARM64 assets and Alpine compatibility on GitHub. Set `TBOT_VERSION` and
+`KVS_VERSION` to the verified numeric versions without the tag prefixes.
+Install the complete set in the same maintenance window.
 
 ```sh
-for s in ardupilot mavlink daemon kvs-master; do
-  rc-service "txing-tbot-$s" restart
-done
-root-ro
+MISE_TRUSTED_CONFIG_PATHS=/root/.config/mise \
+  /root/.local/bin/mise install \
+    "txing-tbot-daemon@${TBOT_VERSION:?set the verified TBot version}" \
+    "txing-board-kvs-master@${KVS_VERSION:?set the verified KVS version}" \
+    "txing-tbot-mavlink@$TBOT_VERSION" \
+    "txing-tbot-ardupilot@$TBOT_VERSION"
 ```
+
+Verify the binaries at the OpenRC `latest` paths against the published
+archives before restarting. An older installation can remain listed.
+
+Run [Check KVS compatibility](#check-kvs-compatibility). The TBot ArduPilot
+service uses `/var/tmp` for its working directory and storage. The mount
+can stay busy when `root-rw` tries to unmount it. Preserve that mount and
+its contents. The stock `root-ro` alias clears both temporary directories,
+so skip that alias during a live TBot upgrade.
+
+Restore any missing temporary mounts from the board's `fstab` before
+restarting the services. Check the kernel and boot files after package
+updates, then remount the card read-only.
+
+```sh
+(
+  set -e
+  for path in /tmp /var/tmp; do
+    if ! awk -v p="$path" '$2 == p { found=1 } END { exit !found }' /proc/mounts; then
+      mount "$path"
+    fi
+    awk -v p="$path" '$2 == p && $3 == "tmpfs" { ok=1 } END { exit !ok }' /proc/mounts
+  done
+  for s in ardupilot mavlink daemon kvs-master; do
+    rc-service "txing-tbot-$s" restart
+  done
+  sync
+  mount -o remount,ro /boot
+  mount -o remount,ro /
+  awk '$2 == "/" || $2 == "/boot" || $2 == "/tmp" || $2 == "/var/tmp" { print $2,$3,$4 }' /proc/mounts
+)
+```
+
+Confirm `/` and `/boot` are read-only and both temporary filesystems are
+writable before returning to service.
 
 Cyberbrick upgrades its device release and shared KVS release as one maintenance
 set. Do not perform a component-only Cyberbrick upgrade:

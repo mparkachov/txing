@@ -16,6 +16,7 @@ class ThingNotFound : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
+struct ControllerSnapshot;
 Lifecycle parse_lifecycle(const std::string& json, const std::string& thing);
 // A complete current projection and its IoT shadow version, for the
 // controller's fail-closed activation bookkeeping.
@@ -26,6 +27,7 @@ Lifecycle observing_simulation(const ProjectionObservation&, std::string& sessio
 class AwsDevice {
 public:
     AwsDevice(std::shared_ptr<Aws::Auth::AWSCredentialsProvider>, Aws::Client::ClientConfiguration);
+    ~AwsDevice();
     std::string registered_type(const std::string& thing);
     bool has_capability(const std::string& thing, const std::string& capability);
     std::string agent_device_type(const std::string& thing);
@@ -37,12 +39,17 @@ public:
     std::string agent_shadow(const std::string& thing);
     // False is a version conflict: discard the snapshot and read again.
     bool update_agent_shadow(const std::string& thing, const std::string& conditional_patch);
+    // Called after the hosted runner has verified its assignment. Never wait
+    // for the publish on the lifecycle polling thread or queue another copy.
+    bool request_runtime_sample(const std::string& thing, const ControllerSnapshot&, std::int64_t wall, Time now);
 private:
     void resolve_shadow_endpoint();
     std::string shadow(const std::string& thing, const char* name);
     Aws::IoT::IoTClient registry_;
     Aws::IoTDataPlane::IoTDataPlaneClient shadows_;
     bool shadow_endpoint_resolved_ = false;
+    Time next_sample_request_{};
+    Aws::IoTDataPlane::Model::PublishOutcomeCallable pending_sample_;
 };
 // Network reads run outside the lifecycle/control tick. A hung/failed read cannot
 // postpone the session's fifteen-second monotonic deadline.

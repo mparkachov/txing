@@ -39,7 +39,6 @@ namespace {
 std::int64_t now_seconds() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
-std::string read_status(CloudMicrovms&, const CloudRun&);
 class AwsBackend final : public ReconcileBackend {
 public:
     AwsBackend(AwsDevice& device, CloudMicrovms& cloud, ControllerTimers& timers,
@@ -64,7 +63,7 @@ public:
             const auto started = std::chrono::steady_clock::now();
             const auto host = cloud_.get(snapshot.state.run->microvm_id);
             if (host.id != snapshot.state.run->microvm_id || host.state != "RUNNING") return false;
-            const auto status = read_status(cloud_, host);
+            const auto status = read_runtime_status(cloud_, host);
             const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - started).count() + 2;
             // Both the reported age and measured duration are rounded down;
@@ -144,25 +143,42 @@ std::string attachment_request(CloudMicrovms& cloud, const CloudRun& run, const 
     if (status != CURLE_OK || code != 200) throw std::runtime_error("authenticated runtime status request failed");
     return body;
 }
-std::string read_status(CloudMicrovms& cloud, const CloudRun& run) {
-    return attachment_request(cloud, run, {});
-}
 using ReadKey = std::function<std::string(const std::string&)>;
 
+bool matches_sample_request(Aws::Utils::Json::JsonView hint, const ControllerSnapshot& snapshot) {
+    if (!runtime_sample_due(snapshot, now_seconds()) ||
+        !hint.ValueExists("shadowVersion") || !hint.GetObject("shadowVersion").IsIntegerType() ||
+        hint.GetInt64("shadowVersion") != snapshot.shadow_version) return false;
+    const auto& run = *snapshot.state.run;
+    const auto matches = [&](const char* key, const std::string& value) {
+        return hint.ValueExists(key) && hint.GetObject(key).IsString() && hint.GetString(key) == value.c_str();
+    };
+    return matches("runId", run.run_id) && matches("activationId", run.activation_id) &&
+           matches("microvmId", run.microvm_id);
+}
+
 void sample_thing(AwsDevice& device, CloudMicrovms& cloud, const std::string& thing,
-                  const CloudConfig& config, const ReadKey& read_key, bool stop_only = false) {
+                  const CloudConfig& config, const ReadKey& read_key, const RuntimeStatusReader& read_status,
+                  bool stop_only = false,
+                  const Aws::Utils::Json::JsonView* hint = nullptr) {
     auto snapshot = parse_controller_shadow(device.agent_shadow(thing));
     if (!snapshot.state.run || snapshot.state.run->phase != RunPhase::running) return;
     const auto run = *snapshot.state.run;
+    if (hint && (!matches_sample_request(*hint, snapshot) ||
+        saved_launch_image(run.request, run.run_id, thing, run.activation_id) != config.image)) return;
     const auto details = cloud.describe(run.microvm_id);
     const auto& host = details.run;
     if (host.id != run.microvm_id || host.state != "RUNNING") return;
+    if (hint && (details.image != config.image || details.execution_role != config.execution_role)) return;
     const auto started = std::chrono::steady_clock::now();
     const auto status = read_status(cloud, host);
+    const auto received_at = now_seconds();
     auto latest = parse_controller_shadow(device.agent_shadow(thing));
     if (!latest.state.run || latest.state.run->run_id != run.run_id || latest.state.run->microvm_id != run.microvm_id ||
         latest.state.run->phase != RunPhase::running) return;
+    if (hint && !matches_sample_request(*hint, latest)) return;
     if (runtime_stopped_for(latest, thing, status)) {
+        if (hint) return; // Only lifecycle and repair work may fence or terminate a run.
         latest.state.run->phase = RunPhase::stopping;
         if (device.update_agent_shadow(thing, controller_shadow_patch(latest, now_seconds(), latest.verified_at)))
             cloud.terminate(run.microvm_id);
@@ -182,7 +198,8 @@ void sample_thing(AwsDevice& device, CloudMicrovms& cloud, const std::string& th
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started).count() + 2;
     if (run.live_mcp && !runtime_verified_for(latest, thing, status, elapsed)) return;
-    const auto patch = runtime_sample_patch(latest, host.endpoint, status, now_seconds());
+    if (!activation_authorized(latest.state.activation, now_seconds())) return;
+    const auto patch = runtime_sample_patch(latest, host.endpoint, status, received_at);
     if (!device.update_agent_shadow(thing, patch)) return; // A conflict discards this sample.
     if (!run.live_mcp || !read_key || details.image != config.image || details.version != config.image_version ||
         details.execution_role != config.execution_role || thing.rfind(type + "-", 0) != 0 ||
@@ -228,7 +245,7 @@ bool resolve_fenced_compute(AwsDevice& device, CloudMicrovms& cloud, const RunFo
             if (vm.run.id != id || vm.image != target.image) throw std::runtime_error("fenced VM identity mismatch");
             if (vm.run.state == "TERMINATED") continue;
             if (vm.run.state != "RUNNING") { uncertain = true; continue; }
-            Aws::Utils::Json::JsonValue document(Aws::String(read_status(cloud, vm.run).c_str()));
+            Aws::Utils::Json::JsonValue document(Aws::String(read_runtime_status(cloud, vm.run).c_str()));
             const auto status = document.View();
             if (!document.WasParseSuccessful() || !status.IsObject() ||
                 !status.ValueExists("thingId") || !status.GetObject("thingId").IsString() ||
@@ -305,7 +322,8 @@ RunFollowup parse_followup(Aws::Utils::Json::JsonView event, bool fenced, const 
     return {identity("thingName"), identity("activationId"), identity("runId"), image, cutoff, fenced};
 }
 void handle_followup(Aws::Utils::Json::JsonView event, bool fenced, AwsDevice& device, CloudMicrovms& cloud,
-                     ControllerTimers& timers, const ControllerConfig& config, bool enabled, const ReadKey& read_key = {}) {
+                     ControllerTimers& timers, const ControllerConfig& config, bool enabled, const ReadKey& read_key = {},
+                     const RuntimeStatusReader& read_status = read_runtime_status) {
     const auto work = parse_followup(event, fenced, config.cloud.image);
     const auto original = read_assignment(device, work.thing);
     if (!fenced && !same_run(original, work)) return;
@@ -349,7 +367,7 @@ void handle_followup(Aws::Utils::Json::JsonView event, bool fenced, AwsDevice& d
     }
     if (next.empty()) throw std::runtime_error("agent compute still unresolved after hosting cutoff");
     if (enabled) {
-        try { sample_thing(device, cloud, work.thing, config.cloud, read_key); }
+        try { sample_thing(device, cloud, work.thing, config.cloud, read_key, read_status); }
         catch (const std::exception& error) {
             std::cerr << "controller status: " << error.what() << '\n';
             note_sample_error(device, work.thing);
@@ -407,6 +425,10 @@ private:
     AwsDevice& device_;
     CloudMicrovms& cloud_;
 };
+}
+
+std::string read_runtime_status(CloudMicrovms& cloud, const CloudRun& run) {
+    return attachment_request(cloud, run, {});
 }
 
 std::int64_t controller_activation_budget(const std::string& value) {
@@ -481,7 +503,7 @@ void handle_disabled_event(const std::string& event, const ControllerConfig& con
 
 void handle_controller_event(const std::string& event, const ControllerConfig& config,
                              std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials,
-                             Aws::Client::ClientConfiguration client_config) {
+                             Aws::Client::ClientConfiguration client_config, const RuntimeStatusReader& read_status) {
     if (!controller_configured(config))
         throw std::invalid_argument("controller release and hosting configuration is incomplete");
     Aws::Utils::Json::JsonValue body(Aws::String(event.c_str()));
@@ -492,13 +514,23 @@ void handle_controller_event(const std::string& event, const ControllerConfig& c
     const ReadKey read_key = [&](const std::string& thing) {
         return read_device_key(thing, credentials, client_config);
     };
+    // A runtime hint has no lifecycle authority. In particular it cannot fall
+    // through to targeted reconciliation, arm timers or write a stale error.
+    const auto source = view.ValueExists("source") && view.GetObject("source").IsString() ? view.GetString("source") : Aws::String{};
+    if (view.ValueExists("sampleThing") || source == "txing.agent.sample") {
+        if (source != "txing.agent.sample" || view.GetAllObjects().size() != 6 ||
+            !view.ValueExists("sampleThing") || !view.GetObject("sampleThing").IsString()) return;
+        const auto name = view.GetString("sampleThing");
+        if (name.size() > 128 || (name.find("tbot-") != 0 && name.find("virtual-quad-") != 0) ||
+            name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-:") != Aws::String::npos) return;
+        try { sample_thing(device, cloud, name.c_str(), config.cloud, read_key, read_status, false, &view); }
+        catch (const std::exception&) { std::cerr << "controller runtime sample unavailable\n"; }
+        return;
+    }
     ControllerTimers timers(config.schedules, credentials, client_config);
-    if (view.ValueExists("source") && view.GetObject("source").IsString()) {
-        const auto source = view.GetString("source");
-        if (source == followup_source || source == fenced_source) {
-            handle_followup(view, source == fenced_source, device, cloud, timers, config, true, read_key);
-            return;
-        }
+    if (source == followup_source || source == fenced_source) {
+        handle_followup(view, source == fenced_source, device, cloud, timers, config, true, read_key, read_status);
+        return;
     }
     if (view.ValueExists("thingName") && view.GetObject("thingName").IsString()) {
         const std::string thing = view.GetString("thingName").c_str();
@@ -518,7 +550,7 @@ void handle_controller_event(const std::string& event, const ControllerConfig& c
             reconcile_thing(device, cloud, timers, config, thing, 12, trigger ? &*trigger : nullptr);
         }, [&](bool stop_only) {
             if (skip) return;
-            try { sample_thing(device, cloud, thing, config.cloud, read_key, stop_only); }
+            try { sample_thing(device, cloud, thing, config.cloud, read_key, read_status, stop_only); }
             catch (const std::exception& error) {
                 std::cerr << "controller status: " << error.what() << '\n';
                 if (!stop_only) note_sample_error(device, thing);

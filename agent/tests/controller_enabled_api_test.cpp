@@ -1,5 +1,6 @@
 #include "agent/controller_handler.hpp"
 #include "agent/controller_shadow.hpp"
+#include "agent/aws.hpp"
 #include <aws/core/Aws.h>
 #include <aws/core/auth/AWSCredentialsProvider.h>
 #include <aws/core/client/DefaultRetryStrategy.h>
@@ -44,6 +45,9 @@ struct Fixture {
     std::int64_t projection_version = 1, source_time = wall_ms() - 3600000;
     std::int64_t ingest_time = source_time;
     std::string secret;
+    std::string sample_payload;
+    unsigned publishes = 0, host_reads = 0;
+    bool sampling = false;
     bool active = false, agent_declared = true, agent_available = true, ambiguous = true, binding_conflict = true;
     bool reject_controller_schedule = true;
     unsigned launch_calls = 0, conflicts = 0, terminations = 0, conditional_writes = 0, schedule_calls = 0;
@@ -79,6 +83,10 @@ struct Fixture {
     Json host(const std::string& id) const {
         require(hosts.count(id), "unknown VM lookup");
         Json result; result.WithString("microvmId", id.c_str()).WithString("state", hosts.at(id).c_str());
+        if (sampling)
+            result.WithString("endpoint", "fixture.lambda-microvm.eu-central-1.on.aws")
+                .WithString("imageArn", "arn:aws:lambda:eu-central-1:123456789012:microvm-image:agent")
+                .WithString("imageVersion", "1").WithString("executionRoleArn", "role");
         return result;
     }
     std::pair<HttpResponseCode, std::string> respond(const HttpRequest& request) {
@@ -95,6 +103,17 @@ struct Fixture {
         if (request.GetContentBody()) {
             request.GetContentBody()->clear(); request.GetContentBody()->seekg(0);
             std::ostringstream stream; stream << request.GetContentBody()->rdbuf(); body = stream.str();
+        }
+        if (path.rfind("/topics/", 0) == 0) {
+            const auto parameters = request.GetQueryStringParameters();
+            require(method == HttpMethod::HTTP_POST && path == "/topics/txing/agent/agent/sample" &&
+                    parameters.count("qos") == 1 && parameters.find("qos")->second == "0" &&
+                    parameters.count("messageExpiry") == 1 && parameters.find("messageExpiry")->second == "5" &&
+                    !parameters.count("retain"),
+                    "unexpected sample topic, QoS, retention or expiry");
+            sample_payload = body;
+            ++publishes;
+            return {HttpResponseCode::OK, "{}"};
         }
         if (request.GetUri().GetAuthority().find("secretsmanager") != Aws::String::npos) {
             Json wire(Aws::String(body.c_str()));
@@ -141,7 +160,7 @@ struct Fixture {
             ++conditional_writes;
             if (patch.View().GetInt64("version") != shadow.View().GetInt64("version"))
                 return {HttpResponseCode::CONFLICT, R"({"message":"version conflict"})"};
-            const auto candidate = parse_controller_shadow(body);
+            const auto candidate = parse_controller_shadow(merge(shadow.View(), patch.View()).View().WriteCompact().c_str());
             if (binding_conflict && candidate.state.run && !candidate.state.run->microvm_id.empty()) {
                 binding_conflict = false; ++conflicts;
                 shadow.WithInt64("version", shadow.View().GetInt64("version") + 1);
@@ -185,7 +204,7 @@ struct Fixture {
         if (path.rfind(vms + "/", 0) == 0) {
             const auto id = path.substr(vms.size() + 1);
             if (method == HttpMethod::HTTP_DELETE) { ++terminations; hosts[id] = "TERMINATED"; }
-            else require(method == HttpMethod::HTTP_GET, "unexpected VM action");
+            else { require(method == HttpMethod::HTTP_GET, "unexpected VM action"); ++host_reads; }
             return {HttpResponseCode::OK, host(id).View().WriteCompact().c_str()};
         }
         throw std::runtime_error("unexpected SDK API path: " + path);
@@ -289,6 +308,94 @@ void run(Fixture& fixture) {
     require(fixture.launch_calls == 2 && fixture.launches.size() == 1 && fixture.conflicts == 1 &&
             fixture.snapshot().state.run->phase == RunPhase::running && fixture.snapshot().state.run->run_id == first.run_id,
             "recorded repair failed to recover ambiguous launch and binding conflict");
+    const auto running = fixture.snapshot();
+    const auto wall = Fixture::wall_ms() / 1000;
+    {
+        AwsDevice publisher(credentials, client);
+        const auto now = std::chrono::steady_clock::now();
+        const auto observed = parse_controller_shadow(publisher.agent_shadow("tbot-test"));
+        require(publisher.request_runtime_sample("tbot-test", observed, wall, now), "missing initial sample ignored");
+        require(!publisher.request_runtime_sample("tbot-test", observed, wall + 5, now + std::chrono::seconds(4)),
+                "repeated hint escaped monotonic rate limit");
+    }
+    require(fixture.failure.empty(), fixture.failure.c_str());
+    require(fixture.publishes == 1, "sample was dropped or queued twice");
+    Json hint(Aws::String(fixture.sample_payload.c_str()));
+    require(hint.WasParseSuccessful() && hint.View().GetAllObjects().size() == 5 &&
+            hint.View().GetString("sampleThing") == "tbot-test" &&
+            hint.View().GetInt64("shadowVersion") == running.shadow_version &&
+            hint.View().GetString("activationId") == first.activation_id.c_str() &&
+            hint.View().GetString("runId") == first.run_id.c_str() &&
+            hint.View().GetString("microvmId") == running.state.run->microvm_id.c_str(), "unbounded or incorrect sample hint");
+    hint.WithString("source", "txing.agent.sample"); // The rule supplies the route.
+    const auto initial_reads = fixture.host_reads, initial_writes = fixture.conditional_writes;
+    const auto initial_schedules = fixture.schedule_calls;
+    fixture.sampling = true;
+    unsigned samples = 0;
+    bool outage = true, replace_during_read = false;
+    const auto refresh = [&](const Json& request) {
+        handle_controller_event(request.View().WriteCompact().c_str(), config, credentials, client,
+            [&](CloudMicrovms&, const CloudRun& host) -> std::string {
+                ++samples;
+                if (outage) throw std::runtime_error("status unavailable");
+                if (replace_during_read) {
+                    auto replacement = fixture.snapshot();
+                    replacement.state.run->run_id = "replacement";
+                    ++replacement.shadow_version;
+                    fixture.shadow = Json(Aws::String(controller_shadow_patch(replacement, wall, running.verified_at).c_str()));
+                }
+                Json status(R"({"phase":"running","thingId":"tbot-test","assignmentVerified":true,"assignmentAgeMs":100,
+                    "telemetry":{"state":2,"error":""},"video":{"state":0,"error":""},"videoFrames":0,
+                    "control":{"state":"observing","error":""},"lastVideo":{"receiptUnixMs":0},"mcpQualified":true,
+                    "chat":{"model":"gpt-6.3-astra","available":true,"connected":true,"videoConnected":false,"reason":""}})");
+                auto chat = status.View().GetObject("chat").Materialize();
+                chat.WithInt64("verifiedAt", wall);
+                status.WithObject("chat", std::move(chat)).WithString("microvmId", host.id.c_str())
+                    .WithString("activationId", first.activation_id.c_str()).WithString("runId", first.run_id.c_str())
+                    .WithInt64("deadline", first_deadline);
+                return status.View().WriteCompact().c_str();
+            });
+        require(fixture.failure.empty(), fixture.failure.c_str());
+    };
+    handle_disabled_event(hint.View().WriteCompact().c_str(), config, credentials, client);
+    for (const char* key : {"activationId", "runId", "microvmId"}) {
+        auto stale = hint;
+        stale.WithString(key, "old");
+        refresh(stale);
+    }
+    auto injected = hint;
+    injected.WithString("thingName", "tbot-test").WithBool("available", true);
+    refresh(injected);
+    require(fixture.host_reads == initial_reads && !samples, "invalid hint contacted compute");
+    refresh(hint);
+    require(samples == 1 && fixture.conditional_writes == initial_writes, "unreachable runtime renewed evidence");
+    outage = false;
+    fixture.agent_available = false;
+    refresh(hint);
+    fixture.agent_available = true;
+    require(fixture.conditional_writes == initial_writes, "inactive device renewed evidence");
+    const auto original = fixture.shadow;
+    replace_during_read = true;
+    refresh(hint);
+    require(fixture.conditional_writes == initial_writes && fixture.snapshot().state.run->run_id == "replacement",
+            "late sample overwrote a successor");
+    fixture.shadow = original;
+    replace_during_read = false;
+    refresh(hint);
+    const auto refreshed = fixture.snapshot();
+    const auto chat = fixture.shadow.View().GetObject("state").GetObject("reported").GetObject("runtime").GetObject("chat");
+    require(refreshed.sampled_at >= wall && refreshed.verified_at == running.verified_at &&
+            refreshed.state.activation.activation->deadline == first_deadline && chat.GetBool("available") &&
+            !chat.GetObject("live").GetBool("videoConnected") && chat.GetInt64("verifiedAt") == wall,
+            "quiet run failed to publish verified telemetry-only health");
+    refresh(hint);
+    auto duplicate = hint;
+    duplicate.WithInt64("shadowVersion", refreshed.shadow_version);
+    refresh(duplicate);
+    require(samples == 4 && fixture.conditional_writes == initial_writes + 1 &&
+            fixture.launch_calls == 2 && !fixture.terminations && fixture.schedule_calls == initial_schedules,
+            "sample request was replayed or caused lifecycle work");
+    fixture.sampling = false;
     config.release = "2.0.0"; config.cloud.image_version = "2";
     invoke(event.c_str());
     require(fixture.launch_calls == 2 && fixture.terminations == 0 &&
@@ -298,11 +405,19 @@ void run(Fixture& fixture) {
     fixture.observe(false);
     repair(); repair();
     require(fixture.terminations == 1 && !fixture.snapshot().state.run, "eventless inactivity failed to drain the current VM");
+    const auto drained_reads = fixture.host_reads;
+    refresh(hint);
+    require(fixture.host_reads == drained_reads && !fixture.snapshot().state.run, "sample revived a stopped VM");
     fixture.observe(true);
     lifecycle();
     require(fixture.launches.size() == 2 && fixture.snapshot().state.run->run_id != first.run_id &&
             fixture.snapshot().state.run->release == "2.0.0", "verified reactivation failed to launch a new release");
     const auto first_callback = fixture.callbacks.at(first.run_id);
+    auto replaced = hint;
+    replaced.WithInt64("shadowVersion", fixture.snapshot().shadow_version);
+    const auto replacement_reads = fixture.host_reads;
+    refresh(replaced);
+    require(fixture.host_reads == replacement_reads, "replaced run sampled its successor");
     const auto scheduled = fixture.schedule_calls;
     invoke(first_callback.c_str());
     require(fixture.schedule_calls == scheduled && fixture.terminations == 1,

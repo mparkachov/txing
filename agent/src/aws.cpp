@@ -1,11 +1,15 @@
 #include "agent/aws.hpp"
+#include "agent/cloud.hpp"
+#include "agent/controller_shadow.hpp"
 #include <aws/core/utils/json/JsonSerializer.h>
 #include <aws/iot/model/DescribeThingRequest.h>
 #include <aws/iot/model/DescribeEndpointRequest.h>
 #include <aws/iot/model/ListThingsRequest.h>
 #include <aws/iot-data/model/GetThingShadowRequest.h>
+#include <aws/iot-data/model/PublishRequest.h>
 #include <aws/iot-data/model/UpdateThingShadowRequest.h>
 #include <algorithm>
+#include <iostream>
 #include <sstream>
 #include <set>
 #include <stdexcept>
@@ -154,6 +158,9 @@ Lifecycle observing_simulation(const ProjectionObservation& projection, std::str
 AwsDevice::AwsDevice(std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials,
                      Aws::Client::ClientConfiguration config)
     : registry_(credentials, config), shadows_(credentials, config) {}
+AwsDevice::~AwsDevice() {
+    if (pending_sample_.valid()) pending_sample_.wait();
+}
 
 namespace {
 Aws::IoT::Model::DescribeThingResult describe_thing(Aws::IoT::IoTClient& registry, const std::string& thing) {
@@ -256,6 +263,33 @@ ProjectionObservation AwsDevice::projection(const std::string& thing, const std:
     return parse_simulation_projection(sparkplug, simulation, thing, now_ms);
 }
 std::string AwsDevice::agent_shadow(const std::string& thing) { return shadow(thing, "agent"); }
+bool AwsDevice::request_runtime_sample(const std::string& thing, const ControllerSnapshot& snapshot,
+                                       std::int64_t wall, Time now) {
+    using namespace std::chrono_literals;
+    if (now < next_sample_request_ || !runtime_sample_due(snapshot, wall)) return false;
+    if (pending_sample_.valid()) {
+        if (pending_sample_.wait_for(0s) != std::future_status::ready) return false;
+        if (!pending_sample_.get().IsSuccess()) std::cerr << "agent sample request failed\n";
+    }
+    next_sample_request_ = now + 5s;
+    const auto& run = *snapshot.state.run;
+    const auto image = saved_launch_image(run.request, run.run_id, thing, run.activation_id);
+    const auto topic = "txing/agent/" + image.substr(image.rfind(':') + 1) + "/sample";
+    Aws::Utils::Json::JsonValue hint;
+    hint.WithString("sampleThing", thing.c_str()).WithString("runId", run.run_id.c_str())
+        .WithString("activationId", run.activation_id.c_str()).WithString("microvmId", run.microvm_id.c_str())
+        .WithInt64("shadowVersion", snapshot.shadow_version);
+    auto body = Aws::MakeShared<Aws::StringStream>("agent-sample-request");
+    *body << hint.View().WriteCompact();
+    Aws::IoTDataPlane::Model::PublishRequest request;
+    request.WithTopic(topic.c_str()).WithQos(0).WithMessageExpiry(5); // Non-retained by default.
+    request.SetBody(body);
+    // The preceding assignment GET has already resolved the Data-ATS endpoint.
+    resolve_shadow_endpoint();
+    pending_sample_ = shadows_.PublishCallable(request);
+    return true;
+}
+
 bool AwsDevice::update_agent_shadow(const std::string& thing, const std::string& patch) {
     Aws::Utils::Json::JsonValue document(Aws::String(patch.c_str()));
     auto root = document.View();

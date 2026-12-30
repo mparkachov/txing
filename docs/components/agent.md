@@ -301,8 +301,16 @@ ready transition's source time, capped by the Witness ingest time, starts the
 new budget. The [agent shadow contract](../contracts/agent-shadow.md)
 defines ordering, missing projections and assignment fencing.
 
+On either device type the verified MicroVM [requests a controller check](../cloud-agent-event-driven-architecture.md#health-checks-during-a-quiet-run)
+when the current runtime sample is missing or five seconds old. The controller
+uses authenticated port 8081 and the same conditional shadow update as for
+lifecycle events. The request has no health data. Samples continue when
+Office closes, even if the device projection is quiet.
+
 The agent stack's `ControllerFailureQueueUrl` output identifies the queue for
-lifecycle delivery and execution failures. To replay a failed Lambda execution,
+delivery and execution failures. For a missed runtime sample, check the
+sample rule and publish permission. Leave retry to the current assignment.
+Never replay a sample as a lifecycle event. To replay a failed lifecycle execution,
 use the saved `requestPayload`. For an IoT rule delivery failure, decode the
 record's `base64OriginalPayload` and use its `current` document as `projection`
 with `thingName` from the recorded shadow topic. Preserve the original document
@@ -391,10 +399,20 @@ retains safety checks and rejects unsupported commands. A failed answer can
 follow a successful command. Check independent MAVLink and camera evidence
 before issuing any further command.
 
+On the virtual quad, `emergency_stop` requests return to launch (RTL).
+Its acknowledgement confirms the mode request only. Check landing and
+disarm separately. The `rtl` tool waits for both conditions, subject to the
+turn deadline. Office accepts one chat turn at a time, so a second message
+cannot interrupt a pending tool. Use the connected video panel's
+[operator takeover](../contracts/board-mavlink.md#hosted-agent-authority)
+to replace the agent as controller.
+
 ## Verify the hosted service
 
 Start with no controller and a disarmed device. Check the activation,
-run and shadow sample freshness. At REDCON 2 ask for the current mode and
+run and shadow sample freshness. During a quiet interval spanning two minutes,
+verify consecutive `runtime.sampledAt` values stay less than 15 seconds apart
+and the same proof persists while the dependencies remain healthy. At REDCON 2 ask for the current mode and
 armed state. Require a matching `get_status` and no current scene claim.
 After REDCON 1 and a green camera icon, ask for a visible detail without
 naming it. Compare the reply to the independent Office view. Verify zero
@@ -447,12 +465,13 @@ the previous release. Check startup, control ownership and teardown again.
 
 The AWS publisher selects the controller ZIP and MicroVM image with
 `UsePreviousTemplate`. Successful publication alone cannot install changed
-IAM policies, update the lifecycle rule or retire obsolete resources.
+IAM policies, update the IoT rules or retire obsolete resources.
 `just agent::deploy` is for first installation only.
 
 1. Wait for the publisher to finish. Verify its selected release, controller
    digest, image and version. Verify `AutomationEnabled=false` and confirm
-   the IoT lifecycle rule is disabled. Avoid concurrent stack changes.
+   the IoT lifecycle rule and any existing runtime sample rule are disabled.
+   Avoid concurrent stack changes.
 2. Verify the release archive and checksums. Compare its `stack.yaml` with
    the deployed template. If they differ, prepare a CloudFormation update
    change set on the existing stack with the **released** template and
@@ -466,9 +485,12 @@ IAM policies, update the lifecycle rule or retire obsolete resources.
    Preserve the release bucket, rollback artifacts, image identity, registry
    and live device data. Verify the controller's current-version secret
    access, the execution role's type catalog and signaling access, and the
-   absence of secret access on the execution role. Check both flags are false,
-   the lifecycle rule is disabled and the controller digest and selected
-   image are unchanged.
+   absence of secret access on the execution role. Its only publish permission
+   is `iot:Publish` on `txing/agent/<dedicated-image-name>/sample`. Check
+   both flags are false, both IoT rules are disabled and the controller
+   digest and selected image are unchanged. When adding the sample rule,
+   [redeploy the publisher](#deploy-the-agent-publisher) so its update
+   permissions cover both exact rule names.
 4. If the upgrade fails, keep launches disabled. Restore the saved compatible
    infrastructure template together with its previous controller and image
    selection before reconsidering enablement. A code-only rollback retains
@@ -507,14 +529,16 @@ Publish a verified release and check the controller digest, image/version,
 rig-projected availability and witness watch before enablement. The operator
 sets `PrerequisitesConfirmed=true` and `AutomationEnabled=true` on the
 existing stack when the environment is approved for cloud operation. Keep the
-dedicated image name consistent between agent and Witness. With TBot inactive,
+dedicated image name consistent between agent and Witness. Confirm that
+`LifecycleRuleName` and the same name suffixed with `_sample` are both enabled.
+With TBot inactive,
 verify its current Sparkplug projection and invoke the agent controller once
 with `{"thingName":"<registered-tbot-id>"}`. Check the agent shadow for a
 verified inactive observation before waking that device.
 
 For a controlled drain, secure and lift the TBot, disarm, release control and
 disconnect the owning client. Set `AutomationEnabled=false` and confirm the
-lifecycle trigger is disabled. Outstanding callbacks continue termination-only
+lifecycle and runtime sample rules are disabled. Outstanding callbacks continue termination-only
 checks. To drain the dedicated image immediately, invoke the disabled controller
 with `{"source":"txing.agent.drain"}`. Repeat the explicit drain if it reports
 incomplete work. Inspect all image versions and confirm each VM is terminal

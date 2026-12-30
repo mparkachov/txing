@@ -143,7 +143,8 @@ void device_run(const MicrovmRun& run, MicrovmApplication& application, const st
         const auto projection = device.projection(run.thing, type);
         if (run.run_id.empty()) return observing_simulation(projection, simulator);
         const auto shadow = device.agent_shadow(run.thing);
-        const auto current = assigned_run_lifecycle(run, projection, parse_controller_shadow(shadow).state);
+        const auto snapshot = parse_controller_shadow(shadow);
+        const auto current = assigned_run_lifecycle(run, projection, snapshot.state);
         if (https && current.born) {
             const auto document = parse(shadow);
             const auto reported = document.View().GetObject("state").GetObject("reported");
@@ -153,6 +154,16 @@ void device_run(const MicrovmRun& run, MicrovmApplication& application, const st
                 reported.GetObject("runtime").GetString("runId") == run.run_id.c_str();
             application.mcp_endpoint(sampled && reported.ValueExists("endpoint") ?
                 field(reported, "endpoint") : std::string{});
+            const auto now = std::chrono::steady_clock::now();
+            const auto wall = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            if (!application.stopping() && now < current.expires_at && deadline && !deadline->expired(wall, now)) {
+                try { device.request_runtime_sample(run.thing, snapshot, wall, now); }
+                catch (const std::exception&) {
+                    // A missed advisory must not interrupt lifecycle verification.
+                    std::cerr << "agent sample request unavailable\n";
+                }
+            }
         }
         return current;
     });

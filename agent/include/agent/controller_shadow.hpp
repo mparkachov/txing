@@ -9,7 +9,12 @@ struct ControllerSnapshot {
     std::int64_t stop_requested_at = 0;
     std::string last_error;
     ControllerState state;
+    // Read-only observation of the last sample for this run. Reconciliation
+    // must never copy it into a lifecycle write.
+    std::int64_t sampled_at = 0;
 };
+
+bool runtime_sample_due(const ControllerSnapshot&, std::int64_t now);
 
 // Read only complete, internally consistent controller records. An existing
 // activation without its reconciliation metadata is an error, never a new

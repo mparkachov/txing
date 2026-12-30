@@ -197,7 +197,11 @@ runtime status into `state.reported.runtime.chat`.
 Both badges and the chat panel require a matching `runtime.runId`, current
 activation, verified dependencies and `runtime.sampledAt` less than 15
 seconds old. The controller samples health independently of the verification
-question. The older execution timeout still applies to lifecycle evidence.
+question. When lifecycle events are quiet, the [assigned MicroVM requests a
+check](../cloud-agent-event-driven-architecture.md#health-checks-during-a-quiet-run)
+once the sample is five seconds old. Only a fresh authenticated status response
+can advance `sampledAt`. The request cannot renew `lifecycle.verifiedAt` or
+the model proof. The 135-second limit still applies to lifecycle evidence.
 Proof expires on a dependency loss or replacement. Recovery needs a fresh
 passive check. A camera transition alone preserves the proof.
 

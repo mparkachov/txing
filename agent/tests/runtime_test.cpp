@@ -1053,6 +1053,34 @@ void runtime_sampling() {
     bool rejected = false;
     auto hosted = snapshot;
     hosted.state.run->live_mcp = true;
+    REQUIRE(!runtime_sample_due(snapshot, 105));
+    REQUIRE(runtime_sample_due(hosted, 105));
+    auto recent = hosted;
+    recent.sampled_at = 105;
+    REQUIRE(!runtime_sample_due(recent, 109));
+    REQUIRE(runtime_sample_due(recent, 110));
+    REQUIRE(runtime_sample_due(recent, 104));
+    REQUIRE(!runtime_sample_due(recent, 3100));
+    recent.state.run->phase = RunPhase::stopping;
+    REQUIRE(!runtime_sample_due(recent, 110));
+    recent.state.run->phase = RunPhase::reserved;
+    REQUIRE(!runtime_sample_due(recent, 110));
+    recent = hosted;
+    recent.state.activation.active = false;
+    REQUIRE(!runtime_sample_due(recent, 110));
+    // Both profiles use the same two-second authority poll. A quiet device
+    // should stay current across multiple minute boundaries.
+    recent = hosted;
+    recent.sampled_at = 105;
+    unsigned requests = 0;
+    for (std::int64_t tick = 107; tick <= 285; tick += 2) {
+        REQUIRE(tick - recent.sampled_at < 15);
+        if (runtime_sample_due(recent, tick)) {
+            ++requests;
+            recent.sampled_at = tick;
+        }
+    }
+    REQUIRE(requests == 30);
     const auto state = controller_shadow_patch(hosted, 105, 105);
     REQUIRE(parse_controller_shadow(state).state.run->live_mcp);
     const std::string thing = "virtual-quad-test";

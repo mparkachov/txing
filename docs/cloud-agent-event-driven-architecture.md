@@ -26,6 +26,14 @@ Witness handles the identified run after the first recorded stop time or activat
 
 [Scheduler timing and one-time schedules](https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html) · [MicroVM terminal states](https://docs.aws.amazon.com/lambda/latest/dg/microvms-how-it-works.html)
 
+## Health checks during a quiet run
+
+The lifecycle and repair paths can leave long gaps between samples when a device has no new Sparkplug metrics. During its existing two-second assignment check, the running MicroVM requests a sample if the current run has none or its sample is at least five seconds old. A fresh sample from another controller invocation suppresses that request. The runtime permits one outstanding publish and waits at least five seconds between attempts. This works at REDCON 2 and 1, including with Office closed. It adds no timer or fleet scan after shutdown.
+
+The execution role can publish to one internal topic, `txing/agent/<dedicated-image-name>/sample`. The [non-retained request](https://docs.aws.amazon.com/iot/latest/apireference/API_iotdata_Publish.html) has QoS 0 and a five-second broker expiry. The [IoT rule](https://docs.aws.amazon.com/iot/latest/developerguide/iot-sql-select.html) supplies the constant source `txing.agent.sample` and forwards only `sampleThing`, `activationId`, `runId`, `microvmId` and `shadowVersion`. The controller accepts a request only for the same running assignment and exact agent shadow version. It reads the managed VM identity and authenticated status, checks the assignment again, verifies the registry and device projection, and conditionally writes a fresh sample. A request cannot launch, replace or terminate a run, schedule work, extend the deadline or assert readiness.
+
+Failed or delayed requests leave the last sample to expire. A later check can request another sample. Thread reachability alone gives no evidence that TBot's board, MAVLink or chat is working. The [hosted chat contract](contracts/agent-shadow.md#hosted-chat-readiness) defines what Office can show.
+
 ## Cutover and verification
 
 Use one REDCON 4 maintenance window for the agent and Witness releases. Drain agents on both device types, verify terminal inventory across the dedicated image's versions and preserve activation history. Apply the compatible release and stack updates, record an inactive observation for existing TBots, and verify the recurring agent and Witness schedules are absent before returning to service. Keep the prior release and stack parameters for a drain-first rollback.
