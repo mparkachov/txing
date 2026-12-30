@@ -5,6 +5,7 @@ import {
   isVirtualQuadProjectionFresh,
   readVirtualQuadNavigationTimeout,
   readVirtualQuadSession,
+  resolveVirtualQuadSnapshot,
   type QuadTarget,
 } from '../../devices/virtual-quad/web/virtual-quad-session'
 
@@ -40,6 +41,73 @@ test('virtual quad session phase requires a matching reservation shape', () => {
   expect(readVirtualQuadSession(simulation('stopped', null))?.terminalRevision).toBe(8)
   expect(readVirtualQuadSession(simulation('stopped', 'new-session'))).toBeNull()
   expect(readVirtualQuadSession(simulation('starting', null))).toBeNull()
+})
+
+function cameraTransition(phase = 'operational') {
+  const now = Date.now()
+  const session = (video: boolean) => readVirtualQuadSession({ state: { reported: {
+    ...simulation(video ? 'operational' : phase, 'current').state.reported,
+    availabilityWatermarkMs: video ? now : now - 5_000,
+    availabilityExpiresAtMs: now + 10_000,
+    run: { simulation: true, mavlink: true, video },
+  } } })!
+  const projection = (video: boolean, capability = {}) => {
+    const report = sparkplug(video ? now : now - 1_000, 'current').state.reported
+    return { state: { reported: { ...report, payload: { ...report.payload, metrics: {
+      ...report.payload.metrics, redcon: video ? 1 : 2,
+      capability: { simulation: true, mavlink: true, agent: true, video, ...capability },
+    } } } } }
+  }
+  const previous = { target, session: session(false), sparkplug: projection(false) }
+  const lagging = { ...previous, session: session(true) }
+  const ready = { ...lagging, sparkplug: projection(true) }
+  return { previous, lagging, ready, projection }
+}
+
+test('initial video and recovery recheck a lagging projection before replacing the REDCON 2 view', async () => {
+  for (const phase of ['starting', 'operational']) {
+    const { previous, lagging, ready } = cameraTransition(phase)
+    let rereads = 0
+    expect(isVirtualQuadProjectionFresh(target, lagging.session, lagging.sparkplug, Date.now())).toBe(false)
+    const next = await resolveVirtualQuadSnapshot(previous, lagging, async () => { rereads++; return ready })
+    expect(rereads).toBe(1)
+    expect(next.session?.sessionId).toBe(previous.session.sessionId)
+    expect(isVirtualQuadProjectionFresh(target, next.session, next.sparkplug, Date.now())).toBe(true)
+    expect(readQuadMediaAvailability(true, next.session?.phase, 1, next.sparkplug))
+      .toEqual({ mavlink: true, video: true })
+  }
+})
+
+test('video recheck never bridges expiry, stop, lost capabilities, different sessions or missing evidence', async () => {
+  const { previous, lagging, ready, projection } = cameraTransition()
+  const unexpected = async () => { throw new Error('unexpected second read') }
+  for (const candidate of [
+    ready, { ...lagging, session: null }, { ...lagging, sparkplug: null },
+    { ...lagging, target: { ...target, deviceId: 'other' } },
+    { ...lagging, sparkplug: sparkplug(Date.now(), 'current', 'DDEATH') },
+    ...[{ agent: false }, { simulation: false }, { mavlink: false }, { video: true }, { sparkplug: false }]
+      .map(change => ({ ...lagging, sparkplug: projection(false, change) })),
+    ...[{ phase: 'stopping' as const }, { sessionId: 'other' }, { terminalRevision: 9 },
+      { runMavlink: false }, { runVideo: false }, { availabilityExpiresAtMs: Date.now() }]
+      .map(change => ({ ...lagging, session: { ...lagging.session, ...change } })),
+  ]) expect(await resolveVirtualQuadSnapshot(previous, candidate, unexpected)).toBe(candidate)
+  expect(await resolveVirtualQuadSnapshot(null, lagging, unexpected)).toBe(lagging)
+  const expired = { ...previous, session: { ...previous.session, availabilityExpiresAtMs: Date.now() } }
+  expect(await resolveVirtualQuadSnapshot(expired, lagging, unexpected)).toBe(lagging)
+})
+
+test('a late read, older watermark or persistent mismatch cannot revive the previous projection', async () => {
+  const { previous, lagging, ready } = cameraTransition()
+  const stopped = { ...lagging, session: readVirtualQuadSession(simulation('stopping', 'current')) }
+  let release!: (value: typeof ready) => void
+  const pending = new Promise<typeof ready>(resolve => { release = resolve })
+  const results = await Promise.all([pending, previous, lagging, stopped].map(value =>
+    resolveVirtualQuadSnapshot(previous, lagging, async () => value)))
+  release(ready)
+  expect(results[3]).toBe(stopped)
+  for (const result of results) {
+    expect(isVirtualQuadProjectionFresh(target, result.session, result.sparkplug, Date.now())).toBe(false)
+  }
 })
 
 test('virtual quad publishes the deadline for the current phase', () => {

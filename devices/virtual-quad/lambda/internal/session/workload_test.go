@@ -9,6 +9,17 @@ import (
 	"time"
 )
 
+func TestDirectLiveChannelIsScopedToTheDevice(t *testing.T) {
+	for _, device := range []string{"virtual-quad-first", "virtual-quad-second"} {
+		if got := directLiveChannel(device); got != device+"-live-signaling" {
+			t.Fatalf("unexpected channel for %s: %q", device, got)
+		}
+	}
+	if got := directLiveChannel(""); got != "" {
+		t.Fatal("empty device must not create a shared channel")
+	}
+}
+
 func TestWorkloadHealthRequiresFreshEvidence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "health.json")
 	w := Workload{health: path}

@@ -3,7 +3,6 @@
 #include "kvs_master/board_mavlink_bridge.hpp"
 #include "kvs_master/board_video_bridge.hpp"
 #include "kvs_master/markers.hpp"
-#include "kvs_master/mavlink_diagnostics.hpp"
 #include "kvs_master/peer_negotiation.hpp"
 #include "kvs_master/serialized_data_channel.hpp"
 #include "kvs_master/video_peer_queue.hpp"
@@ -477,7 +476,6 @@ struct StreamingSession {
     std::atomic<PRtcDataChannel> application_channel{nullptr};
     SerializedDataChannel<PRtcDataChannel> application_writes;
     SerializedDataChannel<PRtcDataChannel> mavlink_data_channel;
-    MavlinkDiagnostics mavlink_diagnostics;
     RtcSessionDescriptionInit answer_description{};
     std::atomic_bool terminate_requested{false};
     std::atomic_bool first_frame{true};
@@ -573,7 +571,17 @@ class RealKvsSession final : public KvsSession {
         }
     }
 
-    bool SignalingConnected() const noexcept override { return signaling_connected_.load(); }
+    SignalingStatus SignalingState() noexcept override {
+        // Fetching ICE holds signaling_client_lock_ across network I/O. The
+        // health reader must never queue behind it or stall the media loop.
+        std::lock_guard lock(health_lock_);
+        if (!IS_VALID_SIGNALING_CLIENT_HANDLE(metrics_handle_)) return SignalingStatus::offline;
+        SignalingClientMetrics metrics{};
+        metrics.version = SIGNALING_CLIENT_METRICS_CURRENT_VERSION;
+        const bool open = STATUS_SUCCEEDED(signalingClientGetMetrics(metrics_handle_, &metrics)) &&
+            metrics.signalingClientStats.connectionDuration != 0;
+        return signaling_health_.Read(SignalingHealth::Clock::now(), open);
+    }
 
     void PushH264AccessUnit(
         const std::uint8_t* data,
@@ -805,6 +813,8 @@ class RealKvsSession final : public KvsSession {
             return status;
         }
 
+        std::lock_guard health_lock(health_lock_);
+        metrics_handle_ = signaling_client_handle_;
         return STATUS_SUCCESS;
     }
 
@@ -814,12 +824,16 @@ class RealKvsSession final : public KvsSession {
     }
 
     void DisconnectAndFreeSignalingClientLocked() noexcept {
+        {
+            std::lock_guard lock(health_lock_);
+            metrics_handle_ = INVALID_SIGNALING_CLIENT_HANDLE_VALUE;
+        }
         if (IS_VALID_SIGNALING_CLIENT_HANDLE(signaling_client_handle_)) {
             UNUSED_PARAM(signalingClientDisconnectSync(signaling_client_handle_));
             UNUSED_PARAM(freeSignalingClient(&signaling_client_handle_));
             signaling_client_handle_ = INVALID_SIGNALING_CLIENT_HANDLE_VALUE;
         }
-        signaling_connected_.store(false);
+        ObserveSignaling(SignalingEvent::offline);
     }
 
     STATUS EnsureSignalingConnected() {
@@ -1135,19 +1149,14 @@ class RealKvsSession final : public KvsSession {
                     ) {
                         return;
                     }
-                    auto send = session->mavlink_diagnostics.Track(MavlinkOperation::telemetry);
-                    const bool bound = session->mavlink_data_channel.Send(data_channel, [&](PRtcDataChannel channel) {
-                        auto sdk = session->mavlink_diagnostics.Track(MavlinkOperation::sdk);
-                        const auto status = dataChannelSend(
+                    session->mavlink_data_channel.Send(data_channel, [&](PRtcDataChannel channel) {
+                        (void)dataChannelSend(
                             channel,
                             TRUE,
                             frame.data(),
                             static_cast<UINT32>(frame.size())
                         );
-                        session->mavlink_diagnostics.SdkStatus(status);
-                        if (STATUS_FAILED(status)) { sdk.Fail(); send.Fail(); }
                     });
-                    if (!bound) send.Fail();
                 }
             );
             EmitMarker("TXING_MAVLINK_DATACHANNEL_OPEN", {{"peerId", session->peer_id}});
@@ -1176,7 +1185,6 @@ class RealKvsSession final : public KvsSession {
         if (session->mavlink_peer == nullptr) {
             return std::nullopt;
         }
-        auto control = session->mavlink_diagnostics.Track(MavlinkOperation::control);
         try {
             const std::string response = session->mavlink_peer->HandleControl(std::string(payload));
             if (const auto epoch = ExtractJsonRawField(response, "epoch")) {
@@ -1193,7 +1201,6 @@ class RealKvsSession final : public KvsSession {
             }
             return response;
         } catch (const std::exception& error) {
-            control.Fail();
             EmitMarker(
                 "TXING_MAVLINK_DATACHANNEL_ERROR",
                 {{"peerId", session->peer_id}, {"detail", error.what()}}
@@ -1210,14 +1217,12 @@ class RealKvsSession final : public KvsSession {
         if (session->mavlink_peer == nullptr || session->mavlink_epoch == 0) {
             return;
         }
-        auto uplink = session->mavlink_diagnostics.Track(MavlinkOperation::uplink);
         try {
             session->mavlink_peer->SendFrame(
                 std::vector<std::uint8_t>(data, data + len),
                 session->mavlink_epoch
             );
         } catch (const std::exception& error) {
-            uplink.Fail();
             EmitMarker(
                 "TXING_MAVLINK_DATACHANNEL_ERROR",
                 {{"peerId", session->peer_id}, {"detail", error.what()}}
@@ -1768,7 +1773,6 @@ class RealKvsSession final : public KvsSession {
             if (session->video_sender.joinable()) session->video_sender.join();
         }
         if (session_kind_ == KvsSessionKind::kMavlinkControl) {
-            EmitMavlinkDiagnostics(*session, true);
             CloseMavlinkDataChannel(session.get(), "MAVLink WebRTC peer session destroyed");
         } else if (session_kind_ == KvsSessionKind::kDataOnly) {
             session->application_writes.Close();
@@ -1820,7 +1824,7 @@ class RealKvsSession final : public KvsSession {
     }
 
     void RequestSignalingRecreate() {
-        signaling_connected_.store(false);
+        ObserveSignaling(SignalingEvent::offline);
         {
             std::lock_guard<std::mutex> lock(state_lock_);
             recreate_signaling_client_ = true;
@@ -1828,38 +1832,8 @@ class RealKvsSession final : public KvsSession {
         wake_condition_.notify_all();
     }
 
-    static void EmitMavlinkDiagnostics(const StreamingSession& session, bool final) noexcept {
-        try {
-            const auto line = session.mavlink_diagnostics.Line(final);
-            std::fprintf(stdout, "%s\n", line.c_str());
-            std::fflush(stdout);
-        } catch (...) {
-            // Diagnostic allocation/output failure must not change transport.
-        }
-    }
-
-    void ReportMavlinkDiagnostics() noexcept {
-        if (session_kind_ != KvsSessionKind::kMavlinkControl) return;
-        const auto now = MavlinkDiagnostics::NowMs();
-        if (now - last_mavlink_diagnostic_ms_ < 5000) return;
-        last_mavlink_diagnostic_ms_ = now;
-        try {
-            std::vector<std::shared_ptr<StreamingSession>> sessions;
-            {
-                std::lock_guard<std::mutex> lock(state_lock_);
-                for (const auto& item : sessions_by_peer_) {
-                    if (item.second) sessions.push_back(item.second);
-                }
-            }
-            for (const auto& session : sessions) EmitMavlinkDiagnostics(*session, false);
-        } catch (...) {
-            // No diagnostics are required for signaling/control to continue.
-        }
-    }
-
     void CleanupLoop() noexcept {
         while (true) {
-            ReportMavlinkDiagnostics();
             std::vector<std::shared_ptr<StreamingSession>> sessions_to_destroy;
             CollectTerminatedSessions(&sessions_to_destroy);
             for (const auto& session : sessions_to_destroy) {
@@ -1919,10 +1893,21 @@ class RealKvsSession final : public KvsSession {
         EmitMarker("TXING_KVS_ERROR", {{"detail", buffer.data()}});
     }
 
+    void ObserveSignaling(SignalingEvent event) noexcept {
+        std::lock_guard lock(health_lock_);
+        signaling_health_.Observe(event, SignalingHealth::Clock::now());
+    }
+
     static STATUS SignalingStateChanged(UINT64 custom_data, SIGNALING_CLIENT_STATE state) {
         auto* self = reinterpret_cast<RealKvsSession*>(custom_data);
         if (self != nullptr) {
-            self->signaling_connected_.store(state == SIGNALING_CLIENT_STATE_CONNECTED);
+            switch (state) {
+                case SIGNALING_CLIENT_STATE_CONNECTED: self->ObserveSignaling(SignalingEvent::connected); break;
+                case SIGNALING_CLIENT_STATE_GET_ICE_CONFIG: self->ObserveSignaling(SignalingEvent::ice_config); break;
+                case SIGNALING_CLIENT_STATE_READY: self->ObserveSignaling(SignalingEvent::ready); break;
+                case SIGNALING_CLIENT_STATE_CONNECTING: self->ObserveSignaling(SignalingEvent::connecting); break;
+                default: self->ObserveSignaling(SignalingEvent::offline); break;
+            }
         }
         return STATUS_SUCCESS;
     }
@@ -2060,7 +2045,6 @@ class RealKvsSession final : public KvsSession {
             return;
         }
         if (session->owner->session_kind_ == KvsSessionKind::kMavlinkControl) {
-            auto callback = session->mavlink_diagnostics.Track(MavlinkOperation::callback);
             if (is_binary) {
                 session->owner->DispatchMavlinkDataChannelFrame(session, message, message_len);
                 return;
@@ -2070,19 +2054,14 @@ class RealKvsSession final : public KvsSession {
             if (!response.has_value()) {
                 return;
             }
-            auto send = session->mavlink_diagnostics.Track(MavlinkOperation::reply);
-            const bool bound = session->mavlink_data_channel.Send(data_channel, [&](PRtcDataChannel channel) {
-                auto sdk = session->mavlink_diagnostics.Track(MavlinkOperation::sdk);
-                const auto status = dataChannelSend(
+            session->mavlink_data_channel.Send(data_channel, [&](PRtcDataChannel channel) {
+                (void)dataChannelSend(
                     channel,
                     FALSE,
                     reinterpret_cast<PBYTE>(const_cast<char*>(response->data())),
                     static_cast<UINT32>(response->size())
                 );
-                session->mavlink_diagnostics.SdkStatus(status);
-                if (STATUS_FAILED(status)) { sdk.Fail(); send.Fail(); }
             });
-            if (!bound) send.Fail();
             return;
         }
         if (is_binary) {
@@ -2167,7 +2146,9 @@ class RealKvsSession final : public KvsSession {
 
     PAwsCredentialProvider credential_provider_ = nullptr;
     SIGNALING_CLIENT_HANDLE signaling_client_handle_ = INVALID_SIGNALING_CLIENT_HANDLE_VALUE;
-    std::atomic_bool signaling_connected_{false};
+    std::mutex health_lock_;
+    SIGNALING_CLIENT_HANDLE metrics_handle_ = INVALID_SIGNALING_CLIENT_HANDLE_VALUE;
+    SignalingHealth signaling_health_;
     ChannelInfo channel_info_{};
     SignalingClientInfo client_info_{};
     SignalingClientCallbacks signaling_client_callbacks_{};
@@ -2177,7 +2158,6 @@ class RealKvsSession final : public KvsSession {
     bool recreate_signaling_client_ = false;
 
     std::thread cleanup_thread_;
-    std::uint64_t last_mavlink_diagnostic_ms_ = 0;
     std::mutex state_lock_;
     std::condition_variable wake_condition_;
     std::mutex signaling_client_lock_;

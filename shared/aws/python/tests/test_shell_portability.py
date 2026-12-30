@@ -15,7 +15,7 @@ DISALLOWED = [
     ("pipefail", re.compile(r"\bpipefail\b")),
     ("source command", re.compile(r"^\s*source\s+")),
     ("local command", re.compile(r"^\s*local(\s|$)")),
-    ("double-bracket test", re.compile(r"\[\[|\]\]")),
+    ("double-bracket test", re.compile(r"(?<!\S)\[\[(?=\s)|(?<!\S)\]\](?=$|[\s;])")),
     ("Bash regex test", re.compile(r"=~")),
     ("here string", re.compile(r"<<<")),
     ("process substitution", re.compile(r"<\s*<\(")),
@@ -61,6 +61,9 @@ class ShellPortabilityTest(unittest.TestCase):
             if "modules" in path.relative_to(REPO_ROOT).parts:
                 continue
             text = path.read_text(encoding="utf-8")
+            # A module can directly join its repository root with Just's path operator.
+            if 'repo := source_directory() / ".."' in text and 'export TMPDIR := repo / "tmp"' in text:
+                continue
             if 'tmp_dir := project_root + "/tmp"' not in text and 'tmp_dir := root_dir + "/tmp"' not in text:
                 failures.append(f"{path.relative_to(REPO_ROOT)}: missing repository tmp_dir")
             if "export TMPDIR := tmp_dir" not in text:
@@ -70,7 +73,7 @@ class ShellPortabilityTest(unittest.TestCase):
     def test_shell_scripts_and_justfiles_are_posix_sh_compatible(self) -> None:
         failures: list[str] = []
         for path in tracked_files():
-            if not path.exists() or not is_shell_surface(path):
+            if not path.is_file() or not is_shell_surface(path):
                 continue
             text = path.read_text(encoding="utf-8")
             for line_number, line in enumerate(text.splitlines(), start=1):

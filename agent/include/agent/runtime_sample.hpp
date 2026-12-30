@@ -3,6 +3,9 @@
 
 namespace txing::agent {
 std::string microvm_https_endpoint(const std::string& endpoint);
+// Return an empty binding unless the current isolated run needs a grant.
+std::string pending_mcp_binding(const ControllerSnapshot&, const std::string& thing, const std::string& sample,
+                                std::int64_t elapsed_ms);
 std::string safe_connection_diagnostic(const std::string& error);
 // A terminal runtime report can fence its current run even when device
 // lifecycle cannot be verified; it must never authorize an endpoint.

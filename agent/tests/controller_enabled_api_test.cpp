@@ -43,6 +43,7 @@ struct Fixture {
     Json shadow{R"({"version":1,"state":{"reported":{"lifecycle":{"state":"stopped"}}}})"};
     std::int64_t projection_version = 1, source_time = wall_ms() - 3600000;
     std::int64_t ingest_time = source_time;
+    std::string secret;
     bool active = false, agent_declared = true, agent_available = true, ambiguous = true, binding_conflict = true;
     bool reject_controller_schedule = true;
     unsigned launch_calls = 0, conflicts = 0, terminations = 0, conditional_writes = 0, schedule_calls = 0;
@@ -94,6 +95,13 @@ struct Fixture {
         if (request.GetContentBody()) {
             request.GetContentBody()->clear(); request.GetContentBody()->seekg(0);
             std::ostringstream stream; stream << request.GetContentBody()->rdbuf(); body = stream.str();
+        }
+        if (request.GetUri().GetAuthority().find("secretsmanager") != Aws::String::npos) {
+            Json wire(Aws::String(body.c_str()));
+            require(method == HttpMethod::HTTP_POST && wire.View().GetString("SecretId") == "tbot-test" &&
+                    wire.View().GetString("VersionStage") == "AWSCURRENT", "credential lookup scope");
+            if (secret.empty()) return {HttpResponseCode::FORBIDDEN, "{}"};
+            return {HttpResponseCode::OK, secret};
         }
         if (path.rfind("/schedules/", 0) == 0) {
             if (method == HttpMethod::HTTP_DELETE) return {HttpResponseCode::OK, "{}"};
@@ -229,6 +237,19 @@ void run(Fixture& fixture) {
     Aws::Client::ClientConfiguration client(Aws::Client::ClientConfigurationInitValues{true});
     client.region = "eu-central-1";
     client.retryStrategy = Aws::MakeShared<Aws::Client::DefaultRetryStrategy>("enabled-fixture", 0);
+    fixture.secret = R"({"Name":"tbot-test","SecretString":"sk-synthetic"})";
+    require(read_device_key("tbot-test", credentials, client) == "sk-synthetic", "per-device key");
+    for (const char* response : {"", R"({"Name":"tbot-other","SecretString":"sk-synthetic"})",
+                                R"({"Name":"tbot-test","SecretString":"sk-synthetic extra"})",
+                                R"({"Name":"tbot-test"})"}) {
+        fixture.secret = response;
+        bool rejected = false;
+        try { (void)read_device_key("tbot-test", credentials, client); }
+        catch (const std::runtime_error& error) {
+            rejected = std::string(error.what()).find("sk-synthetic") == std::string::npos;
+        }
+        require(rejected, "invalid, missing or mismatched key accepted or leaked");
+    }
     ControllerConfig config{{"arn:aws:lambda:eu-central-1:123456789012:microvm-image:agent", "1", "role", "logs", "eu-central-1"}, "1.0.0", 180,
         {"run-group", "schedule-role", "controller-function", "witness-function", "failure-queue"}};
     const auto invoke = [&](const char* event) {

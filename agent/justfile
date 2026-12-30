@@ -3,7 +3,8 @@ set quiet := true
 
 agent_dir := source_directory()
 project_root := canonicalize(agent_dir + "/..")
-export TMPDIR := project_root + "/tmp"
+tmp_dir := project_root + "/tmp"
+export TMPDIR := tmp_dir
 export UV_CACHE_DIR := project_root + "/tmp/uv-cache"
 
 # Build/cache the same C++ application used on macOS and Linux ARM64.
@@ -81,51 +82,12 @@ test: build
     mkdir -p "{{project_root}}/tmp"
     uv run --no-project --with 'jsonschema>=4.18,<5' python -m unittest discover -s "{{agent_dir}}/tests" -v
 
-# Explicit live device/harness check; active reads require the extra flag.
-[positional-arguments]
-conversation-live-test thing_id *args: build
-    #!/bin/sh
-    set -eu
-    thing_id=$1
-    shift
-    ca_path=$(just --justfile "{{project_root}}/justfile" agent::trust)
-    exec "{{project_root}}/tmp/agent-build/agent-conversation-live-tests" "$thing_id" eu-central-1 "$ca_path" "$@"
-
-# Real harness and C++ conversation path with fabricated tool results only.
-[positional-arguments]
-conversation-synthetic-test *args: build
-    #!/bin/sh
-    set -eu
-    ca_path=$(just --justfile "{{project_root}}/justfile" agent::trust)
-    exec "{{project_root}}/tmp/agent-build/agent-conversation-live-tests" --synthetic eu-central-1 "$ca_path" "$@"
-
-# Compare Bedrock models with fabricated tool results and no vehicle connection.
-[positional-arguments]
-model-comparison *args: build
-    #!/bin/sh
-    set -eu
-    ca_path=$(just --justfile "{{project_root}}/justfile" agent::trust)
-    exec uv run --project "{{project_root}}/shared/aws/python" python "{{agent_dir}}/tests/model_comparison/model_comparison.py" --ca "$ca_path" "$@"
-
-# Prepare a source-only disposable probe image context.
-probe-package:
-    just --justfile "{{project_root}}/justfile" agent::_image-package probe
-
 # Prepare the production image context with mandatory assignment verification.
 cloud-package:
-    just --justfile "{{project_root}}/justfile" agent::_image-package cloud
-
-[private]
-[positional-arguments]
-_image-package kind:
     #!/bin/sh
     set -eu
     cd "{{project_root}}"
-    case "$1" in
-        probe|cloud) kind="$1" ;;
-        *) echo "Invalid image package kind" >&2; exit 1 ;;
-    esac
-    package_dir="$TMPDIR/agent-$kind-package"
+    package_dir="$TMPDIR/agent-cloud-package"
     mkdir -p "$package_dir"
     just --justfile "{{project_root}}/justfile" agent::trust >/dev/null
     # Package the working tree, including local renames and untracked sources.
@@ -134,10 +96,15 @@ _image-package kind:
         ':(glob)agent/include/agent/*.hpp' ':(glob)agent/src/*.cpp' \
         ':(glob)agent/cmake/*.cmake' ':(glob)agent/cmake/*.patch' \
         ':(glob)agent/tests/**/*.cpp' ':(glob)agent/tests/test_*.py' \
-        agent/probe/CMakeLists.txt agent/probe/Dockerfile \
-        agent/probe/hooks.json agent/probe/stack.yaml agent/cloud/Dockerfile agent/cloud/Release.Dockerfile agent/stack.yaml \
+        agent/cloud/native/CMakeLists.txt agent/tests/read_tools.hpp \
+        agent/cloud/hooks.json agent/cloud/Dockerfile agent/cloud/Release.Dockerfile agent/stack.yaml \
+        agent/cloud/mcp/passive_startup.py agent/cloud/mcp/https_mcp.py agent/cloud/mcp/simulator.py \
+        agent/tests/mcp_telemetry/passive_backend_smoke.py agent/tests/mcp_telemetry/https_backend_smoke.py \
+        agent/tests/mcp_telemetry/simulator_smoke.py \
         release/versions/agent docs/history/acceptance/agent-physical-acceptance.md \
-        devices/common/kvs/sdk.commit devices/common/kvs/live_signaling.hpp ':(glob)devices/common/kvs/cmake/*.cmake' \
+        devices/common/kvs/sdk.commit devices/common/kvs/live_signaling.hpp \
+        ':(glob)devices/common/kvs/cmake/*.cmake' \
+        devices/common/kvs/patches/ice-batch.patch devices/common/kvs/patches/no-profile-logs.patch \
         devices/common/kvs/patches/sctp-heartbeat.patch \
         devices/common/board/kvs_master/include/kvs_master/serialized_data_channel.hpp \
         ':(glob)devices/common/board/mavlink/include/**/*.h' \
@@ -156,7 +123,7 @@ _image-package kind:
     git status --short > "$package_dir/source-status.txt"
     # BSD tar otherwise emits AppleDouble metadata outside the source allowlist.
     COPYFILE_DISABLE=1 tar -cf "$package_dir/source.tar" -T "$package_dir/source-files.txt"
-    cp "{{agent_dir}}/$kind/Dockerfile" "$package_dir/Dockerfile"
+    cp "{{agent_dir}}/cloud/Dockerfile" "$package_dir/Dockerfile"
     cp "$TMPDIR/agent-trust/aws-roots.pem" "$package_dir/aws-roots.pem"
     cd "$package_dir"
     build_id=$(cat build-id.txt)
@@ -268,7 +235,7 @@ release-package: cloud-package
         cp "$TMPDIR/agent-cloud-package/$file" "$source_dir/"
     done
     cp agent/cloud/Release.Dockerfile "$source_dir/Release.Dockerfile"
-    cp agent/probe/hooks.json agent/stack.yaml "$source_dir/"
+    cp agent/cloud/hooks.json agent/stack.yaml "$source_dir/"
     cp docs/history/acceptance/agent-physical-acceptance.md "$source_dir/physical-acceptance.md"
     sed -n 's/^FROM \([^ ]*@sha256:[a-f0-9]*\).*/\1/p' agent/cloud/Release.Dockerfile > "$source_dir/container-base.txt"
     test "$(wc -l < "$source_dir/container-base.txt" | tr -d ' ')" = 1

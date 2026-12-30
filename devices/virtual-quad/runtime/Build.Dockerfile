@@ -105,17 +105,3 @@ RUN LD_LIBRARY_PATH=/var/task/quad/lib /tmp/srtp-test \
 
 FROM scratch AS lambda-payload
 COPY --from=lambda-verify /var/task/quad/ /quad/
-
-FROM native-build AS local-live-build
-RUN cmake --build /build --target virtual-quad-local-live --parallel "${BUILD_JOBS}"
-
-FROM lambda-runtime AS local-live
-COPY --from=local-live-build /build/virtual-quad-local-live /stage/quad/bin/virtual-quad-media
-RUN patchelf --set-interpreter /var/task/quad/lib/ld-linux-aarch64.so.1 /stage/quad/bin/virtual-quad-media \
-    && mkdir -p /var/task && mv /stage/quad /var/task/quad
-ENV TXING_QUAD_ROOT=/var/task/quad \
-    LD_LIBRARY_PATH=/var/task/quad/lib \
-    GST_PLUGIN_SYSTEM_PATH_1_0=/var/task/quad/plugins \
-    GST_REGISTRY_FORK=no \
-    QUAD_LOCAL_LIVE_DIR=/local-live
-ENTRYPOINT ["/var/task/quad/bin/virtual-quad-supervisor", "smoke"]

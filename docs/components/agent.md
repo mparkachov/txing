@@ -1,16 +1,11 @@
 # Agent
 
-The agent is the AI counterpart of Office. It receives telemetry and encoded
-video and exposes authorized actions to an interchangeable operator. The
-current operator forwards MAVLink to QGroundControl and counts video frames.
-One C++ runtime runs on macOS and Linux ARM64 Lambda MicroVMs. TBot and
-virtual quad support observation and explicit manual MAVLink control.
-Cloud operation can start automatically when a device is ready and the operator
-has enabled launches.
-
-The current implementation provides observation, manual control, and fixed
-Office chat replies on cloud runs. Model
-inference, video decoding and autonomous motion are outside its scope.
+The hosted C++ agent manages one GPT-Live-1.2 session per verified TBot or
+virtual-quad assignment. It serves authenticated Office chat, brokers camera
+signaling and exposes the device's supported MAVLink tools. The device sends
+H.264 directly to Live. The same binary also supports standalone foreground
+observation and manual QGroundControl on macOS.
+[Conversation architecture and diagrams](../agent-conversation-architecture.md)
 
 ## Runtime responsibilities
 
@@ -34,11 +29,6 @@ bounded peer recovery. HTTP/WebSocket support uses libwebsockets.
 Transport receives explicit channel, region, media/data role, and data-channel
 label. It neither derives TBot names nor parses MAVLink nor manages cloud runs.
 Diagnostics retain SDK errors and operation context while excluding secrets.
-Native transport diagnostics sample SDK ICE packet/byte/consent counters and
-adapter counts of successful SDK sends and receive callbacks every five seconds
-while connected, and once before teardown. Numeric sample time and the generated
-peer identity correlate with board logs. Samples omit addresses, labels, peer
-payloads and authentication material.
 
 ### Operator interface
 
@@ -78,8 +68,10 @@ does not establish support. Rig and witness remain lifecycle authorities.
 
 The agent polls lifecycle every two seconds and stops after fifteen seconds
 without authoritative verification. Video and MAVLink recover independently.
-Returning from REDCON 1 to 2 closes video and retains the MAVLink peer.
-On virtual quad, the agent releases its control lease at that transition.
+Returning from REDCON 1 to 2 closes a foreground video viewer and retains
+the MAVLink peer. Hosted runs never subscribe to board video. The device
+pauses H.264 on its independent Live peer. Virtual quad releases its flight
+lease when it loses REDCON 1.
 Fifteen seconds without a valid
 MAVLink telemetry frame triggers bounded peer recovery. The runtime measures
 receipt per peer generation, releases authority and fences queued sends before
@@ -98,28 +90,9 @@ identity change and session shutdown clear the snapshot, and retired callbacks
 cannot repopulate it. This internal snapshot does not itself enable chat tools
 or send any MAVLink traffic.
 
-The native lookup interface can inspect typed fields from those observations.
-It applies a two-second position window and a 2.5-second heartbeat window to
-virtual quad, and leaves TBot position unavailable until its reporting cadence
-is qualified. Available latitude and longitude evidence includes both the raw
-MAVLink integer and its conversion to degrees. Parameter lookups require a
-separate conversation grant. They
-request a free lease without takeover and release the lease after the lookup;
-they do not share an existing manual-control lease. The only parameter-tool
-uplinks are `PARAM_REQUEST_LIST` and `PARAM_REQUEST_READ`. A download is bounded
-and reports partial or inconsistent inventories; searches reuse the current
-peer's completed name inventory, while named reads request a new value. The
-agent matches replies to the selected system, component and parameter, and
-discards evidence after peer or vehicle identity replacement. MAVLink does not
-attach a transaction ID to a parameter response, so matching also relies on
-the response arriving after the request. Integer decoding uses a reported,
-unambiguous bytewise or C-cast capability. When neither is advertised, a live
-ArduPilot heartbeat permits the documented C-cast compatibility fallback,
-marked `c_cast_ardupilot` in the evidence. Conflicting flags or an unidentified
-autopilot leave the encoding unknown. [MAVLink parameter implementations](https://mavlink.io/en/services/parameter.html#implementations)
-The returned values carry their source and receipt time. The existing lease
-release behavior still applies: the board requests neutral, Hold and disarm,
-while virtual quad starts landing on authority loss. [Board lease contract](../contracts/board-mavlink.md#office-operation-and-safety-semantics) · [Virtual quad operation](../../devices/virtual-quad/README.md)
+The agent validates model status answers against the current peer's
+ArduPilot heartbeat. Copter and Rover mode codes have separate mappings.
+It rejects missing, stale or mismatched evidence. [Office chat](#office-chat)
 
 ### Control authority
 
@@ -212,623 +185,14 @@ The agent rejects malformed, truncated and excessive datagrams in full.
 The native command uses the existing board services and AWS IoT/KVS resources.
 End foreground sessions by the [fifty-minute ceiling](#session-duration).
 
-### Virtual-quad passive MCP qualification
-
-This local check qualifies the standalone Luna Responses path for
-[#237](https://github.com/mparkachov/txing/issues/237).
-
-#### OpenAI Platform setup
-
-1. In the OpenAI Platform organization selector, choose **Txing**. As an
-   organization owner, open the project selector and choose **Create
-   project**. Name it `Virtual Quad PoC`. Choose **Global** under **Data and
-   Inference Residency** if your data policy allows it. The probe calls the
-   global `api.openai.com` endpoint.
-   [OpenAI project setup](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform)
-2. In Txing's **Settings → Organization → Billing**, set up API billing if
-   the organization has no available balance. For prepaid billing, choose
-   **Add payment details** and buy the initial credits. Review **Use
-   auto-reload** before confirming. In the PoC project's **Limits → Model
-   usage**, confirm `gpt-6-luna` is allowed. Luna requires a paid API tier.
-   [API billing](https://platform.openai.com/account/billing) ·
-   [Prepaid billing setup](https://help.openai.com/en/articles/8264644-setting-up-and-managing-prepaid-api-billing) ·
-   [Luna availability](https://developers.openai.com/api/docs/models/gpt-6-luna#rate-limits)
-3. In **Settings → Organization → Data controls**, keep input and output
-   sharing disabled for the PoC project. For **API call logging**, the
-   new-organization default **Enabled per call** works with the probe's
-   `store: false`. Standard abuse-monitoring retention can still apply.
-   Confirm the project's effective retention settings before sending simulator
-   telemetry. Luna receives the full `get_status` result, which may include
-   simulated position. The local report contains only the qualification results.
-   [Data sharing settings](https://platform.openai.com/settings/organization/data-controls/sharing) ·
-   [API data controls](https://developers.openai.com/api/docs/guides/your-data)
-4. In **Settings → Organization → Tunnels**, create a tunnel named
-   `Virtual Quad Telemetry`. Associate it with the **Txing** Platform
-   organization, which also owns the Responses project. Copy the `tunnel_…`
-   identifier for `TXING_MCP_TUNNEL_ID`. Creating the tunnel requires Tunnels
-   **Read** and **Manage**. If the creation control is missing after you
-   verify the organization and permissions, check Secure MCP Tunnel
-   availability with OpenAI Support.
-   [Tunnel settings](https://platform.openai.com/settings/organization/tunnels) ·
-   [Tunnel permissions and associations](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels#permissions-and-access) ·
-   [OpenAI Support](https://help.openai.com/en/articles/6614161-how-can-i-contact-support)
-5. In **Settings → Organization → API keys**, create a **Restricted** runtime
-   key named `Virtual Quad Tunnel Runtime`. Grant Tunnels **Read** and **Use**.
-   The signed-in identity creating the key also needs those permissions for
-   the tunnel. Save the secret locally for `CONTROL_PLANE_API_KEY`.
-   [Runtime API keys](https://platform.openai.com/settings/organization/api-keys) ·
-   [Runtime key permissions](https://github.com/openai/tunnel-client/blob/v0.0.23/docs/permissions.md#creating-keys)
-6. In the **Virtual Quad PoC** project's **API Keys**, choose **Create new
-   secret key**. For this operator-run probe, select **You** as the owner and
-   name the key `Virtual Quad Responses Probe`. Choose **Restricted** and
-   grant **Write** for **Responses API** (`api.responses.write`). Save this
-   separate secret locally for `OPENAI_API_KEY`.
-   [Project key setup](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform) ·
-   [Responses write scope](https://developers.openai.com/api/docs/guides/terraform/service-accounts#create-a-scoped-api-key)
-
-#### Run the qualification
-
-Build the Linux ARM64 test image with Apple Container. The image contains
-`mavlink-mcp` 0.1.4 and `tunnel-client` v0.0.23. Run each attempt in a fresh
-container with `--rm`.
-
-```sh
-mkdir -p tmp/mcp-telemetry-image
-container build --platform linux/arm64 --file agent/tests/mcp_telemetry/Dockerfile \
-  --tag txing-mcp-telemetry:237 tmp/mcp-telemetry-image
-```
-
-Export `TXING_MCP_TUNNEL_ID` in both terminals. Export the runtime key as
-`CONTROL_PLANE_API_KEY` in the tunnel terminal and the project key as
-`OPENAI_API_KEY` in the probe terminal. Keep secrets in local credential
-storage and out of shell history, image builds, repository files, and shared
-output. [Tunnel client release](https://github.com/openai/tunnel-client/releases/tag/v0.0.23) ·
-[MAVLink MCP package](https://pypi.org/project/mavlink-mcp/0.1.4/)
-
-Start the fake-backend tunnel in the foreground. The MCP child uses a clean
-environment. The container needs outbound HTTPS to OpenAI. Leave tracing off.
-
-```sh
-container run --rm -e CONTROL_PLANE_API_KEY \
-  -e "CONTROL_PLANE_TUNNEL_ID=$TXING_MCP_TUNNEL_ID" txing-mcp-telemetry:237
-```
-
-In the probe terminal, run from the repository root after the tunnel is
-ready. The probe requests only `get_status` with automatic approval and
-`store: false`. It checks actual tool discovery, execution and agreement
-between the tool result and the model's answer. Its report contains verdicts,
-timing and token counts when present.
-
-```sh
-python3 -B agent/tests/mcp_telemetry/mcp_telemetry_probe.py fake
-```
-
-After a passing fake result, stop that tunnel. Start the operator-managed
-virtual quad through Office and leave it disarmed in **View only**. Wait for
-fresh MAVLink in **Debug → ArduPilot / MAVLink**. Run the existing native
-observer with the default ports. Reserve UDP port 14550 for the MCP server.
-Keep the agent diagnostics in a private local scratch file.
-
-```sh
-umask 077
-mkdir -p tmp
-just agent::run virtual-quad-1knemq --region eu-central-1 2>tmp/mcp-telemetry-agent.log
-```
-
-Restart the tunnel with the simulator backend. Publish UDP 14550 on the Mac's
-loopback so the native agent's existing destination reaches the MCP server
-inside the container. Keep the MCP server in its default observation mode.
-
-```sh
-container run --rm -p 127.0.0.1:14550:14550/udp -e CONTROL_PLANE_API_KEY \
-  -e "CONTROL_PLANE_TUNNEL_ID=$TXING_MCP_TUNNEL_ID" txing-mcp-telemetry:237 \
-  'env -i PATH=/usr/local/bin:/usr/bin:/bin mavlink-mcp --transport stdio --backend ardupilot --conn udpin:0.0.0.0:14550'
-```
-
-Read armed state and flight mode from Office's independent MAVLink peer just
-before the probe. Substitute the current values for the examples below.
-Immediately after the result, confirm Office still has fresh MAVLink and
-the same values and simulator session. Discard the comparison if the source
-or either value changed. This checks agreement with a current independent
-observer over the turn, without establishing the age of an individual
-MCP sample.
-
-```sh
-python3 -B agent/tests/mcp_telemetry/mcp_telemetry_probe.py virtual-quad \
-  --observer-armed false --observer-mode Stabilize
-```
-
-Stop the tunnel and foreground agent. Check every telemetry peer's final SDK
-counters for `dcSent=0`, `dcBinarySent=0` and `dcSendFailures=0`. Require a
-peer with a captured stop sample and `dcBinaryReceived>0` as evidence that the
-observer received MAVLink. The zero-send counters cover both lease requests
-and uplink frames from this process. Then stop the simulator in Office.
-
-```sh
-rg '^sdk counters stream=telemetry .*phase=stop ' tmp/mcp-telemetry-agent.log
-```
-
-Record the tool versions, verdicts, timings, any failures, the independent
-comparison, and the zero-send evidence in #237. Retain sanitized results and
-remove the scratch log once its evidence is recorded.
-
-#### Native GPT-Live telemetry qualification
-
-For [#238](https://github.com/mparkachov/txing/issues/238), use the same project
-and tunnel. Give the project's `OPENAI_API_KEY` **Live API Write** permission
-in addition to the Responses permission used for the standalone probe. In the
-project's model limits, confirm `gpt-live-1.2` and the selected backend are
-allowed. Export
-`OPENAI_API_KEY` and `TXING_MCP_TUNNEL_ID` in the agent terminal. The tunnel
-container uses its separate runtime key. Keep the project's data settings
-verified before sharing simulator telemetry.
-[Live session API](https://developers.openai.com/api/reference/resources/live/methods/create) ·
-[WebRTC guide](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live)
-
-Build the passive container target for simulator-backed Live tests. This uses
-the pinned MCP server and skips its active stream and fence requests on first
-use. A synthetic heartbeat check verifies that `get_status` works without
-sending UDP messages back to the source.
-
-```sh
-mkdir -p tmp/mcp-telemetry-image
-cp agent/tests/mcp_telemetry/passive_startup.py \
-  agent/tests/mcp_telemetry/passive_backend_smoke.py tmp/mcp-telemetry-image/
-container build --platform linux/arm64 --target passive \
-  --file agent/tests/mcp_telemetry/Dockerfile \
-  --tag txing-mcp-telemetry:238 tmp/mcp-telemetry-image
-```
-
-Start the registered virtual quad in observation mode. Use the fake tunnel
-above for a synthetic provider check. For a simulator-backed attempt, start
-the simulator tunnel with the same UDP mapping and backend arguments and the
-`txing-mcp-telemetry:238` image. The native agent supplies telemetry and opens
-the Live session in one process.
-
-```sh
-umask 077
-mkdir -p tmp
-just agent::run virtual-quad-1knemq --region eu-central-1 --live-poc telemetry \
-  2>tmp/live-poc-agent.log
-```
-
-Luna is the default backend. To select Astra for a separate attempt, add
-`--live-poc-model astra`. Restart the tunnel container between attempts so the
-MCP server starts with fresh state. The agent waits for a verified simulation
-and a current MAVLink heartbeat before creating the Live session. It sends
-Opus silence and a fixed typed status question. The Live data channel uses a
-five-second SCTP heartbeat interval during idle periods. The probe disables session
-storage and audio forwarding to Responses and rejects manual control, local
-chat, and cloud attachment. The camera check is tracked in #239.
-
-A passing run emits `live-poc outcome=pass`. The probe checks the discovered
-tool, a successful `get_status` from the selected backend, and agreement
-between the tool status and Live's spoken transcript. If the spoken status
-is missing or unclear after Responses completes, the probe prompts Live
-once to say the verified armed state and mode. It still requires a matching
-transcript. It reports booleans,
-elapsed time and usage when supplied. API and MCP errors, a missing or
-mismatched answer, and unconfirmed session finalization produce a nonzero
-exit. The attempt ends within two minutes and discards results after telemetry
-loss or simulator replacement. For failure qualification, stop the tunnel
-and stop the simulator in separate attempts. Confirm that each failure is
-reported and the probe terminates without a verified answer.
-[Live delegation events](https://developers.openai.com/api/docs/guides/live-delegation)
-
-Keep the diagnostic log private. Record the verdict and the same telemetry
-shutdown counters used for the standalone check.
-
-```sh
-rg 'live-poc outcome=|sdk counters stream=telemetry .*phase=stop ' tmp/live-poc-agent.log
-```
-
-Stop the tunnel and simulator after qualification.
-
-#### Headless GPT-Live camera qualification
-
-For [#239](https://github.com/mparkachov/txing/issues/239), use the same passive
-tunnel, simulator and project. In Office View only, identify the prominent
-stationary landmark nearest the center of the camera view. Choose a short
-phrase with at least two words that identifies a visible attribute and object.
-Close Office before the positive run and leave the simulator running. Enter
-the phrase when `read`
-waits for input. The probe uses this phrase locally to corroborate the answer.
-
-```sh
-umask 077
-mkdir -p tmp
-read -r landmark
-just agent::run virtual-quad-1knemq --region eu-central-1 --live-poc video \
-  --live-poc-landmark "$landmark" 2>tmp/live-poc-video-agent.log
-```
-
-The probe waits for a current MAVLink heartbeat and a decodable camera stream.
-It negotiates a send-only H.264 track on the same connection as Opus and the
-Live event channel. A bounded worker forwards Annex B access units, translates
-the 90 kHz source clock, and resumes at an IDR with SPS and PPS after a dropped
-frame or a source change. The probe sends the camera feed and encoded silence.
-The session instructions ask GPT-Live to initiate a single delegation when the
-scene is stable. Live can include sampled frames in that delegation. The
-local corroboration phrase stays out of the session request.
-[Live video over WebRTC](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live)
-· [Visual delegation](https://developers.openai.com/api/docs/guides/live-delegation#add-images-and-visual-context)
-
-The positive verdict requires `reason=verified_visual_status`, `sceneMatches=1`,
-`backendStatusMatches=1`, and a close acknowledgement. Luna must describe the
-landmark and complete `get_status` in the same delegation. The probe checks
-Luna's answer directly against the local landmark and the tool's status. Use
-the final telemetry counters to confirm zero upstream sends. The scene check
-permits an extra orientation word when the reference omits orientation. If
-the scene check fails, the probe can show the backend's short normalized
-landmark claim on the local terminal. The captured log records the match result.
-
-Restart the tunnel between attempts. For the camera-withheld comparison, run
-the video mode with `--live-poc-withhold-camera` in place of `--live-poc-landmark`
-and its phrase. The native camera must still be ready. The probe negotiates the
-video track and withholds frames for the entire fresh session. The expected
-verdict is `reason=verified_camera_unavailable`, `videoSent=0`,
-`cameraUnavailable=1`, and a close acknowledgement.
-
-In separate fresh video attempts, stop the tunnel after
-`live-poc visual delegation started` and stop the simulator after
-`live-poc camera forwarding active`. The failure verdict must leave the answer
-unverified. Camera or telemetry loss, simulator replacement, expiry, and
-operator exit stop forwarding and close the attempt. Each attempt is capped at
-two minutes. Record the numeric media and telemetry counters, outcome, timing,
-and usage where reported. Keep the local log private and retain only sanitized
-evidence in the issue.
-
-##### Direct simulator media
-
-Run the [local direct Live check](#local-direct-live-check) from the working
-tree before deploying the Lambda candidate.
-
-For [#241](https://github.com/mparkachov/txing/issues/241), use the isolated
-[simulator Lambda qualification stack](../../devices/virtual-quad/README.md#qualify-direct-live-media).
-The agent connects to its dedicated `-live-signaling` data channel alongside
-the existing passive MAVLink observer. The simulator offers H.264 and Opus to
-Live. The agent exchanges SDP, uses the Live sideband for events and close,
-and supplies `get_status` through the same passive tunnel. The two-minute
-attempt is tied to the verified simulator activation. The signaling connection
-renews a short sender lease while media is live.
-[Live sideband](https://developers.openai.com/api/reference/resources/live/sideband-websocket)
-
-Start the passive MCP tunnel for a fresh attempt and run the headless check
-against the qualification Thing with `--live-poc-media direct`.
-
-```sh
-umask 077
-mkdir -p tmp
-read -r landmark
-just agent::run virtual-quad-qualification192 --region eu-central-1 --live-poc video \
-  --live-poc-media direct --live-poc-landmark "$landmark" 2>tmp/live-poc-direct-agent.log
-```
-
-Use the same landmark and tool verification as the relay baseline. Record the
-simulator's `videoSent`, `videoKeyframes`, `simulatorLocalIce` and
-`simulatorRemoteIce` fields, alongside `media=direct`, `agentVideoFrames=0`,
-and the final upstream MAVLink counters. The camera-withheld attempt uses
-`--live-poc-withhold-camera` in place of `--live-poc-landmark` and its phrase.
-It should report `videoSent=0` and `cameraUnavailable=1`. Keep Office closed
-for the positive check. Terminate the tunnel and stop the simulator in separate
-attempts. For the signaling-loss check, add `--live-poc-interrupt-signaling`
-to the direct landmark command. The probe drops the dedicated signaling peer
-as soon as Live delegates, leaving the simulator's sender lease to expire.
-Confirm that each failure ends without accepting a status for the lost attempt.
-Explicitly select `--live-poc-media relay` for a baseline rerun.
-
-For the [Astra compatibility check](https://github.com/mparkachov/txing/issues/240),
-verify Astra project access with synthetic text, then use the same direct
-command with `--live-poc-model astra` in a fresh tunnel and Live session. Use
-the same isolated simulator configuration, fixed prompt, local landmark
-phrase, and read-only `get_status` tool as the Luna run. Before and after the
-headless runs, check the scene and MAVLink status in Office View only. The
-foreground probe displays the verified armed state and mode on the local
-terminal after a successful close, separate from the captured log. Compare
-them with Office on the same simulator activation. Record the two results
-and any failed attempts as qualification evidence for that scenario.
-
-###### Local direct Live check
-
-Run from the repository root on Apple Silicon with Apple Container active.
-Build the local SITL image and Mac test executable from the working tree
-before starting the tunnel. Rebuild when changing either runtime.
-
-```sh
-just virtual-quad::local-live-build
-```
-
-The run recipe starts a disposable simulator from the built image.
-The simulator renders and encodes the camera through its usual media worker
-and sends H.264 and Opus directly to GPT-Live. The Mac agent's test executable
-runs the same Live session exchange, sideband, and Luna delegation. A private
-bind mount carries SDP and a passive copy of the simulator's heartbeat. The
-agent sends the heartbeat to the same read-only MCP backend over loopback UDP
-14560. The recipe removes the simulator and signaling files on exit. This
-checks the Live media route from the local container. The isolated Lambda run
-qualifies KVS signaling and Lambda network connectivity.
-
-Start a fresh passive tunnel in one terminal with the already built
-`txing-mcp-telemetry:238` image and the existing tunnel environment.
-
-```sh
-container run --rm -p 127.0.0.1:14560:14550/udp -e CONTROL_PLANE_API_KEY \
-  -e "CONTROL_PLANE_TUNNEL_ID=$TXING_MCP_TUNNEL_ID" txing-mcp-telemetry:238 \
-  'env -i PATH=/usr/local/bin:/usr/bin:/bin mavlink-mcp --transport stdio --backend ardupilot --conn udpin:0.0.0.0:14550'
-```
-
-In the agent terminal with `OPENAI_API_KEY` and `TXING_MCP_TUNNEL_ID` set, run
-the camera-withheld check first. Keep Office closed for the visual run.
-
-```sh
-just virtual-quad::local-live --withhold-camera
-```
-
-Restart the tunnel before the visual attempt and pass the independently
-observed landmark phrase in place of `--withhold-camera`, for example
-`'orange rectangular'` for the previously corroborated default scene.
-Expect `media=direct`, `agentVideoFrames=0`, and `finalized=1` in both runs.
-For the camera-withheld run, verify `videoSent=0` and `cameraUnavailable=1`.
-For the visual run, verify `videoSent>0`, `sceneMatches=1`, `getStatus=1`,
-and `backendStatusMatches=1`.
-
-### Local Office chat
-
-To test the checked-out agent and Office without publishing an agent release,
-start the device at REDCON 2 or 1 and run:
-
-```sh
-just agent::run <registered-device-id> --region eu-central-1 --local-chat
-```
-
-Start Office with `just office::dev`, open the same device at
-`http://localhost:5173/`, open **Debug**, and select **Use local agent** in the
-Agent panel beside the MAVLink diagnostics.
-The selection is available only in the local development server. The local
-agent listens for signaling on `127.0.0.1:8765`, accepts only the Office
-development origins on port 5173, and uses a fresh local run identity. The
-conversation uses the same WebRTC data channel, Cognito access-token validation,
-harness, evidence checks, and per-conversation parameter grant as the cloud
-agent. It does not publish an agent shadow or claim the cloud run. Device
-telemetry and the harness still use AWS, and the local AWS credentials must
-have the required device, SSM, Cognito configuration, and harness permissions.
-The harness privacy confirmation must be enabled. Local execution is bounded
-by the device lifecycle and a 50-minute maximum; Ctrl-C stops it. Parameter
-queries are disabled by default, and releasing their lease can stop or land a
-vehicle. Switch back to **Use cloud agent** to return to the assigned cloud run.
-
-For a repeatable live check without entering messages in Office, run:
-
-```sh
-just agent::conversation-live-test <registered-device-id>
-```
-
-The runner starts an isolated local agent and a real WebRTC test peer with an
-in-process test identity. It exercises the production conversation, device
-session, and configured harness; it does not use or replace Office's Cognito
-session. It reports elapsed time, telemetry-message counts, tool counts, and
-pass/fail without printing questions, answers, coordinates, parameter names,
-or values. Telemetry counts indicate progress during each turn; they do not
-prove uninterrupted traffic or exercise the QGroundControl UI. A position question
-and follow-up are checked for numeric agreement with cited telemetry and an
-independent MAVLink sample received near the turn. Matching values and source IDs
-do not prove that the two sessions received the same packet. To include a real parameter lookup,
-explicitly add `--active-reads`; the runner compares its source, type and value
-with an independent MAVLink observation and checks the value in the reply.
-These conservative checks may reject valid wording and cannot verify every
-model claim. The unhinted parameter check also screens the selected name against
-a narrow set of ArduPilot serial-link and stream-rate name families; that
-screen rejects some potentially valid choices and does not prove relevance.
-Review the model's answer and parameter meaning separately. A parameter lookup
-can acquire a control lease; releasing the lease can stop or land the vehicle.
-The live test uses AWS and is not part of CTest.
-
-For `HEARTBEAT.base_mode`, the telemetry tool includes an `armed` boolean
-derived from the MAVLink safety-armed bit alongside the raw value. This gives
-the model an explicit interpretation; it does not guarantee that its prose
-agrees with the evidence.
-For qualified `GLOBAL_POSITION_INT` latitude and longitude, the tool also
-includes signed degrees and a hemisphere derived from the raw coordinate;
-zero is reported as the equator or prime meridian. These fields do not verify
-the model's answer. Parameter search returns names rather than descriptions,
-so a returned match does not establish that it is relevant to the question.
-Its tool guidance suggests general communication-related search terms such as
-serial, port, stream and rate; the model still selects searches and reads.
-An unqualified position lookup includes the reason the source is unavailable
-for a current-position answer; it does not expose a coordinate from that source.
-When that result is cited, Office displays the qualification reason alongside
-the model's reply, including when the model uses more general wording.
-
-For position, the runner also accepts a conservative unavailable explanation
-when its observed position samples changed during the turn. It reports this
-separately from a numerical match; its wording check cannot prove the whole
-reply is supported.
-Use `--position-only` to run just the position check without active reads.
-Use `--discovery-only` to run the passive discovery question alone.
-Use `--armed-only` to compare a current armed-state reply with its heartbeat
-evidence; its conservative wording check may reject valid wording.
-Use `--parameter-only` to run just the enabled parameter check; like
-`--active-reads`, it can acquire and release a control lease.
-For diagnosis, `--parameter-serial` runs the enabled check with a serial-link
-hint; it can also acquire and release a lease and is a different question.
-For virtual quad at REDCON 2, `--redcon-two` checks that an enabled parameter
-request is denied as ineligible while both observers continue to receive data.
-It enables parameter queries, so use it only at the stated REDCON: a free lease
-can otherwise be acquired and released.
-`--lease-contention` acquires an independent control lease, requests a
-parameter lookup through the test conversation, checks for a busy refusal and
-continuing telemetry, then releases the independent lease. Releasing it can
-stop or land the vehicle; run it only on a secured device.
-`--pause-lookup` is an interactive run-replacement diagnostic: it holds the
-test agent's outgoing parameter requests, prints `lookup-pending=1`, and
-expects the operator to stop the run while the query is pending. It can acquire
-and release a control lease. A passed cancellation only checks the old run;
-separately start a fresh run and check that old grants and results do not carry
-over. `--disabled-only` checks the default-disabled query behavior on a fresh
-conversation without acquiring a lease.
-Use `--simulate-outage` to drop inbound telemetry only inside the local test
-agent after the chat connects. The independent observer continues receiving
-device telemetry while the test waits for cached data to expire and checks the
-agent's explanation. This mode does not request parameter queries or control;
-its conservative wording check cannot prove every model claim.
-
-Chat reports fixed categories for invalid model replies, evidence that could
-not be verified, provider unavailability, and interrupted work. An older
-agent or an unrecognized error may still produce a general failure message.
-
-For a device-free check of the actual C++ harness client and final-answer
-handoff, run `just agent::conversation-synthetic-test`. It uses the configured
-harness with fabricated tool results, including a position follow-up and a
-telemetry outage, and no vehicle data. The follow-up must cite new latitude and
-longitude observations and agree numerically with them. Its wording checks are
-conservative and do not prove that every claim is supported. Add `--changing`
-to exercise a fabricated position that changes during answer generation and
-check the resulting explanation.
-
-For a repeatable comparison of Bedrock models, run:
-
-```sh
-just agent::model-comparison
-```
-
-The runner uses the C++ conversation and evidence checks with fabricated tool
-results only; it does not connect to a Thing or acquire a lease. It invokes the
-configured Frankfurt harness, so AWS credentials, a confirmed harness privacy
-setting and model permissions are required. The editable candidate list and
-default system prompt are `model-comparison-candidates.json` and
-`model-comparison-prompt.txt` in `agent/tests/model_comparison/`. Use
-`--candidates <file>` to choose another list or `--prompt <file>` to set one full
-system prompt for every model and case. The runner snapshots the prompt at
-the start and records its SHA-256 hash in the report. Retain the exact prompt
-file separately if you need to repeat a custom run; the temporary snapshot is
-deleted when the runner exits. Do not put credentials or other secrets in a
-prompt.
-
-Each case runs three times per candidate by default. Use `--runs <n>`,
-`--model <model-id>` and `--case <case>` to narrow or change a run. Multiple
-`--model` or `--case` arguments are allowed. The AWS Price List API checks current
-Frankfurt-source standard, uncached input pricing. For global Claude Haiku 5.5,
-whose prices are published through the AWS Bedrock pricing page, the runner
-verifies both standard and long-context rates from the current AWS pricing feed
-and uses the higher input and output rates for the eligibility check and cost
-upper bound. Both individual rates are included in the report. Models priced at or above
-$1 per million input tokens, or whose price, identity, availability or tool
-use cannot be verified, are skipped and reported. For added candidates, the
-pricing SKU must be identifiable from the foundation model ID or its exact AWS
-model name, unless the runner has an independently verified mapping. Global
-profiles may route outside Europe. Direct model IDs and the standard `eu.` and
-`global.` profile forms are supported; unrecognized profile routing is skipped
-because its source price cannot be verified safely.
-Prices, permissions and model support can change; rerun the checks rather than
-relying on a previously saved report.
-
-The JSON report goes to a new `tmp/model-comparison/run-*/results.json` each
-time, or to a new file selected with `--output`. It includes fabricated answers,
-evidence, selected tool names, every attempt, timing, price-check date and
-reported token usage. It also retains synthetic model responses and submitted
-answer envelopes, including responses rejected by evidence validation; these
-are comparison artifacts, not validated answers. Estimated costs remain unknown when the model omits usage
-or cache data or when a required rate is unavailable. A failed model check or
-skipped candidate makes the command exit nonzero; inspect the report rather than
-assuming a failed command lost its results. Completed attempts and preflight
-probes are saved as they finish; an interrupted write leaves the previous report
-intact. The report lists all candidates from the start and records pending,
-checking, preflight, running, tested or skipped status. Running cases include
-planned and completed counts and the in-flight attempt. A saved running status
-reflects the last checkpoint and does not prove that the process is still alive.
-Conservative scoring can reject
-valid wording and cannot prove that all claims in an answer are correct.
-To apply an improved checker to an existing report without another model call,
-run `python3 agent/tests/model_comparison/model_comparison.py --rescore <report>`.
-This writes a new report and preserves previous assessments.
-
-#### Local Office chat with GPT-Live and Luna
-
-For a read-only status turn on a registered virtual quad, start it at REDCON 1
-and start the [passive MCP tunnel](#native-gpt-live-telemetry-qualification) with
-UDP `14550` published on Mac loopback. In the agent terminal, export
-`OPENAI_API_KEY` and `TXING_MCP_TUNNEL_ID` and run:
-
-```sh
-umask 077
-mkdir -p tmp
-just agent::run <registered-virtual-quad-id> --region eu-central-1 \
-  --local-chat --chat-provider live-luna 2>tmp/office-live-luna-chat.log
-```
-
-Open the quad in local Office, select **Debug → Use local agent**, and send
-**What flight mode is the quad in?** Compare the reply with the independent
-MAVLink panel. The agent starts a fresh GPT-Live session for the typed turn.
-It returns a text reply after Luna's answer agrees with `get_status` from the
-same delegation and Live confirms close. The agent log should show
-`live-chat outcome=pass`, `backend=gpt-6-luna`, `delegated=1`, `getStatus=1`,
-`answerMatches=1`, and `finalized=1`. Keep microphone, video, control, and
-parameter queries out of this status check.
-
-To check failure handling, stop the tunnel and send a different status
-question in the same Office chat. Expect an evidence-unavailable turn error.
-The provider records the outcome and tool counters without recording the
-question, reply, or telemetry payload. `--local-chat` by itself uses AgentCore.
-[Live delegation](https://developers.openai.com/api/docs/guides/live-delegation)
-
-##### Direct camera in local Office chat
-
-Start the [isolated virtual quad](../../devices/virtual-quad/README.md#qualify-direct-live-media)
-through its qualification command topic. Leave Office closed, start the
-passive tunnel on UDP `14550`, and add `--chat-media direct` to the local
-Live/Luna agent command:
-
-```sh
-umask 077
-mkdir -p tmp
-just agent::run virtual-quad-qualification192 --region eu-central-1 \
-  --local-chat --chat-provider live-luna --chat-media direct \
-  2>tmp/office-live-luna-camera.log
-```
-
-The agent starts Live when it verifies video readiness at REDCON 1. Before
-opening Office, check for `live-camera streaming media=direct` and increasing
-`videoSent` with `agentVideoFrames=0`. The agent keeps forwarding video until
-readiness is lost or the agent stops. It reconnects on transport loss or
-session expiry while the same simulator remains ready. If a provider error
-leaves the active turn unresolved, the agent discards the reply and replaces
-the session before accepting evidence for another question.
-
-Open the qualification Thing in local Office, select **Debug → Use local
-agent**, and send **What does the quad see right now?** Send a second question
-and check that both `verified_chat_visual_status` entries have the same
-`connection` number, `getStatus=1`, and `agentVideoFrames=0`. Compare a concrete
-detail with the simulator view. The agent sends each question as a user item
-and explicitly requests a Luna response over Live sideband. It returns the
-result after the corresponding response and tool evidence are verified. The
-camera turn has a 60-second agent deadline and a 65-second Office reply
-timeout.
-
-Close Office and confirm the same connection still reports increasing frame
-counters. To check lifecycle teardown, leave the foreground agent running
-until the simulator reaches its flight deadline. Look for `live-camera
-session=ended` followed by agent exit and no further camera connection.
-`closeReceived=1` records a Live close event, and `finalized=1` confirms that
-Live acknowledged the agent's close request. Stopping the foreground agent
-also releases the sender. Older simulator builds will rotate the connection
-at their two-minute cap. Qualify sustained reuse with a simulator build
-that supports continuous Live signaling. Live charges accrue while the
-connection streams, including when Office is closed.
-
-To check the updated sender before packaging a Lambda release, build the
-[local simulator](#local-direct-live-check), stop the Office agent, and use
-the passive tunnel on UDP `14550`. Run
-`just virtual-quad::local-live --persistent-camera`. This asks two questions
-over one direct connection, with the second question after 40 seconds of
-streaming, and reports `local-persistent-camera outcome=pass`.
-[Live visual delegation](https://developers.openai.com/api/docs/guides/live-delegation#add-images-and-visual-context)
-
 ### Build cache
 
 Native builds cache objects and SDK sources under `tmp/agent-build/`. CMake
 pins the AWS SDK for C++ and reads the shared KVS pin from
-`devices/common/kvs/sdk.commit`. The agent applies its libwebsockets event-loop
-patch to its own SDK checkout. `TXING_AGENT_BUILD_JOBS` defaults to four.
+`devices/common/kvs/sdk.commit`. The shared patches limit each ICE report
+to the SDK's batch capacity, defer remaining addresses to the next tick and
+suppress SDK profiling output while preserving warnings and errors. The agent
+also applies its libwebsockets event-loop patch to its own SDK checkout. `TXING_AGENT_BUILD_JOBS` defaults to four.
 Pass options with `just agent::build <cmake-options>` and rebuild the cache
 after changing the native toolchain or dependency prefix.
 
@@ -896,12 +260,29 @@ the startup deadline, then by the flight deadline at REDCON 1. An agent that
 first starts after the flight deadline is set uses that deadline as its hosting
 cap. A replacement retains the original activation deadline.
 
-Native sessions have the same fifty-minute operating ceiling and the operator
-ends them manually. Disposable MicroVM requests use a 3000-second hosting
-cap. TBot's board renews its IoT credentials about every fifty-five minutes
+End foreground sessions manually. TBot's board renews its IoT credentials about every fifty-five minutes
 and replaces the KVS sessions during renewal. MAVLink readiness can drop and
 cause REDCON 3 and agent shutdown. An already-running board can reach renewal
 before the agent deadline. Track the renewal issue separately. [Board credential renewal](https://github.com/mparkachov/txing/issues/174)
+
+#### MicroVM HTTPS MCP token lifetime
+
+The controller requests one port-8082 token per listener binding at the
+[AWS token maximum of 60 minutes](https://docs.aws.amazon.com/lambda/latest/microvm-api/API_CreateMicrovmAuthToken.html).
+The automatic status check and Office turns share it for the same listener. The
+50-minute activation ceiling leaves at least ten minutes of margin, so
+there is no refresh or rotation during the run. Revisit this decision
+before increasing the agent limit beyond 50 minutes. The controller uses separate
+one-minute tokens for port 8081.
+
+The agent still stops at the original activation deadline. The controller
+sets `expiresAt` to that deadline even for a shorter simulator session.
+Loss of verified assignment or heartbeat freshness, or a listener restart,
+invalidates the binding and requires fresh qualification. Video availability
+alone never rotates the listener, token or binding. The agent never waits for AWS to reject
+the token. [Short-token tests](https://github.com/mparkachov/txing/issues/249)
+observed delayed rejection at ingress, so an exact AWS cutoff is unsuitable
+for ending access.
 
 ### Controller and authorization
 
@@ -973,74 +354,125 @@ cutoff or process exit releases manual control without reacquisition. The
 client requests a five-minute token and closes at four minutes. Start another
 explicit attachment to continue. While connected, it periodically checks the
 token with an authenticated status request and closes if that check fails.
-The cloud agent observes telemetry and video before any attachment.
+The cloud agent receives MAVLink independently of attachments. A manual
+client cannot use a lease granted to a conversation or release it by
+disconnecting. The operator can always take over from a connected Office
+video panel.
 
 ### Office chat
 
-The running C++ agent serves as WebRTC master on its Thing's
-`<thing-id>-agent-conversation` channel. The conversation worker checks
-the current assignment on each master connection attempt. The signaling
-connection can stay open while the SDK refreshes TURN credentials.
-Before opening signaling, the conversation worker reads the Office Cognito
-pool and client from SSM and fetches the signing keys. Office verifies the
-Thing and run before sending its access token. The agent verifies that token
-against the pool's signing keys. The first release admits one Office
-conversation per run and replies `Roger`. The chat and QGroundControl
-attachments have independent admission. Only the device session owns the
-MAVLink control lease.
-[Wire protocol and run binding](../agent-conversation-architecture.md#stage-1--office-chat-with-a-fixed-reply)
+The runtime checks its assignment before acting as KVS master on
+`<thing-id>-agent-conversation`. It reads the Office Cognito pool and client
+from SSM, verifies the signing keys and authenticates a single conversation.
+The agent controls the Live session over its sideband. The automatic status
+turn uses the same configured model as operator questions. The
+[conversation protocol](../agent-conversation-architecture.md#office-protocol)
+defines admission and turn boundaries.
 
-For rollout, bump the agent and Office component versions using their
-existing release workflows. Deploy the shared AWS catalog and enlistment
-Lambda, re-enlist existing TBot and virtual-quad Things, deploy the agent
-stack permissions and publish the selected agent release. Publish the compatible
-virtual quad Lambda for REDCON 2 startup, then publish Office.
-[AWS provisioning](../aws.md#bring-up-order) · [Agent publication](#publish-a-release) · [Office publication](office.md#cloudflare-pages)
+The packaged `mavlink-mcp` 0.1.4 child serves Streamable HTTP behind AWS
+authenticated ingress on port 8082. The passive `/mcp` catalog offers
+`get_status` over a loopback copy of current telemetry. It cannot forward
+traffic upstream. TBot uses this catalog exclusively. An eligible virtual
+quad can use `/mcp/simulator` with the current viewer and turn. The private
+bridge checks SITL identity, freshness, target and control ownership. The
+full simulator catalog is grouped below.
 
-Qualify the published versions on a virtual quad first.
+| Purpose | Tools |
+| --- | --- |
+| Observation and readiness | `get_status`, `check_armable`, `describe_vehicle`, `wait` |
+| Configuration | `get_param`, `set_param`, `set_mode` |
+| Flight | `arm`, `disarm`, `takeoff`, `land`, `rtl`, `goto`, `move`, `set_altitude`, `orbit`, `emergency_stop` |
+| Camera | `capture_camera`, `point_camera` |
 
-1. Start the session and verify the agent starts when MAVLink reaches REDCON 2.
-   Verify Agent chat appears and connects automatically when the Agent badge
-   turns green. Verify the same run continues at REDCON 1.
-   Send two messages and check that each gets one `Roger`. Open the browser's
-   WebRTC diagnostics and check the selected candidate pair for the conversation
-   peer. Record a selected relay candidate for the TURN check.
-2. Switch between the device and live video views with chat connected.
-   Open the device in a second tab to check **Busy**. Repeat after the TURN
-   credentials expire, with the original chat still open. Check rejection
-   with an invalid credential in the qualification environment. Verify that
-   typing motion keys into the composer leaves the device stationary and that
-   an independent QGroundControl attachment keeps receiving telemetry.
-3. Check closure when stopping or replacing the agent. Verify that an
-   unanswered turn is interrupted and that reconnecting to a new run does
-   not resend it. Leave the device view during an authorized run and confirm
-   that QGroundControl observation continues. Stop the run and confirm terminal agent
-   inventory.
-4. Repeat the text and coexistence checks on a TBot at REDCON 2 with the
-   camera off. Record release identities, observed states, and results in
-   the qualification issue.
-[Stage 1 qualification](https://github.com/mparkachov/txing/issues/205)
+Catalog membership alone cannot establish that a function works on a given
+vehicle. Still capture has no configured MCP camera and the simulator has
+no controllable gimbal. Ask for the current view through Live. The bridge
+retains safety checks and rejects unsupported commands. A failed answer can
+follow a successful command. Check independent MAVLink and camera evidence
+before issuing any further command.
+
+## Verify the hosted service
+
+Start with no controller and a disarmed device. Check the activation,
+run and shadow sample freshness. At REDCON 2 ask for the current mode and
+armed state. Require a matching `get_status` and no current scene claim.
+After REDCON 1 and a green camera icon, ask for a visible detail without
+naming it. Compare the reply to the independent Office view. Verify zero
+agent video frames. Repeat after closing and reopening Office and after a
+camera pause. Check an unavailable tool without replaying it. Loss of
+actual authority must end the run. Verify a new passive proof on recovery
+and no accepted stale command. [Readiness contract](../contracts/agent-shadow.md#hosted-chat-readiness)
 
 ## Deployment
 
 CloudFormation deployment and publication are operator actions. Use the
 established environment prefix, AWS profile and Frankfurt region. Keep
-`AutomationEnabled` and `PrerequisitesConfirmed` false while preparing
-infrastructure, replacing image identity or validating a storage reset.
+`AutomationEnabled=false` throughout maintenance. Clear
+`PrerequisitesConfirmed` when disabling launches or in the next infrastructure
+update if launches are already disabled.
 
 ### Agent capability rollout
 
-Deploy the shared catalog with `just aws::deploy`. Re-enlist existing TBot
-devices with `just aws::deploy-device <rig-thing-id> tbot <registry-name>`.
-The registry name is the Thing's original `attributes.name`. Verify the
-existing Thing ID is retained, `created=false` and `agent` is declared.
-Re-enlistment initializes a missing shadow and preserves existing payloads.
+Use one reviewed revision for the [release workflows](../artifacts.md).
+Record the agent, Lambda, KVS and Office versions, commit, image version
+and previous compatible releases. Before pushing the version changes, save
+the current stack templates and parameter selections securely, disable
+launches, drain running assignments and keep the simulator stopped. Check
+that no other lifecycle rule can start an agent for the same Thing.
 
-The installed rig runtime must publish `capability.agent` from the device's
-actual lifecycle state. Use the normal rig release and installation process for
-changes. Office is published from Git and reads the capability and shadow for
-Agent Debug. Deploy witness with the same dedicated image name to enable its
-independent schedule. [Witness deployment](witness.md#deploy)
+1. Deploy the [catalog and enlistment service](../aws.md) and re-enlist
+   agent-capable devices with their original registry names. Check both new
+   channel permissions and the model parameter. Preserve existing shadows.
+2. Provision each [per-device OpenAI credential](../aws.md#openai-credential-for-an-agent)
+   manually. Verify the Thing names without retrieving the keys.
+3. Deploy the compatible simulator stack and published Lambda functions,
+   including Witness. Check the [Alpine runtime dependencies](board.md#check-kvs-compatibility)
+   including `json-c`, then install the matching shared KVS release and
+   regenerated daemon environment. Confirm the rig projects eligibility.
+4. Verify the published controller and matching MicroVM release with launches
+   disabled. On an existing stack, [apply the matching infrastructure
+   template](#upgrade-an-existing-agent-stack). Keep the dedicated image name consistent with the
+   [Witness shutdown watch](witness.md#deploy). Deploy the matching Office build.
+5. Verify the inactive projections, enable launches and
+   [verify hosted operation](#verify-the-hosted-service). Record deployed
+   versions and sanitized outcomes separately from local checks.
+
+For rollback, disable launches, drain and stop before restoring the previous
+compatible controller, image, templates, device software, Lambda functions
+and Office release. Preserve active registry identities, credentials, activation
+history and immutable rollback objects. Verify inactive state before enabling
+the previous release. Check startup, control ownership and teardown again.
+
+### Upgrade an existing agent stack
+
+The AWS publisher selects the controller ZIP and MicroVM image with
+`UsePreviousTemplate`. Successful publication alone cannot install changed
+IAM policies, update the lifecycle rule or retire obsolete resources.
+`just agent::deploy` is for first installation only.
+
+1. Wait for the publisher to finish. Verify its selected release, controller
+   digest, image and version. Verify `AutomationEnabled=false` and confirm
+   the IoT lifecycle rule is disabled. Avoid concurrent stack changes.
+2. Verify the release archive and checksums. Compare its `stack.yaml` with
+   the deployed template. If they differ, prepare a CloudFormation update
+   change set on the existing stack with the **released** template and
+   `CAPABILITY_IAM`. Set `AutomationEnabled=false` and
+   `PrerequisitesConfirmed=false` together. The latter is a validation rule
+   input only. Changing it alone can leave CloudFormation with no resource
+   update and the previous value still recorded. Retain the publisher's
+   selections and other existing values for parameters present in both
+   templates. Omit retired parameters and review the values for new ones.
+3. Review any removals, replacements and permission changes before executing.
+   Preserve the release bucket, rollback artifacts, image identity, registry
+   and live device data. Verify the controller's current-version secret
+   access, the execution role's type catalog and signaling access, and the
+   absence of secret access on the execution role. Check both flags are false,
+   the lifecycle rule is disabled and the controller digest and selected
+   image are unchanged.
+4. If the upgrade fails, keep launches disabled. Restore the saved compatible
+   infrastructure template together with its previous controller and image
+   selection before reconsidering enablement. A code-only rollback retains
+   the current infrastructure.
 
 ### Initial deployment
 
@@ -1395,123 +827,6 @@ just agent::build
 just agent::trust
 tmp/agent-build/agent-live-tests <thing-id> eu-central-1 "$PWD/tmp/agent-trust/aws-roots.pem"
 ```
-
-### AgentCore discovery proof of concept
-
-The harness proof of concept is opt-in. The stack defaults
-`HarnessPocEnabled` and `HarnessPrivacyConfirmed` to `false`; existing fixed
-chat remains available when the proof of concept is disabled or its
-configuration is absent. The enabled harness uses the EU Nova Lite profile,
-four named inline read tools selected with `@` selectors, no managed Memory,
-and bounded sessions. The
-agent reads the harness configuration after restoration and verifies it again
-for each invocation. Existing runs must be replaced to pick up a newly enabled
-harness. The agent checks the freshness and provenance of cited observations,
-but it cannot prove that model-written answers agree with those observations.
-If cited passive telemetry changes during a turn, the agent can ask the model
-once to make fresh passive lookups and compose another answer within the same
-deadline. It invalidates the previous passive evidence and does not repeat
-parameter lookups during that retry. The turn can still fail if data changes
-again or time runs out. After a second change, the model is asked to explain
-that the data could not be verified; earlier time-limited evidence is
-invalidated and further telemetry and parameter lookups are unavailable for
-that turn.
-[Answer and evidence behavior](../agent-conversation-architecture.md#approved-poc--harness-driven-mavlink-discovery-and-parameter-reads)
-
-The agent stack parameters `HarnessModel` and `HarnessSystemPrompt` select the
-Bedrock model and full replacement system prompt for new activations. The prompt
-is limited to 3500 UTF-8 bytes by the runtime and is stored as a plain stack
-parameter and SSM value; do not put secrets in it. The model and prompt are
-published together in `/txing/stack/AgentHarnessSettings` and captured once per
-activation. Updating the stack does not change settings within an existing
-activation. Privacy confirmation and run authorization are still checked during
-each conversation turn, and inline tool and evidence checks remain enforced.
-
-The harness role permits the baseline EU Nova Lite profile by default. To test
-or select other models, the operator supplies `HarnessAdditionalModelArns` as a
-comma-separated list of exact Bedrock inference-profile and foundation-model
-ARNs. For cross-region profiles include the profile ARN and the foundation-model
-ARNs required in destination regions; a wildcard may be used for the region
-only. Retain the ARNs needed by every active activation until it has stopped,
-as removing an ARN can interrupt that activation. The comparison's $1 input
-price threshold does not constrain a model selected for the deployed agent.
-Deploy the updated agent stack template before publishing an agent version that
-reads these settings. Existing 0.1.15 agents continue using their current
-harness defaults until replaced. The operator controls CloudFormation updates,
-version bumps, commits, pushes and release publication.
-
-Before sending any Office text or live telemetry to the harness, an operator
-must run a synthetic handoff and inspect all provider logs and traces for the
-markers `TXING_SYNTHETIC_4821` and `TXING_SYNTHETIC_TOOL_7319`. AgentCore's
-documented observability can include model and tool payloads. The default
-privacy gate remains closed until inspection confirms that routine provider
-logs and traces exclude those markers. Disabling injected ADOT configuration
-alone does not establish that result. If the markers are present, keep the gate
-closed and investigate the provider configuration. Do not copy chat, position
-or parameter values into routine logs or issue comments.
-
-For a restored ARM64 check, prepare the disposable probe with
-`just agent::probe-package`, build its MicroVM image, and run it using the
-agent stack's `ExecutionRoleArn`, Frankfurt public egress and CloudWatch log
-group. Supply the run-hook payload
-`{"mode":"harness-synthetic","region":"eu-central-1"}`. This probe-only
-mode performs a fixed synthetic inline-tool handoff after restoration; the
-production run hook rejects it. The probe reports a fixed failure stage and,
-when available, an HTTP status; successful status includes the synthetic
-session identifier. Routine diagnostics exclude model text and tool data. Inspect the
-probe log and AgentCore runtime logs and traces using that session identifier;
-record the marker inspection, provider settings, cold/warm timing and the
-scoped execution-role result in the implementation issue. Terminate the
-disposable MicroVM and remove its temporary image and artifacts manually when
-the evidence is retained. The local binary also supports
-`txing-agent --harness-synthetic --ca <verified-pem>` for a synthetic check
-with the caller's credentials; that does not prove restored-role behavior.
-Add `--configured-model` to run the fixed synthetic marker test against the
-model selected by the stack. The probe sends a fixed synthetic system prompt,
-not the operator-configured prompt. The disposable MicroVM probe also tests the
-stack-selected model and therefore requires the settings parameter to exist.
-Before enabling live traffic for a different model or routing profile, repeat
-the privacy and restored-role checks for that selection and inspect the provider
-logs and traces. Keep the privacy gate closed until the evidence is accepted.
-
-Only after that evidence is accepted should the operator set
-`HarnessPrivacyConfirmed=true` in the agent stack and start a fresh run. The
-agent rejects live invocation while the setting is false or unreadable. A
-parameter lookup acquires and releases a free control lease, so its release can
-stop the board or initiate landing in virtual quad. Follow the live
-qualification issue before making any production Stage 2 decision.
-
-Validate a new hosting path with an operator-run disposable MicroVM before
-enabling automation. Verify both device streams, role credentials, authenticated
-attachment, ICE/TURN and more than fifteen minutes of observation.
-`just agent::probe-package` prepares the probe. `just agent::cloud-package`
-prepares the production source image context.
-`just agent::controller-package` builds a local ARM64 controller candidate
-using Apple Container. Use the immutable release workflow for deployed production
-artifacts.
-
-For manual regression checks, record the tested release, device and QGC
-settings. Secure and lift the TBot before motion. Check telemetry and video,
-parameter retrieval under explicit control, arm/drive/disarm/re-arm, Office
-contention, and release on client, attachment or transport loss. Verify
-observation at actual REDCON 1/2, shutdown on inactivity/death, and no automatic
-control reacquisition. Validate local QGC operation on secured hardware before
-production rollout of changes to that path. Repeat the physical checks through
-cloud attachment for changes to cloud control. Verify startup before attachment,
-the persisted activation budget across replacements, expiry without rollover,
-and a terminal VM inventory. To test expiry sooner, set a shorter budget
-while inactive, then restore 3000 after the check. Use the [witness check](witness.md#verify-shutdown-repair)
-for independent shutdown repair.
-
-The acceptance records summarize the observed results and their limits.
-[Native physical acceptance](../history/acceptance/agent-physical-acceptance.md) ·
-[Cloud acceptance and retention](../history/acceptance/agent-cloud.md)
-
-Known limits include intermittent MAVLink/control stalls, camera cleanup hangs
-after capture loss, and board credential renewal interrupting device sessions.
-Each has its own follow-up. [MAVLink/control stalls](https://github.com/mparkachov/txing/issues/172) ·
-[Camera recovery](https://github.com/mparkachov/txing/issues/173) ·
-[Board renewal](https://github.com/mparkachov/txing/issues/174)
 
 ## References
 

@@ -31,10 +31,14 @@ function(archive_tree directory output)
   file(WRITE "${directory}/SHA256SUMS" "${checksums}")
   list(APPEND paths SHA256SUMS)
   list(SORT paths)
+  string(REPLACE ";" "\n" input "${paths}")
+  set(input_file "${output}.inputs")
+  file(WRITE "${input_file}" "${input}\n")
   # Resolve archive input paths relative to their staging directory.
   execute_process(COMMAND "${CMAKE_COMMAND}" -E chdir "${directory}"
-    "${CMAKE_COMMAND}" "-DOUTPUT=${output}" "-DPATHS=${paths}"
+    "${CMAKE_COMMAND}" "-DOUTPUT=${output}" "-DINPUT_FILE=${input_file}"
     -P "${CMAKE_CURRENT_LIST_DIR}/ReleaseArchive.cmake" COMMAND_ERROR_IS_FATAL ANY)
+  file(REMOVE "${input_file}")
 endfunction()
 
 file(COPY "${SOURCE_DIR}/Release.Dockerfile" DESTINATION "${STAGE_DIR}/microvm")

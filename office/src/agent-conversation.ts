@@ -1,8 +1,10 @@
 import type { AuthTokens } from './auth'
 import { createCredentialProvider } from './aws-credentials'
+import { readAgentStatus } from './agent-shadow-status'
 import { extractReportedState } from './sparkplug-model'
+import { liveFeatures, livePresentation, readLiveUpdate, type LiveConversation } from './agent-live'
 
-export type AgentConversationRun = { thingId: string; runId: string; deadlineMs: number }
+export type AgentConversationRun = { thingId: string; runId: string; deadlineMs: number; requireLive?: boolean }
 export type ConversationEvidence = { id: string; tool: string; data: Record<string, unknown> }
 export type ConversationTurn = { id: number; text: string; status: 'pending' | 'answered' | 'interrupted' | 'failed'; reply?: string; failure?: string; evidence?: readonly ConversationEvidence[] }
 export type ParameterQueryStatus = 'disabled' | 'ready' | 'telemetry_unavailable' | 'ineligible_redcon' | 'manual_busy' | 'lease_busy' | 'unknown'
@@ -13,12 +15,15 @@ export type ConversationState = {
   turns: readonly ConversationTurn[]
   parameterQueries: { supported: boolean; enabled: boolean; pending: boolean; status: ParameterQueryStatus; detail: string }
   telemetry: boolean
+  live?: LiveConversation
+  liveEnded?: boolean
 }
 
 const label = 'txing.conversation.v1'
 const unavailable = 'Chat unavailable for this run.'
 const encoder = new TextEncoder()
 export const maxConversationTextBytes = 4 * 1024
+export const evidenceUnavailableMessage = 'The agent could not verify the evidence for this reply. Check the device state before repeating any command.'
 type Tokens = () => Promise<AuthTokens>
 export type OpenPeer = (accept: (channel: RTCDataChannel) => void, signal: AbortSignal, ended: () => void) => Promise<void>
 
@@ -29,8 +34,9 @@ const parameterStatus = (value: unknown): ParameterQueryStatus =>
   value === 'manual_busy' || value === 'lease_busy' ? value : 'unknown'
 const turnFailure = (code: unknown): string => {
   switch (code) {
+    case 'model_rejected': return 'The configured model was rejected. Your message was not sent.'
     case 'reply_invalid': return 'The model returned an invalid reply. Try again.'
-    case 'evidence_unavailable': return 'The agent could not verify the evidence for this reply. Try again.'
+    case 'evidence_unavailable': return evidenceUnavailableMessage
     case 'provider_unavailable': return 'The model service is unavailable. Try again.'
     case 'turn_unavailable': return 'This reply was interrupted or expired. Try again.'
     case 'turn_busy': return 'The agent is still working on another reply. Try again.'
@@ -50,7 +56,8 @@ export function readAgentConversationRun(
       (expectedActivation !== undefined && expectedActivation !== activation.id) ||
       typeof activation.deadline !== 'number' || !Number.isSafeInteger(activation.deadline) ||
       !Number.isSafeInteger(activation.deadline * 1_000) || activation.deadline * 1_000 <= now) return null
-  return { thingId, runId: run.id, deadlineMs: activation.deadline * 1_000 }
+  if (!readAgentStatus(shadow, now, expectedActivation).active) return null
+  return { thingId, runId: run.id, deadlineMs: activation.deadline * 1_000, requireLive: true }
 }
 
 export function openAgentConversationPeer(thingId: string, tokens: Tokens, forceTurn = false): OpenPeer {
@@ -86,13 +93,13 @@ export class AgentConversationSession {
     parameterQueries: { supported: false, enabled: false, pending: false, status: 'disabled', detail: '' },
   }
   private channel?: RTCDataChannel
-  private answerApplied = false
   private identified = false
   private credentialsSent = false
   private nextTurn = 1
   private connectTimeout?: ReturnType<typeof setTimeout>
   private runTimeout?: ReturnType<typeof setTimeout>
   private replyTimeout?: ReturnType<typeof setTimeout>
+  private liveTimeout?: ReturnType<typeof setTimeout>
   private replyTimeoutMs = 10_000
   private parameterTimeout?: ReturnType<typeof setTimeout>
   private nextParameterRequest = 1
@@ -115,17 +122,11 @@ export class AgentConversationSession {
       return
     }
     this.runTimeout = setTimeout(() => this.end('Agent run ended.'), this.run.deadlineMs - Date.now())
-    this.connectTimeout = setTimeout(() => { this.onTimeout('handshake'); this.end(this.setupFailure('handshake timed out')) }, 28_000)
+    this.connectTimeout = setTimeout(() => { this.onTimeout('handshake'); this.end(unavailable) }, 28_000)
     void open((channel) => this.bind(channel), this.lifetime.signal, () => this.end(
-      this.state.phase === 'connecting' ? this.setupFailure('peer disconnected') : 'Connection ended.',
-    )).then(() => { this.answerApplied = true })
-      .catch(() => this.end(this.setupFailure('signaling failed')))
-  }
-
-  private setupFailure(reason: string): string {
-    if (!import.meta.env?.DEV) return unavailable
-    const channelState = this.channel?.readyState ?? 'absent'
-    return `${unavailable} Local diagnostics (${reason}, answer ${this.answerApplied ? 'applied' : 'pending'}, data channel ${channelState}, identity ${this.identified ? 'verified' : 'pending'}, auth ${this.credentialsSent ? 'sent' : 'pending'}).`
+      this.state.phase === 'connecting' ? unavailable : 'Connection ended.',
+    ))
+      .catch(() => this.end(unavailable))
   }
 
   private bind(channel: RTCDataChannel): void {
@@ -138,7 +139,7 @@ export class AgentConversationSession {
       if (typeof event.data === 'string') this.receive(event.data)
     })
     channel.addEventListener('close', () => this.end(
-      this.state.phase === 'connecting' ? this.setupFailure('data channel closed') : 'Connection ended.',
+      this.state.phase === 'connecting' ? unavailable : 'Connection ended.',
     ))
     channel.addEventListener('error', () => this.end('Connection ended.'))
   }
@@ -166,17 +167,21 @@ export class AgentConversationSession {
             this.end('Agent run ended.')
             return
           }
-          this.credentialsSent = this.send({ type: 'auth', token: accessToken, features: ['parameter_queries_v1', 'telemetry_v1'] })
-          if (!this.credentialsSent) this.end(this.setupFailure('auth send failed'))
+          this.credentialsSent = this.send({ type: 'auth', token: accessToken, features: ['parameter_queries_v1', 'telemetry_v1', ...liveFeatures] })
+          if (!this.credentialsSent) this.end(unavailable)
         }).catch(() => this.end('Sign in again to chat.'))
       } else if (this.credentialsSent && message?.type === 'ready' &&
                  Array.isArray(message.features) && message.features.includes('text')) {
         clearTimeout(this.connectTimeout)
         const telemetry = message.features.includes('telemetry_v1')
+        const features = message.features
+        const live = telemetry && liveFeatures.every((feature) => features.includes(feature))
+          ? { sequence: 0 } : undefined
+        if (this.run.requireLive && !live) { this.end(unavailable); return }
         const timeout = message.replyTimeoutMs
         this.replyTimeoutMs = telemetry && typeof timeout === 'number' && Number.isInteger(timeout) && timeout >= 35_000 && timeout <= 65_000
           ? timeout : telemetry ? 35_000 : 10_000
-        this.set({ ...this.state, phase: 'ready', telemetry, parameterQueries: {
+        this.set({ ...this.state, phase: 'ready', telemetry, live, parameterQueries: {
           supported: message.features.includes('parameter_queries_v1'), enabled: false, pending: false, status: 'disabled', detail: '',
         } })
       } else if (this.credentialsSent && message?.type === 'busy') {
@@ -189,6 +194,19 @@ export class AgentConversationSession {
       return
     }
     if (this.state.phase !== 'ready') return
+    if (message?.type === 'live_status' && this.state.live) {
+      const live = readLiveUpdate(this.state.live, message, Date.now())
+      if (live === this.state.live) return
+      clearTimeout(this.liveTimeout)
+      if (live.sample) {
+        this.liveTimeout = setTimeout(() => {
+          const current = this.state.live
+          if (current?.sequence === live.sequence) this.set({ ...this.state, live: { ...current, sample: undefined } })
+        }, Math.max(0, live.sample.expiresAt - Date.now()))
+      }
+      this.set({ ...this.state, live })
+      return
+    }
     if (message?.type === 'parameter_queries') {
       const request = this.pendingParameterRequest
       if (!request || message.id !== request.id || typeof message.enabled !== 'boolean') return
@@ -208,7 +226,8 @@ export class AgentConversationSession {
       const pending = this.state.turns.find((turn) => turn.id === message.id && turn.status === 'pending')
       if (!pending) return
       clearTimeout(this.replyTimeout)
-      this.set({ ...this.state, turns: this.state.turns.map((turn) => turn === pending ? { ...turn, status: 'failed', failure: turnFailure(message.code) } : turn) })
+      this.set({ ...this.state,
+        turns: this.state.turns.map((turn) => turn === pending ? { ...turn, status: 'failed', failure: turnFailure(message.code) } : turn) })
       return
     }
     if (message?.type !== 'reply' || typeof message.text !== 'string') return
@@ -248,8 +267,12 @@ export class AgentConversationSession {
       this.end('Agent run ended.')
       return false
     }
+    const live = this.state.live
+    const presentation = live && livePresentation(live, false)
+    if (presentation && !presentation.canSend) return false
     const id = this.nextTurn++
-    if (!this.send({ type: 'message', id, text })) {
+    const scope = presentation ? { telemetryOnly: presentation.telemetryOnly } : {}
+    if (!this.send({ type: 'message', id, text, ...scope })) {
       this.end('The message could not be sent.')
       return false
     }
@@ -276,8 +299,10 @@ export class AgentConversationSession {
     clearTimeout(this.runTimeout)
     clearTimeout(this.replyTimeout)
     clearTimeout(this.parameterTimeout)
+    clearTimeout(this.liveTimeout)
     this.pendingParameterRequest = undefined
-    this.set({ phase, detail, telemetry: false, turns: this.state.turns.map((turn) => turn.status === 'pending'
+    this.set({ phase, detail, telemetry: false, ...(this.state.live ? { liveEnded: true } : {}),
+      turns: this.state.turns.map((turn) => turn.status === 'pending'
       ? { ...turn, status: 'interrupted' } : turn),
       parameterQueries: { supported: false, enabled: false, pending: false, status: 'disabled', detail: '' } })
   }

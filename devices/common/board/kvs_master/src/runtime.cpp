@@ -1,4 +1,6 @@
 #include "kvs_master/runtime.hpp"
+#include "live_output.hpp"
+#include "live_signaling.hpp"
 
 #include "kvs_master/aws_env.hpp"
 #include "kvs_master/board_mavlink_bridge.hpp"
@@ -169,6 +171,47 @@ void ConfigureKvsNetworkEnvironment(const RuntimeConfig& config) {
     SetEnvironmentFlag("KVS_DISABLE_IPV4_TURN", config.disable_ipv4_turn, "ON");
 }
 
+// Camera startup and Office viewers do not own this peer. The daemon supplies
+// short-lived credentials for the board's dedicated, master-only channel.
+using LiveSender = std::shared_ptr<txing::live_media::LiveOutput>;
+void RunLiveLoop(const RuntimeConfig& config, LiveSender& sender) noexcept {
+    auto delay = kBridgeRetryInitialDelay;
+    while (!g_stop_requested.load()) {
+        try {
+            auto bridge = CreateBoardMavlinkBridgeClient(*config.mavlink_bridge_socket_path);
+            if (!bridge) throw std::runtime_error("MAVLink bridge unavailable");
+            const auto channel = bridge->GetControlChannelConfig(config.worker_name, std::string(kTxingBoardKvsMasterVersion));
+            RuntimeConfig signal;
+            signal.channel_name = config.live_signaling_channel;
+            signal.region = channel.region;
+            signal.client_id = channel.client_id + "-live";
+            signal.prefer_ipv6 = config.prefer_ipv6;
+            signal.disable_ipv4_turn = config.disable_ipv4_turn;
+            // A physical board has no simulator session ID. Pin the activation
+            // from the authenticated agent's start to its KVS peer and attempt.
+            auto media = std::make_shared<txing::live_media::LiveOutput>("", channel.region);
+            auto transport = CreateKvsDataSession(signal, channel.credentials.credentials,
+                txing::live_signaling::label, txing::live_signaling::message_limit,
+                [media](std::string_view peer, std::string_view message) { return media->Signal(peer, message); });
+            transport->Start();
+            std::atomic_store(&sender, media);
+            const auto refresh = CredentialRefreshAt(channel.credentials.expires_at);
+            delay = kBridgeRetryInitialDelay;
+            while (!g_stop_requested.load() && std::chrono::system_clock::now() < refresh) {
+                if (transport->TakeFatalError()) break;
+                SleepUntilStopped(std::chrono::milliseconds(200));
+            }
+            media->Retire();
+            transport->Stop();
+        } catch (const std::exception&) {
+            std::fputs("Live signaling unavailable\n", stderr);
+        }
+        std::atomic_store(&sender, LiveSender{});
+        SleepUntilStopped(std::chrono::duration_cast<std::chrono::milliseconds>(delay));
+        delay = std::min(delay * 2, kBridgeRetryMaxDelay);
+    }
+}
+
 void RunMavlinkControlLoop(const RuntimeConfig& config) noexcept {
     if (!config.mavlink_bridge_socket_path.has_value()) {
         return;
@@ -264,6 +307,13 @@ void Run(const RuntimeConfig& config, const RuntimeHooks& hooks) {
     // Start the data-only control loop before any camera or video session
     // setup. A missing camera or unavailable video bridge must not prevent
     // MAVLink signaling from retrying independently.
+    LiveSender live_sender;
+    std::thread live_thread;
+    ControlThreadCleanup live_cleanup(live_thread);
+    if (!config.live_signaling_channel.empty() && config.mavlink_bridge_socket_path) {
+        SetEnvironmentFlag("DEBUG_LOG_SDP", false, "");
+        live_thread = std::thread(RunLiveLoop, std::cref(config), std::ref(live_sender));
+    }
     std::thread mavlink_control_thread;
     // Cover every exception path, including session/capturer construction
     // before the streaming loop's error handler becomes active.
@@ -287,6 +337,7 @@ void Run(const RuntimeConfig& config, const RuntimeHooks& hooks) {
             worker_config.runtime_config.worker_name = config.worker_name;
             worker_config.runtime_config.board_video_bridge_socket_path = config.board_video_bridge_socket_path;
             effective_config = worker_config.runtime_config;
+            effective_config.isolate_video_peers = config.isolate_video_peers;
             credentials = worker_config.credentials.credentials;
             credential_refresh_at = CredentialRefreshAt(worker_config.credentials.expires_at);
         } else {
@@ -378,6 +429,9 @@ void Run(const RuntimeConfig& config, const RuntimeHooks& hooks) {
                 presentation_timestamp_100ns = SaturatingAdd(presentation_timestamp_100ns, duration_100ns);
             }
 
+            if (const auto live = std::atomic_load(&live_sender)) {
+                live->Observe(frame.bytes.data(), frame.bytes.size(), presentation_timestamp_100ns, duration_100ns, frame.is_keyframe);
+            }
             kvs_session->PushH264AccessUnit(
                 frame.bytes.data(),
                 frame.bytes.size(),

@@ -51,6 +51,17 @@ is retained solely for existing boards. It is not a supported path for the
 current protocol. This decision applies only to the board; the rig and macOS
 development paths have independent OS baselines.
 
+## Hosted agent video
+
+TBot provisioning writes `TXING_LIVE_SIGNALING_CHANNEL` to the daemon
+environment and scopes KVS master access to the matching registered channel.
+Refresh that environment and the device policy when upgrading an existing
+board. Install the matching Alpine KVS master with its JSON-C dependency.
+The worker uses a separate signaling peer at REDCON 2 and the existing
+encoder at REDCON 1. Devices without `agent` keep their ordinary viewers.
+[Board media contract](../contracts/board-video-bridge.md#direct-live-viewer)
+· [Agent rollout](agent.md#agent-capability-rollout)
+
 ## Device Types
 
 Every value that differs between device types is listed here. Nothing else in
@@ -832,7 +843,7 @@ before its first reboot. Confirm it before moving on, because everything
 downstream assumes it:
 
 ```sh
-apk info -e libstdc++ libcamera libcamera-raspberrypi eudev grpc protobuf iproute2 \
+apk info -e libstdc++ libcamera libcamera-raspberrypi eudev grpc protobuf iproute2 json-c \
   | sort | tr '\n' ' '; echo
 cat /etc/alpine-release /etc/apk/repositories
 uname -r
@@ -840,7 +851,7 @@ apk list --installed linux-rpi libcamera libcamera-raspberrypi
 apk info --who-owns "/lib/modules/$(uname -r)/modules.builtin"
 ```
 
-All seven named runtime packages must be listed. Confirm both network
+All eight named runtime packages must be listed. Confirm both network
 repositories use the image's stable branch and the running kernel's module
 tree belongs to the installed `linux-rpi` package. If the kernel and module tree
 differ, check the Raspberry Pi boot partition before proceeding.
@@ -852,6 +863,11 @@ MAVLink service connects.
 The dev packages provide the shared libraries the musl-dynamic KVS master
 needs at runtime. Run the [KVS compatibility check](#check-kvs-compatibility)
 against the installed packages before enabling services.
+
+The shared KVS master uses `libjson-c` on all board types. New cards include
+it through `json-c-dev`. On an existing Alpine board, install `json-c` during
+writable-root maintenance before upgrading KVS, even if the device has no
+agent capability.
 
 `libcamera-raspberrypi` and `eudev` are **runtime-only** requirements that the
 build-container package set does not imply, and neither is pulled in as a
@@ -1155,7 +1171,7 @@ camera that is actually working. Confirm all of it in one paste first:
 
 ```sh
 printf 'step 2  packages: '
-apk info -e libstdc++ libcamera libcamera-raspberrypi eudev grpc protobuf iproute2 \
+apk info -e libstdc++ libcamera libcamera-raspberrypi eudev grpc protobuf iproute2 json-c \
   | sort | tr '\n' ' '; echo
 
 printf 'step 2a runlevel:\n'
@@ -1192,7 +1208,7 @@ Each line names the step that fixes it:
 
 | Line | Expected |
 | --- | --- |
-| `step 2 packages` | all seven named |
+| `step 2 packages` | all eight named |
 | `step 2a runlevel` | each of `udev`, `udev-trigger`, and `udev-settle` reports `status: started` |
 | `step 2a database` | at least `100` (normally hundreds) |
 | `step 5 hardware` | `pwmchip0`, the H.264 encoder at `video11`, and one `camera:` line |
@@ -1216,10 +1232,11 @@ KVS=/root/.local/share/mise/installs/txing-board-kvs-master/latest/txing-board-k
 "$KVS" --version &&
   KVS_LIBS="$(ldd "$KVS")" &&
   printf '%s\n' "$KVS_LIBS" | grep -E '^[[:space:]]*libcamera\.so\.[^[:space:]]+ => /usr/lib/' &&
-  printf '%s\n' "$KVS_LIBS" | grep -E '^[[:space:]]*libcamera-base\.so\.[^[:space:]]+ => /usr/lib/'
+  printf '%s\n' "$KVS_LIBS" | grep -E '^[[:space:]]*libcamera-base\.so\.[^[:space:]]+ => /usr/lib/' &&
+  printf '%s\n' "$KVS_LIBS" | grep -E '^[[:space:]]*libjson-c\.so\.[^[:space:]]+ => /usr/lib/'
 ```
 
-Both library lines must appear. If the check fails, resolve the release and
+All three library lines must appear. If the check fails, resolve the release and
 Alpine package mismatch before starting any services.
 
 #### Unit runtime

@@ -3,17 +3,22 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import tbotDeviceAdapter from '../../devices/tbot/web/tbot-adapter'
 import virtualQuadAdapter from '../../devices/virtual-quad/web/virtual-quad-adapter'
 import { readAgentStatus } from '../src/agent-shadow-status'
+import { readAgentConversationRun } from '../src/agent-conversation'
 import { AgentChat } from '../src/AgentChat'
 import CapabilityStack from '../src/CapabilityStack'
 
 const now = 1_700_000_000_000
 const reported = {
   lifecycle: { state: 'running', verifiedAt: now / 1000 - 60 },
-  activation: { id: 'quad-1', deadline: now / 1000 + 120 },
-  run: { id: 'run-1' },
+  activation: { id: 'quad-1', startedAt: now / 1000 - 140, deadline: now / 1000 + 120 },
+  run: { id: 'run-1', readinessProfile: 'live-mcp' },
   runtime: {
     runId: 'run-1',
-    sampledAt: now / 1000 - 60,
+    sampledAt: now / 1000,
+    chat: {
+      available: true, verifiedAt: now / 1000 - 30, live: { state: 'connected', videoConnected: false },
+      model: { id: 'gpt-6.3-astra', state: 'verified' }, mcp: { state: 'verified' },
+    },
     mavlink: { state: 'connected' },
     video: { state: 'connected' },
     control: { state: 'observing' },
@@ -23,11 +28,37 @@ const read = (patch: Partial<typeof reported> = {}, sessionId: string | null = '
   readAgentStatus({ state: { reported: { ...reported, ...patch } } }, now, sessionId).label
 
 describe('virtual quad agent shadow status', () => {
+  test('hosted availability requires fresh same-run proof, independent of Live video', () => {
+    const time = now / 1000
+    const verified = {
+      available: true, verifiedAt: time - 40, live: { state: 'connected', videoConnected: false },
+      model: { id: 'gpt-6-luna', state: 'verified' }, mcp: { state: 'verified' },
+    }
+    const liveShadow = (chat: unknown, runtime = {}) => ({ state: { reported: {
+      ...reported, activation: { ...reported.activation, startedAt: time - 90 },
+      run: { id: 'run-1', readinessProfile: 'live-mcp' },
+      runtime: { ...reported.runtime, sampledAt: time, chat, ...runtime },
+    } } })
+    const hosted = (chat: unknown, runtime = {}, offset = 0) =>
+      readAgentStatus(liveShadow(chat, runtime), now + offset, 'quad-1')
+    const discover = (chat: unknown) => readAgentConversationRun(liveShadow(chat), 'quad', now, 'quad-1')
+    expect(discover(undefined)).toBeNull()
+    expect(discover(verified)).toMatchObject({ runId: 'run-1', requireLive: true })
+    expect(hosted(verified)).toMatchObject({ active: true, liveVideoConnected: false, expiresAtMs: now + 15000 })
+    expect(hosted({ ...verified, live: { state: 'connected', videoConnected: true } }))
+      .toMatchObject({ active: true, liveVideoConnected: true })
+    expect(hosted(verified, { runId: 'old' }).active).toBe(false)
+    expect(hosted(verified, {}, 15000).active).toBe(false)
+    for (const chat of [undefined, { ...verified, available: false }, { ...verified, verifiedAt: time + 1 },
+      { ...verified, mcp: { state: 'granted' } }, { ...verified, live: { state: 'connecting' } },
+      { ...verified, model: { state: 'verified', id: 'unexpected' } }]) expect(hosted(chat).active).toBe(false)
+  })
+
   test('reports a verified running agent for the current simulator session and run', () => {
     expect(read()).toBe('running')
     expect(read({}, 'quad-2')).toBe('unavailable')
     expect(read({}, null)).toBe('unavailable')
-    expect(read({ run: { id: '' } })).toBe('unavailable')
+    expect(read({ run: { ...reported.run, id: '' } })).toBe('unavailable')
     expect(read({ lifecycle: { ...reported.lifecycle, verifiedAt: now / 1000 - 83 } })).toBe('running')
     expect(read({ lifecycle: { ...reported.lifecycle, verifiedAt: now / 1000 - 135 } })).toBe('unavailable')
     expect(read({ lifecycle: { ...reported.lifecycle, verifiedAt: now / 1000 + 1 } })).toBe('unavailable')
@@ -43,7 +74,7 @@ describe('virtual quad agent shadow status', () => {
     expect(readAgentStatus(shadow, now + 1_000, 'quad-1')).toEqual({
       active: false, label: 'unavailable', reason: 'agent verification expired',
     })
-    const shortDeadline = { state: { reported: { ...reported, activation: { id: 'quad-1', deadline: now / 1000 + 1 } } } }
+    const shortDeadline = { state: { reported: { ...reported, activation: { id: 'quad-1', startedAt: now / 1000 - 140, deadline: now / 1000 + 1 } } } }
     const capped = readAgentStatus(shortDeadline, now, 'quad-1')
     expect(capped.active).toBe(true)
     if (capped.active) expect(capped.expiresAtMs).toBe(now + 1_000)
@@ -61,7 +92,8 @@ describe('virtual quad agent shadow status', () => {
       readAgentStatus({ state: { reported: { ...reported, ...patch } } }, now, sessionId)
     expect(status({}, 'quad-2')).toEqual({ active: false, label: 'unavailable',
       reason: 'agent activation does not match the device session' })
-    expect(status({ run: { id: '' } })).toEqual({ active: false, label: 'unavailable', reason: 'agent run missing' })
+    expect(status({}, null)).toEqual({ active: false, label: 'unavailable', reason: 'device session unverified' })
+    expect(status({ run: { ...reported.run, id: '' } })).toEqual({ active: false, label: 'unavailable', reason: 'agent run missing' })
     expect(status({ lifecycle: { ...reported.lifecycle, verifiedAt: now / 1000 - 135 } })).toEqual({
       active: false, label: 'unavailable', reason: 'agent verification expired',
     })
@@ -88,7 +120,7 @@ describe('virtual quad agent shadow status', () => {
     expect(status(sparkplug('quad-1'))).toEqual({
       redcon: 1,
       agentStatus: {
-        active: true, label: 'running', activationDeadlineMs: now + 120_000, expiresAtMs: now + 75_000,
+        active: true, label: 'running', activationDeadlineMs: now + 120_000, expiresAtMs: now + 15_000, liveVideoConnected: false,
       },
       simulationExpiresAtMs: now + 5_000,
     })
@@ -132,27 +164,32 @@ describe('virtual quad agent shadow status', () => {
   })
 })
 
-test('a verified running lifecycle is independent of the runtime media sample', () => {
+test('a running lifecycle alone never exposes a chat or a green badge', () => {
   const { runtime, ...withoutRuntime } = reported
-  expect(readAgentStatus({ state: { reported: withoutRuntime } }, now).active).toBe(true)
   for (const sample of [
+    undefined,
     { ...runtime, mavlink: { state: 'connecting' } },
-    { ...runtime, video: { state: 'disconnected' } },
+    { ...runtime, chat: undefined },
     { ...runtime, sampledAt: now / 1000 - 75, runId: 'previous-run' },
   ]) {
-    expect(readAgentStatus({ state: { reported: { ...withoutRuntime, runtime: sample } } }, now).active).toBe(true)
+    const shadow = { state: { reported: { ...withoutRuntime, runtime: sample } } }
+    expect(readAgentStatus(shadow, now).active).toBe(false)
+    expect(readAgentConversationRun(shadow, 'tbot-test', now)).toBeNull()
   }
-  expect(readAgentStatus({ state: { reported: { ...reported, lifecycle: { state: 'running' } } } }, now).active)
-    .toBe(false)
+  const legacy = { state: { reported: { ...reported, run: { id: 'run-1' } } } }
+  expect(readAgentStatus(legacy, now).active).toBe(false)
+  expect(readAgentConversationRun(legacy, 'tbot-test', now)).toBeNull()
   expect(readAgentStatus(undefined, now).active).toBe(false)
 })
 
 test('TBot badges, chat and timeout follow the verified running agent with video off', () => {
   const nowMs = Date.now()
   const sample = { ...reported,
-    activation: { id: 'tbot-activation', deadline: Math.floor(nowMs / 1000) + 120 },
+    activation: { id: 'tbot-activation', startedAt: Math.floor(nowMs / 1000) - 60, deadline: Math.floor(nowMs / 1000) + 120 },
     lifecycle: { state: 'running', verifiedAt: Math.floor(nowMs / 1000) },
-    runtime: { ...reported.runtime, video: { state: 'disconnected' } },
+    runtime: { ...reported.runtime, sampledAt: Math.floor(nowMs / 1000),
+      chat: { ...reported.runtime.chat, verifiedAt: Math.floor(nowMs / 1000) },
+      video: { state: 'disconnected' } },
   }
   const shadow = { state: { reported: sample } }
   const ready = readAgentStatus(shadow, nowMs)
@@ -179,9 +216,15 @@ test('TBot badges, chat and timeout follow the verified running agent with video
       discoveredRun={{ thingId: 'tbot', runId: 'run-1', deadlineMs: nowMs + 60_000 }}
       tokens={async () => { throw new Error('Rendering the static panel must not request credentials') }} />,
   )
+  const hosted = chat({ ...ready, liveVideoConnected: true })
+  expect(hosted).toContain('aria-label="GPT-Live receiving video"')
+  expect(hosted.indexOf('Message to the agent')).toBeLessThan(hosted.indexOf('GPT-Live receiving video'))
+  expect(hosted.indexOf('GPT-Live receiving video')).toBeLessThan(hosted.indexOf('Send message'))
+  expect(hosted).not.toContain('<select')
+  expect(hosted).not.toContain('Connecting…')
   const markup = chat(ready)
   expect(markup).toContain('class="card agent-chat-panel" aria-label="Agent chat"')
-  expect(markup).toContain('Connecting…')
+  expect(markup).toContain('GPT-Live video unavailable')
   expect(markup).not.toContain('<h2')
   expect(markup).not.toContain('>Connect</button>')
   expect(markup).not.toContain('Enable parameter queries')
@@ -197,7 +240,7 @@ test('TBot badges, chat and timeout follow the verified running agent with video
   expect(timeout).toEqual({
     label: 'Agent time remaining',
     deadlineMs: sample.activation.deadline * 1_000,
-    validUntilMs: Math.min(sample.activation.deadline * 1_000, sample.lifecycle.verifiedAt * 1_000 + 135_000),
+    validUntilMs: Math.min(sample.activation.deadline * 1_000, sample.runtime.sampledAt * 1_000 + 15_000),
   })
   expect(tbotDeviceAdapter.readNavigationTimeout?.({ sparkplug: projection(false), agentStatus: ready })).toBeNull()
   expect(tbotDeviceAdapter.readNavigationTimeout?.({

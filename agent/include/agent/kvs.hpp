@@ -1,8 +1,8 @@
 #pragma once
 #include "agent/core.hpp"
 #include "agent/conversation_auth.hpp"
-#include "agent/harness_conversation.hpp"
-#include "agent/harness_provider.hpp"
+#include "agent/conversation_answer.hpp"
+#include "agent/live_chat_status.hpp"
 #include <aws/core/auth/AWSCredentialsProvider.h>
 extern "C" {
 #include <com/amazonaws/kinesis/video/common/Include.h>
@@ -47,25 +47,19 @@ public:
         std::function<void(std::uint64_t)> disable;
         std::function<std::string(std::uint64_t)> status;
     };
-    struct Harness {
+    struct Chat {
         Session* session;
-        std::string arn;
-        // Optional in-process test observer. No payload is logged or sent to a client.
-        std::function<void(const std::string&, const std::string&)> observe_tool;
-        // Pinned at activation; privacy authorization is checked separately per invocation.
-        HarnessSettings settings;
-        // Optional turn handler for an authenticated local Office connection.
-        std::function<HarnessAnswer(const std::string&, Time, const Verify&)> local_turn;
-        bool local_camera;
+        std::function<ChatAnswer(const std::string&, Time, const Verify&, LiveTurnOptions)> turn_handler;
+        bool direct_camera;
+        std::function<LiveChatStatus()> live_status;
     };
-    using LocalSignal = std::function<void(const std::string&, const std::string&, const std::string&)>;
     ConversationMaster(TransportConfig, std::string thing, std::string run,
                        std::shared_ptr<Aws::Auth::AWSCredentialsProvider>, Verify authorized, Verify verify_assignment,
-                       PrepareAuthentication, ParameterGrant = {}, Harness = {}, LocalSignal = {});
+                       PrepareAuthentication, ParameterGrant = {}, Chat = {});
     ~ConversationMaster();
+    bool serving() const;
+    std::uint64_t connected_viewer() const;
     void stop() noexcept;
-    // Available only when constructed with an explicit local signaling callback.
-    void local_signal(const std::string& viewer, const std::string& type, const std::string& payload);
 private:
     friend void test_conversation_master();
     struct Impl;
@@ -78,22 +72,15 @@ class Peer {
 public:
     using Candidate = std::function<void(std::string)>;
     Peer(const TransportConfig&, const RtcConfiguration&, TransportEvents,
-         Candidate, std::function<void(Connection)>, bool opus = false,
-         std::optional<Role> video_role = {});
+         Candidate, std::function<void(Connection)>);
     ~Peer();
     Peer(const Peer&) = delete;
     Peer& operator=(const Peer&) = delete;
     std::string description(bool offer);
     void remote_description(const std::string&);
-    void start_gathering_offer();
-    std::optional<std::string> gathered_offer();
-    void remote_answer(const std::string& sdp);
     void candidate(const std::string&);
     bool send(const Bytes&, bool);
-    bool send_silence(std::uint64_t presentation_100ns);
     bool send_video(const EncodedVideo&, bool keyframe = true);
-    // Numeric transport counters only; no addresses, labels or peer content.
-    std::string diagnostics();
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

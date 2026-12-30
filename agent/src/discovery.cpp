@@ -41,6 +41,11 @@ void Discovery::observe(std::uint64_t generation, const Bytes& bytes, Time recei
         vehicle_.system = message.sysid; vehicle_.component = message.compid;
         vehicle_.vehicle_type = heartbeat.type; vehicle_.autopilot = heartbeat.autopilot;
         vehicle_.heartbeat_received = received;
+        vehicle_.armed = heartbeat.base_mode & MAV_MODE_FLAG_SAFETY_ARMED;
+        vehicle_.custom_mode.reset();
+        if (heartbeat.autopilot == MAV_AUTOPILOT_ARDUPILOTMEGA &&
+            (heartbeat.type == MAV_TYPE_QUADROTOR || heartbeat.type == MAV_TYPE_GROUND_ROVER) &&
+            (heartbeat.base_mode & MAV_MODE_FLAG_CUSTOM_MODE_ENABLED)) vehicle_.custom_mode = heartbeat.custom_mode;
     }
     if (!identified_ || message.sysid != vehicle_.system || message.compid != vehicle_.component) return;
     if (message.msgid == MAVLINK_MSG_ID_AUTOPILOT_VERSION) {

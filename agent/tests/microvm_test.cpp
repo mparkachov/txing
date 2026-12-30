@@ -1,5 +1,5 @@
 #include "agent/microvm.hpp"
-#include "agent/harness_provider.hpp"
+#include "agent/live_session.hpp"
 #include <aws/core/Aws.h>
 #include <aws/core/utils/json/JsonSerializer.h>
 #include <csignal>
@@ -14,10 +14,6 @@ const std::string run = R"({"microvmId":"mvm-test-1","runHookPayload":"{\"thingI
 Bytes frame() { return {0xfd, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0}; }
 volatile std::sig_atomic_t interrupted = 0;
 void interrupt(int) { interrupted = 1; }
-struct MutableCredentials : Aws::Auth::AWSCredentialsProvider {
-    Aws::Auth::AWSCredentials value;
-    Aws::Auth::AWSCredentials GetAWSCredentials() override { return value; }
-};
 struct ActivityActions : Actions {
     unsigned activities = 0, releases = 0, acquisitions = 0, sends = 0;
     bool acquire(std::string) override { ++acquisitions; return true; }
@@ -92,33 +88,6 @@ void tests() {
     require(app.hook("/terminate", "").status == 200 && starts == 1 && prepares == 1, "termination/idempotent start failed");
     require(app.hook("/run", run).status == 409, "stopped run restarted");
 
-    const std::string synthetic_run = R"({"microvmId":"mvm-test-3","runHookPayload":"{\"mode\":\"harness-synthetic\",\"region\":\"eu-central-1\"}"})";
-    std::atomic<bool> synthetic_started{false};
-    MicrovmApplication synthetic([&](const MicrovmRun& selected, MicrovmApplication& host) {
-        synthetic_started = selected.harness_synthetic && selected.thing == "synthetic";
-        while (!host.stopping()) std::this_thread::sleep_for(1ms);
-    });
-    require(synthetic.hook("/run", synthetic_run).status == 200, "synthetic probe run rejected");
-    const auto synthetic_deadline = std::chrono::steady_clock::now() + 2s;
-    while (!synthetic_started && std::chrono::steady_clock::now() < synthetic_deadline) std::this_thread::sleep_for(1ms);
-    require(synthetic_started, "synthetic mode did not reach restored runner");
-    synthetic.stop();
-    SyntheticDiagnostic diagnostic{SyntheticPhase::initial_request, 403};
-    require(synthetic_failure_reason(diagnostic) == "synthetic failure: initial_request HTTP 403", "synthetic stage and HTTP status omitted");
-    diagnostic.http_status = 9999;
-    require(synthetic_failure_reason(diagnostic) == "synthetic failure: initial_request", "invalid HTTP status exposed");
-    MicrovmApplication synthetic_failed([&](const MicrovmRun&, MicrovmApplication& host) {
-        host.stopped(synthetic_failure_reason({SyntheticPhase::continuation_event, 0}));
-    });
-    require(synthetic_failed.hook("/run", synthetic_run).status == 200, "synthetic failure probe rejected");
-    const auto failure_deadline = std::chrono::steady_clock::now() + 2s;
-    while (synthetic_failed.status().find("synthetic failure:") == std::string::npos &&
-           std::chrono::steady_clock::now() < failure_deadline) std::this_thread::sleep_for(1ms);
-    require(synthetic_failed.status().find("synthetic failure: continuation_event") != std::string::npos,
-            "safe synthetic failure stage absent from status");
-    MicrovmApplication synthetic_cloud([](const MicrovmRun&, MicrovmApplication&) {}, {}, true);
-    require(synthetic_cloud.hook("/run", synthetic_run).status == 400, "production host accepted probe-only synthetic mode");
-
     std::string cloud_run = R"({"microvmId":"mvm-test-2","runHookPayload":"{\"thingId\":\"tbot-test\",\"region\":\"eu-central-1\",\"runId\":\"run-1\",\"activationId\":\"act-1\",\"deadline\":\"1900000000\"}"})";
     const auto wall_now = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
@@ -185,17 +154,92 @@ void tests() {
     observer.stop();
     require(observer_profile, "runtime did not receive the pinned observer profile");
 
-    auto source = Aws::MakeShared<MutableCredentials>("credential-test");
-    AuditedCredentials credentials(source);
-    const auto expiry = Aws::Utils::DateTime::Now() + 60s;
-    source->value = {"private-key-one", "private-secret-one", "private-token-one", expiry};
-    credentials.GetAWSCredentials(); credentials.GetAWSCredentials();
-    require(credentials.status().find("\"generations\":1") != std::string::npos, "stable tuple counted as rotation");
-    source->value = {"private-key-two", "private-secret-two", "private-token-two", expiry};
-    credentials.GetAWSCredentials();
-    const auto audit = credentials.status();
-    require(audit.find("\"generations\":2") != std::string::npos && audit.find("private-") == std::string::npos &&
-            audit.find("\"finiteExpiration\":true") != std::string::npos, "rotation/secret-free diagnostics failed");
+    auto hosted_run = observer_run;
+    hosted_run.replace(hosted_run.find("tbot-test"), std::string("tbot-test").size(), "virtual-quad-test");
+    auto invalid_hosted_run = cloud_run;
+    invalid_hosted_run.insert(invalid_hosted_run.find(R"(\"thingId\")"), R"(\"conversationProvider\":\"other\",)");
+    MicrovmApplication hosted([](const MicrovmRun&, MicrovmApplication& host) {
+        while (!host.stopping()) std::this_thread::sleep_for(1ms);
+    }, {}, true);
+    require(hosted.hook("/run", invalid_hosted_run).status == 400 && hosted.hook("/run", cloud_run).status == 200 &&
+            hosted.hook("/run", cloud_run).status == 200 && hosted.hook("/run", observer_run).status == 409,
+            "assignment accepted a provider override or changed device profile");
+    require(hosted.install_live_grant("{}").status == 409, "TBot did not wait for assignment proof");
+    hosted.stop();
+    auto isolated_run = hosted_run;
+    MicrovmApplication isolated([](const MicrovmRun&, MicrovmApplication& host) {
+        while (!host.stopping()) std::this_thread::sleep_for(1ms);
+    }, {}, true);
+    require(isolated.hook("/run", isolated_run).status == 200, "isolated run rejected");
+    isolated.mcp_control(true, "");
+    isolated.mcp_control(false, "MCP turn completed");
+    require(isolated.status().find("observing") != std::string::npos &&
+            isolated.status().find("control operation failed") == std::string::npos,
+            "completed disarmed MCP turn reported control loss");
+    isolated.control(false, "stale_epoch");
+    require(isolated.status().find("stale_epoch") != std::string::npos, "real lease loss was hidden");
+    const std::string host = "https://fixture.lambda-microvm.eu-central-1.on.aws";
+    const auto grant = [&](const std::string& binding, std::int64_t seconds) {
+        return "{\"binding\":\"" + binding + "\",\"endpoint\":\"" + host +
+            "\",\"openaiApiKey\":\"sk-example-key\",\"token\":\"synthetic-secret\",\"expiresAt\":\"" + std::to_string(wall_now + seconds) + "\"}";
+    };
+    // The controller grants access through the run deadline, even when the AWS token lasts longer.
+    const auto valid = grant("run-1.nonce", 60);
+    isolated.mcp_endpoint(host);
+    isolated.mcp_binding("run-1.nonce");
+    require(isolated.install_live_grant(valid).status == 409, "unverified assignment accepted qualification");
+    isolated.authorized(true, std::chrono::steady_clock::now());
+    auto wrong_endpoint = valid;
+    wrong_endpoint.replace(wrong_endpoint.find("fixture"), 7, "another");
+    require(isolated.install_live_grant(wrong_endpoint).status == 409 &&
+            isolated.install_live_grant(grant("other.nonce", 40)).status == 409 &&
+            isolated.install_live_grant(grant("run-1.nonce", -1)).status == 409 &&
+            isolated.install_live_grant(grant("run-1.nonce", 61)).status == 409 &&
+            isolated.install_live_grant(valid + "{}").status == 400 && !isolated.qualified_mcp(),
+            "invalid qualification enabled Live");
+    require(isolated.install_live_grant(valid).status == 200, "run deadline rejected as the MCP grant deadline");
+    require(isolated.status(true).find("sk-example-key") == std::string::npos &&
+            isolated.take_live_key() == "sk-example-key" && isolated.take_live_key().empty(),
+            "device API key was exposed or retained after delivery");
+    const auto accepted = isolated.qualified_mcp();
+    require(accepted && accepted->expires_at == wall_now + 60 && isolated.install_live_grant(valid).status == 409,
+            "qualification must be single-use and bound to the run deadline");
+    require(isolated.status().find("nonce") == std::string::npos &&
+            isolated.status(true).find("synthetic-secret") == std::string::npos &&
+            isolated.status(true).find("run-1.nonce") != std::string::npos, "unsafe qualification diagnostics");
+    for (const int redcon : {2, 1, 2, 1}) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto state = std::make_pair(Lifecycle{true, redcon, now + 30s, "activation"}, now);
+        const bool eligible = live_session_activation(state, now) == "activation";
+        isolated.authorized(eligible, now);
+        require(isolated.mcp_binding(eligible ? "run-1.nonce" : "") && isolated.qualified_mcp() == accepted &&
+                isolated.install_live_grant(valid).status == 409, "camera transition replaced or reopened qualification");
+    }
+    LiveChatStatus chat;
+    chat.sampled = std::chrono::steady_clock::now();
+    chat.session = chat.sideband = chat.mcp = true;
+    isolated.chat_status(LiveBackend::astra, chat, true);
+    require(isolated.status().find("\"available\":false") != std::string::npos, "grant alone advertised readiness");
+    chat.verified_at = 1;
+    isolated.chat_status(LiveBackend::astra, chat, true);
+    require(isolated.status().find("\"available\":true") != std::string::npos &&
+            isolated.status().find("\"videoConnected\":false") != std::string::npos, "missing REDCON 2 proof");
+    chat.video = "ready";
+    isolated.chat_status(LiveBackend::astra, chat, true);
+    require(isolated.status().find("\"videoConnected\":true") != std::string::npos, "receiver evidence missing");
+    chat.sampled -= 2s;
+    isolated.chat_status(LiveBackend::astra, chat, true);
+    require(isolated.status().find("\"available\":false") != std::string::npos &&
+            isolated.status().find("\"videoConnected\":false") != std::string::npos, "stale receiver evidence retained");
+    isolated.mcp_binding("run-1.next");
+    require(!isolated.qualified_mcp() && isolated.install_live_grant(valid).status == 409 &&
+            isolated.install_live_grant(grant("run-1.next", 40)).status == 200, "stale listener qualification reused");
+    isolated.authorized(false);
+    require(!isolated.qualified_mcp(), "lost assignment retained MCP access");
+    isolated.stop();
+
+    require(isolated.status().find("credentials") == std::string::npos &&
+            isolated.status().find("uptimeMs") == std::string::npos, "debug details escaped into runtime status");
     for (const std::string detail : {"private-secret: KVS status 0xdeadbeef", "iot:DescribeThing: private-secret HTTP 403"}) {
         MicrovmApplication failed([detail](const MicrovmRun&, MicrovmApplication&) { throw std::runtime_error(detail); });
         require(failed.hook("/run", run).status == 200, "failure fixture did not start");
@@ -206,7 +250,7 @@ void tests() {
         }
         require(failed.status().find("private-secret") == std::string::npos, "runtime exception exposed secret material");
     }
-    std::cout << "PASS MicroVM restoration, hooks, attachment bounds and credential audit\n";
+    std::cout << "PASS MicroVM restoration, hooks, attachment bounds and secret redaction\n";
 }
 }
 int main(int argc, char** argv) {

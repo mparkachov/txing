@@ -46,6 +46,10 @@ option(
 )
 option(TXING_KVS_HEADLESS "Build the sender without native camera capture" OFF)
 
+set(TXING_KVS_PATCH_WSS_WRITE ON)
+set(TXING_KVS_PATCH_SCTP_HEARTBEAT ON)
+set(TXING_KVS_PATCH_ICE_CONSENT ON)
+set(TXING_KVS_PATCH_RECEIVER_PROGRESS ON)
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../kvs/cmake/AwsKvsWebRtc.cmake")
 
 set(
@@ -62,10 +66,12 @@ add_library(
     src/config.cpp
     src/markers.cpp
     src/runtime.cpp
+    ../../kvs/live_output.cpp
 )
 
 target_include_directories(
   ${_txing_kvs_lib}
+  PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../kvs"
   PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
@@ -248,6 +254,9 @@ else()
 endif()
 
 if(TXING_KVS_REAL_SDK)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(KVS_JSON REQUIRED IMPORTED_TARGET json-c)
+  target_link_libraries(${_txing_kvs_lib} PRIVATE PkgConfig::KVS_JSON)
   txing_link_kvs_sdk(${_txing_kvs_lib})
   target_sources(${_txing_kvs_lib} PRIVATE src/kvs_session_real.cpp)
   target_compile_definitions(${_txing_kvs_lib} PRIVATE TXING_KVS_REAL_SDK=1
@@ -263,6 +272,13 @@ target_link_libraries(${_txing_kvs_bin} PRIVATE ${_txing_kvs_lib})
 install(TARGETS ${_txing_kvs_bin} RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 
 if(BUILD_TESTING)
+  if(TXING_KVS_REAL_SDK)
+    add_executable(txing-live-sender-tests ../../kvs/live_output_test.cpp)
+    target_include_directories(txing-live-sender-tests SYSTEM PRIVATE "${TXING_AWS_KVS_WEBRTC_SDK_INSTALL_DIR}/include")
+    target_link_libraries(txing-live-sender-tests PRIVATE ${_txing_kvs_lib} PkgConfig::KVS_JSON)
+    add_dependencies(txing-live-sender-tests txing_aws_kvs_webrtc_sdk)
+    add_test(NAME txing-live-sender-tests COMMAND txing-live-sender-tests)
+  endif()
   add_executable(${_txing_kvs_bin}-tests tests/test_main.cpp)
   target_link_libraries(${_txing_kvs_bin}-tests PRIVATE ${_txing_kvs_lib})
   target_compile_definitions(${_txing_kvs_bin}-tests PRIVATE TXING_KVS_REAL_SDK=$<BOOL:${TXING_KVS_REAL_SDK}>)

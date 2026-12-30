@@ -1,4 +1,5 @@
 import type { NotificationTone } from './app-notifications'
+import { isMavlinkAgentActor } from './mavlink-control-label'
 import type { MavlinkVideoStatus } from './VideoControlOverlay'
 
 type Transition = (topic: string, state: string, message: string, tone?: NotificationTone) => void
@@ -19,9 +20,14 @@ export function recordMavlinkTransitions(transition: Transition, input: MavlinkT
   transition('mavlink-timeout', timeout, timeout === 'telemetry' ? 'MAVLink telemetry timed out' :
     timeout === 'connection' ? 'MAVLink connection timed out' : 'MAVLink timeout no longer reported', timeout === 'none' ? 'neutral' : 'error')
   const control = linkStatus !== 'live' && linkStatus !== 'waiting for heartbeat' ? 'unknown' :
-    held ? 'current' : owner ? 'other' : 'none'
-  transition('mavlink-control', control, control === 'current' ? 'MAVLink control held by this session' : control === 'other' ?
-    'MAVLink control held by another controller' : control === 'none' ? 'MAVLink control has no active owner' : 'MAVLink control unavailable')
+    held ? 'current' : !owner ? 'none' : isMavlinkAgentActor(owner) ? 'agent' : 'other'
+  transition('mavlink-control', control, {
+    current: 'MAVLink control held by this session',
+    agent: 'MAVLink control held by Agent',
+    other: 'MAVLink control held by another controller',
+    none: 'MAVLink control has no active owner',
+    unknown: 'MAVLink control unavailable',
+  }[control])
   const armState = armed === true ? 'armed' : armed === false ? 'disarmed' : 'unknown'
   transition('mavlink-armed', armState, armState === 'unknown' ? 'Vehicle armed state unavailable' : `Vehicle ${armState}`)
   const safeMode = mode && /^[A-Za-z0-9 _-]{1,32}$/.test(mode) ? mode : 'unavailable'

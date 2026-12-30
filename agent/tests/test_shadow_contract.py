@@ -32,6 +32,37 @@ class AgentShadowContractTests(unittest.TestCase):
         self.assertValid(load("default-agent-shadow.json"))
         self.assertValid({"state": {"reported": {"lifecycle": {"state": "stopped"}}}})
 
+    def test_hosted_chat_requires_verified_model_and_tools_but_allows_paused_video(self):
+        for device_type in ("tbot", "virtual-quad"):
+            with self.subTest(device_type=device_type):
+                self.check_hosted_chat(ROOT / "devices" / device_type / "aws/agent-shadow.schema.json")
+
+    def check_hosted_chat(self, path):
+        schema = json.loads(path.read_text())
+        Draft202012Validator.check_schema(schema)
+        validator = Draft202012Validator(schema, format_checker=FormatChecker())
+        payload = load("fixtures/agent-shadow.json")
+        reported = payload["state"]["reported"]
+        reported["run"]["readinessProfile"] = "live-mcp"
+        chat = reported["runtime"]["chat"] = {
+            "available": True, "verifiedAt": reported["runtime"]["sampledAt"],
+            "live": {"state": "connected", "videoConnected": False},
+            "model": {"state": "verified", "id": "gpt-6.3-astra"},
+            "mcp": {"state": "verified"},
+        }
+        validator.validate(payload)
+        chat["live"]["videoConnected"] = True
+        validator.validate(payload)
+        for key, invalid in (("mcp", {"state": "granted"}), ("verifiedAt", None),
+                             ("model", {"state": "verified", "id": "unsupported"}),
+                             ("live", {"state": "connected"}), ("token", "never")):
+            broken = deepcopy(payload)
+            broken["state"]["reported"]["runtime"]["chat"][key] = invalid
+            self.assertFalse(validator.is_valid(broken))
+        chat.update(available=False, reason="verifying", verifiedAt=None,
+                    mcp={"state": "granted"}, model={"state": "pending", "id": "gpt-6-luna"})
+        validator.validate(payload)
+
     def test_running_example_keeps_independent_diagnostics(self):
         payload = load("fixtures/agent-shadow.json")
         self.assertValid(payload)

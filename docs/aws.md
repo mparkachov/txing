@@ -121,15 +121,16 @@ order:
 The admin Lambda stack steps are internal to `just aws::deploy`; there are no
 public per-function admin Lambda deploy recipes.
 
-The TBot and virtual-quad catalogs declare a dedicated
-`<thing-id>-agent-conversation` KVS signaling channel for Office chat. Deploy
-the shared catalog and enlistment Lambda with `just aws::deploy`, then
-re-enlist each existing TBot or virtual quad with `just aws::deploy-device`
-using its registered rig, device type and name. The existing Thing and named
-shadows are preserved. The enlistment result reports the channel under
-`auxiliaryResources.agentConversation`. Verify that a second enlistment reports
-the same channel and `created=false`, then deploy the agent stack permissions.
-[Agent deployment](components/agent.md#deployment)
+An agent-capable type declares two dedicated KVS signaling channels.
+`<thing-id>-agent-conversation` carries Office chat. `<thing-id>-live-signaling`
+is reserved for the agent and device. Office uses its own video and MAVLink
+peers. Deploy the shared catalog and enlistment Lambda with `just aws::deploy`.
+Re-enlist existing devices with `just aws::deploy-device` using their registered
+rig, type and original name. Check `auxiliaryResources.agentConversation`
+and `auxiliaryResources.liveSignaling`. A second enlistment should reuse the
+same channels with `created=false` and preserve existing shadows. Refresh
+the TBot daemon environment and device permissions through the ordinary
+board provisioning workflow. [Agent deployment](components/agent.md#deployment)
 
 `just aws::deploy-base` only deploys the base stack named
 `<TXING_AWS_STACK>-aws-base`. The base stack owns Cognito for web authentication,
@@ -165,6 +166,60 @@ Web hosting is externalized to Cloudflare Pages. The type catalog is
 CloudFormation-managed under `/txing` as leaf parameters such as
 `/txing/town/cloud/cloud-mcu/kind` and
 `/txing/town/cloud/cloud-mcu/capabilities`.
+
+### Hosted agent model in the type catalog
+
+Each type declaring `agent` sets `[agent].delegation_model` in its manifest
+and publishes the matching non-secret `String` from the
+[base catalog](../shared/aws/template.yaml).
+
+| Device | Parameter Store path |
+| --- | --- |
+| [Virtual quad](../devices/virtual-quad/manifest.toml) | `/txing/town/cloud/virtual-quad/agent/delegationModel` |
+| [TBot](../devices/tbot/manifest.toml) | `/txing/town/raspi/tbot/agent/delegationModel` |
+
+Both start with `gpt-6.3-astra`. To use `gpt-6-luna` for a type, update its
+manifest and catalog together, then deploy the reviewed base stack. Verify
+with `just aws::type-describe <type-path>`. The next assignment reads the
+selection once. Missing or invalid settings leave chat unavailable. Device
+types without `agent` need neither a model nor Live channels.
+
+### OpenAI credential for an agent
+
+Manage one OpenAI project key per txing manually in **AWS Secrets Manager**
+in the deployment account and region (`eu-central-1`). The secret name is the
+exact txing `thing_id` used by the registry and Office, for example
+`virtual-quad-1knemq`. This is the AWS IoT **Thing name**. The separate IoT
+resource UUID, device type and display name are unsuitable for lookup.
+
+1. In the OpenAI project, review billing, data settings and access to Live,
+   the selected delegation model and remote MCP. Issue a dedicated API key.
+2. In Secrets Manager choose **Store a new secret**, **Other type of secret**,
+   then **Plaintext**. Paste only the raw key. Omit quotes, JSON and whitespace.
+   Use the default AWS managed key `aws/secretsmanager`.
+3. Enter the exact Thing name and leave automatic rotation off. Store it.
+   Confirm the name and current version label from the metadata without
+   displaying the secret. Enrollment and deployment never create or modify it.
+4. Start a new assignment. Confirm a fresh verified chat sample in the
+   [agent shadow](contracts/agent-shadow.md#hosted-chat-readiness). A missing
+   secret, denied lookup or malformed key must leave chat unavailable.
+
+The controller reads `AWSCURRENT` only after matching the execution role,
+image, version, run and listener. It delivers that one credential over the
+authenticated MicroVM grant path. The shared execution role has no Secrets
+Manager read grant. The controller's [resource scope](https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_iam-policies.html)
+includes the generated six-character suffix. Reserve supported Thing-name
+prefixes for these credentials. Operator access to port 8081 is privileged.
+
+For rotation, stop and drain the assignment, issue a replacement key, update
+the same plaintext secret manually and verify the next run. Revoke the old
+provider key after verification. Revoke a compromised key immediately.
+For retirement, drain the device, revoke its key and manually schedule deletion
+of its secret after checking the exact name and account. Neither discharge
+nor rollback manages secret versions. Never paste keys in chat, commands,
+issues, logs, images, Git or Parameter Store.
+
+### Town, rig and device enrollment
 
 `just aws::deploy-town <town-name>` idempotently creates or updates only the
 town thing with ThingType `town` and its `sparkplug` shadow. It prints the

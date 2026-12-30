@@ -125,9 +125,13 @@ struct Fixture {
     std::vector<std::shared_ptr<Board>> boards;
     Time now = Time{} + 100s;
     Session session;
-    explicit Fixture(bool control = true) : op({0, static_cast<std::uint16_t>(client.port), control}, diagnostics),
-        session(profile("tbot", "fixture", "region", "ca"), [this] {
-            auto b = std::make_shared<Board>(); boards.push_back(b); return std::make_unique<TransportStub>(b);
+    explicit Fixture(bool control = true, Connection initial_connection = Connection::connected)
+        : op({0, static_cast<std::uint16_t>(client.port), control}, diagnostics),
+        session(profile("tbot", "fixture", "region", "ca"), [this, initial_connection] {
+            auto b = std::make_shared<Board>();
+            b->connection = initial_connection;
+            boards.push_back(b);
+            return std::make_unique<TransportStub>(b);
         }, op, now) { tick(); }
     void tick() { op.poll(session, now); session.verified({true, 1}, now); REQUIRE(session.tick(now)); }
     void send(const Bytes& bytes) {
@@ -164,8 +168,9 @@ void ports_and_unsolicited_telemetry() {
     REQUIRE(f.op.status().client && !f.op.status().attempted && f.boards[0]->requests.empty() && f.boards[0]->binary.empty());
 }
 void startup_and_byte_preservation() {
-    Fixture f;
-    f.boards[0]->connection = Connection::connecting; f.tick();
+    // Begin with a connecting peer so the observation worker cannot deliver
+    // an obsolete initial connected event during the startup heartbeat.
+    Fixture f(true, Connection::connecting);
     f.send(heartbeat(true)); REQUIRE(f.boards[0]->requests.empty());
     f.boards[0]->connection = Connection::connected; f.tick();
     eventually([&] { f.tick(); return f.op.status().held; });

@@ -599,7 +599,6 @@ func TestAgentEligibilityFollowsMavlinkReadiness(t *testing.T) {
 	}
 	client := &lambdaShadow{version: 1}
 	h := NewLambdaHandler(aws.Config{}, "example.test", testRegistry{awake: true}, client)
-	simulation := true
 	for i, tc := range []struct {
 		health                session.Health
 		redcon                uint8
@@ -608,9 +607,15 @@ func TestAgentEligibilityFollowsMavlinkReadiness(t *testing.T) {
 		{session.Health{Heartbeat: true}, 3, false, false, false},
 		{session.Health{Heartbeat: true, Mavlink: true}, 2, true, false, true},
 		{session.Health{Heartbeat: true, Navigation: true, Mavlink: true, Video: true}, 1, true, true, true},
+		// Refreshing on an open socket preserves both source services.
+		{session.Health{Heartbeat: true, Navigation: true, Mavlink: true, Video: true}, 1, true, true, true},
 		{session.Health{Heartbeat: true, Navigation: true, Mavlink: true}, 2, true, false, true},
+		{session.Health{Heartbeat: true, Navigation: true, Mavlink: true, Video: true}, 1, true, true, true},
+		{session.Health{Heartbeat: true, Navigation: true, Video: true}, 3, false, true, false},
+		{session.Health{Heartbeat: true, Navigation: true, Mavlink: true, Video: true}, 1, true, true, true},
+		{session.Health{}, 3, false, false, false},
 	} {
-		sampledAt := now + int64(i) + 1
+		sampledAt := now + int64(i)*5_000 + 1
 		if err := state.UpdateHealth("owner-1", tc.health, sampledAt); err != nil {
 			t.Fatal(err)
 		}
@@ -620,7 +625,7 @@ func TestAgentEligibilityFollowsMavlinkReadiness(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := encodeProjection(lifecycle.Projection{
-			TimestampMS: sampledAt, REDCON: tc.redcon, SessionID: startID, Simulation: &simulation,
+			TimestampMS: sampledAt, REDCON: tc.redcon, SessionID: startID, Simulation: &tc.health.Heartbeat,
 			Mavlink: tc.mavlink, Video: tc.video, Agent: tc.agent,
 			Receipt: lifecycle.Receipt{RequestID: startID, Sequence: 25, REDCON: 1, Status: lifecycle.Status(state.Receipt.Status)},
 		})

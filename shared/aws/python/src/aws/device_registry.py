@@ -566,6 +566,7 @@ class AwsDeviceRegistry:
             manifest.render_board_video_channel_name(device_id=thing_name),
             manifest.render_mavlink_channel_name(device_id=thing_name),
             manifest.render_agent_conversation_channel_name(device_id=thing_name),
+            manifest.render_live_signaling_channel_name(device_id=thing_name),
         ):
             if channel_name:
                 self.ensure_signaling_channel(channel_name)

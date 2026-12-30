@@ -45,7 +45,7 @@ How do you keep a field device reachable when its main computer, camera and high
 
     ---
 
-    Separate eligibility, execution and control authority. Decide where an operator process should run.
+    Follow a question from Office to the agent. Check when it can answer, see the camera or request control.
 
 -   :material-transit-connection-variant: **[Full-stack coverage](full-stack-coverage.md)**
 

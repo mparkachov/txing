@@ -74,6 +74,23 @@ healthy SITL, media recovery has a 30-second bound. Committed simulation changes
 trigger a separate projection invocation, which publishes DDATA for Witness.
 The availability watermark and expiry fence older reports in both consumers.
 
+The simulator distinguishes ICE configuration refresh from loss of the
+signaling WebSocket. A master that was already serving its source can remain
+available for up to ten seconds during an ICE refresh while the SDK reports
+an open socket. This covers a slow viewer join within the existing ten-second
+reconnect budget. Intermediate callbacks and retries cannot extend the window.
+Startup and recovery require a connected master and fresh source evidence.
+Disconnect, failed refresh, lost transport or expiry withdraws the affected
+service. Source heartbeat, camera, navigation, health file, session and flight
+lease checks run independently throughout. The 30-second recovery window
+keeps the simulator process alive while the reported readiness can fall.
+
+Viewer receipt is independent of device readiness. No viewer needs to be
+present for the device to become ready. A single stalled viewer can lose
+control and reconnect without invalidating the other peers. Loss of the
+device video service with available MAVLink gives REDCON 2. Device MAVLink
+loss gives REDCON 3 and withdraws agent eligibility.
+
 Startup is bounded to 90 seconds, flight to 12 minutes and cleanup to 30
 seconds inside the 900-second Lambda timeout. Stop changes the matching
 session to `stopping`; the owner receives an IoT MQTT shadow notification,
@@ -83,6 +100,10 @@ subscription, including reconnection, to catch changes missed while offline.
 It pauses health renewal during a disconnect and allows up to ten seconds to
 reconnect, bounded by the last readiness expiry. If recovery fails, the
 workload shuts down. A rig sleep or changed assignment also stops the session.
+Each rig shadow notification triggers a fresh assignment check. Missing
+REDCON, node death or loss of the matching live rig still stops the workload.
+[Witness commits a cloud rig refresh in one shadow update](sparkplug-lifecycle.md#cloud-rig-shadow-updates)
+so the owner can require REDCON 1 throughout a routine census.
 
 An asynchronous Lambda failure destination emits an EventBridge event whose
 request ID can finalize only the invocation that owned the session. If that
@@ -107,6 +128,17 @@ one complete MAVLink 2 frame per binary message and the common JSON lease
 operations. The simulator owns lease arbitration and the loopback write
 gate inside the media worker. Viewers start read-only.
 The browser enables flight commands with fresh telemetry and decoded video.
+An explicit [Office takeover](components/office.md#operator-takeover) sends
+`control.activate` with `takeover=true` regardless of cached ownership.
+The simulator switches peer and increments the epoch under the same lock
+used to forward frames. Pending writes, renewals, releases and disconnection
+from the displaced peer cannot affect the new lease. The agent requests
+`takeover=false` and cannot displace an owner.
+
+Handoff bypasses the normal release path. It preserves the last uplink time
+for delayed arm detection if the new owner disconnects. In airborne Guided
+flight it sends a zero velocity and yaw rate target. It leaves the flight
+mode unchanged. A handoff cannot retract commands already delivered to SITL.
 The simulator bridge verifies readiness, peer identity, and lease epoch
 before forwarding complete MAVLink 2 frames byte for byte to loopback SITL.
 ArduCopter validates the frames and their commands. Office takes off through
@@ -125,27 +157,59 @@ disarmed telemetry if it needs to confirm the effects of recent uplink.
 
 Fresh MAVLink readiness at REDCON 2 starts the virtual quad agent. The simulation
 session ID identifies the activation. Chat and MAVLink observation can start at
-REDCON 2. The agent opens video at REDCON 1 on the same run. The two device peers
-use KVS TURN. The agent budget and simulator shutdown deadline cap early hosting,
+REDCON 2. An ordinary observer opens video at REDCON 1 on the same run.
+Its two device peers use KVS TURN. The hosted Live profile keeps its
+video path entirely on the simulator. The agent budget and simulator shutdown deadline cap early hosting,
 and the startup and flight deadlines bound runtime authority.
 At REDCON 1, an explicit `--control` request can acquire a free lease using
 the same operator path as TBot. The current lease holder keeps control until
-release or revocation. On readiness loss, expiry, a stopped session, or a
-replacement session, the agent closes its peers and the controller retires the run.
+operator takeover, release or revocation. A return to REDCON 2 revokes flight
+authority and retains observation. Loss of assignment readiness, expiry, Stop
+or replacement closes the peers and the controller retires the run.
 Agent health is diagnostic and independent of simulator readiness.
 [Agent shadow contract](contracts/agent-shadow.md)
 · [Agent profiles](components/agent.md#profiles-and-lifecycle)
 
-The isolated direct-Live qualification uses a separate data-only signaling
+The hosted agent uses a separate data-only signaling
 channel bound to the same simulator activation. The media worker feeds GPT-Live
 from the existing encoder. The agent brokers SDP, observes Live over sideband,
-and connects to MAVLink for read-only telemetry. Losing the signaling lease
+and receives MAVLink for independent telemetry verification. Losing the signaling lease
 retires the Live sender independently of the simulator's normal video service.
-Continuous local-chat attempts use the same short signaling lease and remain
+For [hosted Live](agent-conversation-architecture.md#one-hosted-session-across-camera-changes),
+the sender can offer Opus, H.264 and the events channel before the first
+camera frame. It keeps sending silence every 20 ms while H.264 is paused.
+The agent includes `videoEnabled` and a monotonically increasing `videoEpoch`
+in the activation-bound signaling messages. The sender echoes the epoch and
+sets `videoStart` to zero until a new keyframe and fresh receiver progress
+establish this view. The nonzero value identifies the first keyframe of the
+current interval in the cumulative keyframe count. Delayed status from an
+older epoch cannot enable a view.
+
+At REDCON 2 or on source loss the sender clears the pending video queue
+and receiver baseline. On recovery it waits for a new keyframe from the same
+encoder, preserving the original media clock.
+
+Continuous attempts use the same short signaling lease and remain
 eligible for the active simulator session. Their sender uses authenticated
 ICE consent checks on the selected pair, and stops sending if consent expires.
-The standalone qualification attempts use a two-minute cap.
-[Direct-media qualification](../devices/virtual-quad/README.md#qualify-direct-live-media)
+The simulator samples the video transceiver's RTCP receiver reports once per
+second. A shared sender SDK patch exposes the extended highest received RTP
+sequence number already parsed by the SDK. Progress means the remote endpoint
+reported newer video packets. It cannot establish decoding or model processing.
+Absent supported reports leave reception unverified. Once a report supplies a
+baseline during active transmission, 15 seconds without forward progress retires only that direct peer
+through the camera-loss path. This limit tolerates sparse reports while
+bounding the use of stale receipt evidence. A replacement starts with no
+inherited evidence. Sending frames and renewing signaling do not refresh it.
+The device catalog provisions `<thing-id>-live-signaling` at enlistment.
+The launcher binds the sender to the actual simulator session. The agent
+reads the [delegation model](agent-conversation-architecture.md#chat-ready-on-first-appearance)
+once per run. Its shadow separates direct receipt from agent video ingress.
+
+At REDCON 1 a verified operator turn can invoke the
+[simulator catalog](components/agent.md#office-chat) over the existing MAVLink
+peer. Only the simulator grants control, arbitrates takeover and initiates
+landing on authority loss. At REDCON 2 the agent uses passive status only.
 
 ## Release and verification
 

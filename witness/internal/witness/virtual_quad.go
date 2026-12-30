@@ -52,7 +52,7 @@ func projectVirtualQuad(ctx context.Context, message *SparkplugMessage, reported
 			payload["metrics"] = prepareMetricPatchForMerge(message.Metrics)
 		} else {
 			currentMetrics, _ := currentPayload["metrics"].(map[string]any)
-			payload["metrics"] = replaceVirtualQuadMetrics(currentMetrics, message.Metrics)
+			payload["metrics"] = replacementMetrics(currentMetrics, message.Metrics)
 		}
 		err = client.UpdateSparkplugShadow(ctx, deviceID, map[string]any{
 			"version": version,
@@ -64,23 +64,4 @@ func projectVirtualQuad(ctx context.Context, message *SparkplugMessage, reported
 		}
 	}
 	return fmt.Errorf("virtual quad %q sparkplug shadow update contention", deviceID)
-}
-
-// A shadow update merges objects. Null each retired field in the same update
-// that replaces the metrics and advances the payload timestamp.
-func replaceVirtualQuadMetrics(current, next map[string]any) map[string]any {
-	patch := cloneAnyMap(next)
-	for key, value := range current {
-		nextValue, exists := next[key]
-		if !exists {
-			patch[key] = nil
-			continue
-		}
-		currentObject, currentIsObject := value.(map[string]any)
-		nextObject, nextIsObject := nextValue.(map[string]any)
-		if currentIsObject && nextIsObject {
-			patch[key] = replaceVirtualQuadMetrics(currentObject, nextObject)
-		}
-	}
-	return patch
 }

@@ -71,7 +71,7 @@ const commandAckFrame = (command: number, result = 0): Uint8Array => {
   })
 }
 
-const createSession = () => {
+const createSession = (setTimer?: typeof window.setTimeout) => {
   const textMessages: string[] = []
   const binaryFrames: Uint8Array[] = []
   const states: Array<{ held: boolean; state: ReturnType<typeof controlState> }> = []
@@ -82,7 +82,7 @@ const createSession = () => {
       let next = 0
       return () => `request-${++next}`
     })(),
-    setTimeout: (() => 1) as typeof window.setTimeout,
+    setTimeout: setTimer ?? ((() => 1) as typeof window.setTimeout),
     clearTimeout: (() => undefined) as typeof window.clearTimeout,
     onControlState: (state, held) => states.push({ state, held }),
     onFlightState: () => {},
@@ -104,6 +104,49 @@ const lastRequest = (messages: string[]): Record<string, unknown> =>
   JSON.parse(messages[messages.length - 1] ?? '{}') as Record<string, unknown>
 
 describe('shared MAVLink Office control', () => {
+  test('a state snapshot is not a takeover grant', async () => {
+    const { session, textMessages } = createSession()
+    const request = session.takeControl()
+    const owner = { sessionId: 'other', epoch: 1, actor: 'operator@example.test' }
+    session.handleMessage(controlResponse(String(lastRequest(textMessages).requestId), controlState({ activeControl: owner })))
+    await expect(request).rejects.toThrow('no valid grant')
+    expect(session.hasActiveControl()).toBe(false)
+    session.close()
+  })
+
+  test('a displaced pilot stops pending commands and remains an observer until another explicit takeover', async () => {
+    let renew: () => void = () => { throw new Error('missing renewal') }
+    const { session, states, textMessages } = createSession(((run: () => void, delay: number) => {
+      if (delay === 3_500) renew = run
+      return 1
+    }) as typeof window.setTimeout)
+    const owner = { sessionId: 'first', epoch: 1, actor: 'operator@example.test' }
+    const next = { ...owner, sessionId: 'second', epoch: 2 }
+    const requestId = () => String(lastRequest(textMessages).requestId)
+    const acquire = session.takeControl()
+    session.handleMessage(controlResponse(requestId(), controlState({ activeControl: owner }), 'control.activated'))
+    await acquire
+    const command = session.armDisarm(target, true)
+    renew()
+    expect(lastRequest(textMessages)).toMatchObject({ type: 'control.renew_active', epoch: 1 })
+    session.handleMessage(JSON.stringify({ type: 'control.error', requestId: requestId(),
+      code: 'stale_epoch', message: 'lease is no longer active' }))
+    await expect(command).rejects.toMatchObject({ code: 'stale_epoch' })
+    expect(lastRequest(textMessages).type).toBe('control.get_state')
+    session.handleMessage(controlResponse(requestId(), controlState({ activeControl: next })))
+    expect(states.at(-1)).toEqual({ held: false, state: controlState({ activeControl: next }) })
+    await expect(session.sendNeutral(target)).rejects.toMatchObject({ code: 'stale_epoch' })
+    expect(textMessages.map((entry) => JSON.parse(entry).type)).toEqual([
+      'control.activate', 'control.renew_active', 'control.get_state',
+    ])
+    const retake = session.takeControl()
+    expect(lastRequest(textMessages)).toMatchObject({ type: 'control.activate', takeover: true })
+    session.handleMessage(controlResponse(requestId(), controlState({ activeControl: { ...owner, epoch: 3 } }), 'control.activated'))
+    await retake
+    expect(session.hasActiveControl()).toBe(true)
+    session.close()
+  })
+
   test('explicit manual takeover ignores a stale empty owner cache and uses ordinary Manual/Arm commands', async () => {
     const fixture = createSession()
     fixture.handle.sendText = (message) => {

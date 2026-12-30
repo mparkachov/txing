@@ -12,7 +12,7 @@ class StubKvsSession final : public KvsSession {
         started_ = true;
     }
 
-    bool SignalingConnected() const noexcept override { return false; }
+    SignalingStatus SignalingState() noexcept override { return SignalingStatus::offline; }
 
     void PushH264AccessUnit(
         const std::uint8_t* data,

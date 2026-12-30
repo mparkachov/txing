@@ -208,8 +208,8 @@ function TxingPanel({
   const shouldRenderBoardVideo = isBoardVideoExpanded && reportedRedcon === 1
   const activeControlOwnership = getActiveControlOwnership(robotControl)
   const activeControlActor = robotControl?.activeControl?.actor
-  const shouldRenderTakeControlButton =
-    activeControlOwnership === 'none' || activeControlOwnership === 'other'
+  const shouldRenderTakeControlButton = activeControlOwnership !== 'current' &&
+    (activeControlOwnership !== 'unknown' || mcpTransport !== null)
   const activeControlLabel = activeControlOwnership === 'current' ? 'You have active control'
     : activeControlOwnership === 'other' ? `Active control held by ${activeControlActor ?? 'another session'}`
       : activeControlOwnership === 'none' ? 'View only' : 'MCP active-control status pending'
@@ -219,7 +219,6 @@ function TxingPanel({
         state: activeControlOwnership,
         label: activeControlLabel,
         action: shouldRenderTakeControlButton ? {
-          label: activeControlOwnership === 'other' ? 'Take over control' : 'Take control',
           disabled: !isShadowConnected || isTakeControlPending,
           run: onTakeControl,
         } : undefined,

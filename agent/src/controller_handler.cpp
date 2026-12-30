@@ -3,6 +3,8 @@
 #include "agent/reconcile.hpp"
 #include "agent/runtime_sample.hpp"
 #include <aws/core/utils/UUID.h>
+#include <aws/secretsmanager/SecretsManagerClient.h>
+#include <aws/secretsmanager/model/GetSecretValueRequest.h>
 #include <aws/core/utils/json/JsonSerializer.h>
 #include <algorithm>
 #include <chrono>
@@ -14,6 +16,25 @@
 #include <curl/curl.h>
 
 namespace txing::agent {
+// The controller alone can read device secrets. The MicroVM receives only its
+// own key, after restoration and matching the assignment and listener.
+std::string read_device_key(const std::string& thing,
+                            const std::shared_ptr<Aws::Auth::AWSCredentialsProvider>& credentials,
+                            const Aws::Client::ClientConfiguration& config) {
+    Aws::SecretsManager::SecretsManagerClient secrets(credentials, config);
+    Aws::SecretsManager::Model::GetSecretValueRequest request;
+    request.SetSecretId(thing.c_str());
+    request.SetVersionStage("AWSCURRENT");
+    const auto response = secrets.GetSecretValue(request);
+    if (!response.IsSuccess() || response.GetResult().GetName() != request.GetSecretId())
+        throw std::runtime_error("device credential unavailable");
+    const auto& value = response.GetResult().GetSecretString();
+    if (value.empty() || value.size() > 4096 ||
+        value.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") != Aws::String::npos)
+        throw std::runtime_error("invalid device credential");
+    return {value.data(), value.size()};
+}
+
 namespace {
 std::int64_t now_seconds() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -54,6 +75,9 @@ public:
     std::string identity() override {
         const Aws::String id = Aws::Utils::UUID::RandomUUID(); return id.c_str();
     }
+    bool requires_live_proof() const override {
+        return true;
+    }
     std::string request(const std::string& run_id, const Activation& activation, std::int64_t now) override {
         return make_cloud_request(config_.cloud, thing_, run_id, activation.id, activation.deadline, now,
                                   type_ == "virtual-quad");
@@ -91,7 +115,7 @@ std::size_t status_body(char* data, std::size_t size, std::size_t count, void* o
     if (bytes > 16384 || body.size() > 16384 - bytes) return 0;
     body.append(data, bytes); return bytes;
 }
-std::string read_status(CloudMicrovms& cloud, const CloudRun& run) {
+std::string attachment_request(CloudMicrovms& cloud, const CloudRun& run, const std::string& grant) {
     const auto endpoint = microvm_https_endpoint(run.endpoint);
     auto token = cloud.token(run.id, 8081, 1);
     CURL* curl = curl_easy_init();
@@ -103,7 +127,13 @@ std::string read_status(CloudMicrovms& cloud, const CloudRun& run) {
     if (!extended) { curl_slist_free_all(headers); curl_easy_cleanup(curl); throw std::runtime_error("could not allocate status headers"); }
     headers = extended;
     std::string body;
-    const auto url = endpoint + "/status";
+    const auto url = endpoint + (grant.empty() ? "/status" : "/live-grant");
+    if (!grant.empty()) {
+        auto* json = curl_slist_append(headers, "Content-Type: application/json");
+        if (!json) { curl_slist_free_all(headers); curl_easy_cleanup(curl); throw std::runtime_error("grant headers unavailable"); }
+        headers = json;
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, grant.c_str());
+    }
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str()); curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, status_body); curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 2000L); curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 4000L);
@@ -114,12 +144,20 @@ std::string read_status(CloudMicrovms& cloud, const CloudRun& run) {
     if (status != CURLE_OK || code != 200) throw std::runtime_error("authenticated runtime status request failed");
     return body;
 }
-void sample_thing(AwsDevice& device, CloudMicrovms& cloud, const std::string& thing, bool stop_only = false) {
+std::string read_status(CloudMicrovms& cloud, const CloudRun& run) {
+    return attachment_request(cloud, run, {});
+}
+using ReadKey = std::function<std::string(const std::string&)>;
+
+void sample_thing(AwsDevice& device, CloudMicrovms& cloud, const std::string& thing,
+                  const CloudConfig& config, const ReadKey& read_key, bool stop_only = false) {
     auto snapshot = parse_controller_shadow(device.agent_shadow(thing));
     if (!snapshot.state.run || snapshot.state.run->phase != RunPhase::running) return;
     const auto run = *snapshot.state.run;
-    const auto host = cloud.get(run.microvm_id);
+    const auto details = cloud.describe(run.microvm_id);
+    const auto& host = details.run;
     if (host.id != run.microvm_id || host.state != "RUNNING") return;
+    const auto started = std::chrono::steady_clock::now();
     const auto status = read_status(cloud, host);
     auto latest = parse_controller_shadow(device.agent_shadow(thing));
     if (!latest.state.run || latest.state.run->run_id != run.run_id || latest.state.run->microvm_id != run.microvm_id ||
@@ -141,8 +179,27 @@ void sample_thing(AwsDevice& device, CloudMicrovms& cloud, const std::string& th
         fresh.version != latest.state.activation.projection_version) return;
     // The sample parser also checks both identities, the activation deadline,
     // running state and the runtime's fresh assignment verification.
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count() + 2;
+    if (run.live_mcp && !runtime_verified_for(latest, thing, status, elapsed)) return;
     const auto patch = runtime_sample_patch(latest, host.endpoint, status, now_seconds());
-    device.update_agent_shadow(thing, patch); // A conflict discards this sample.
+    if (!device.update_agent_shadow(thing, patch)) return; // A conflict discards this sample.
+    if (!run.live_mcp || !read_key || details.image != config.image || details.version != config.image_version ||
+        details.execution_role != config.execution_role || thing.rfind(type + "-", 0) != 0 ||
+        saved_launch_image(run.request, run.run_id, thing, run.activation_id) != config.image) return;
+    // The controller runs with reserved concurrency one. On ambiguous delivery
+    // the next sample checks installed state before issuing another grant.
+    const auto binding = pending_mcp_binding(latest, thing, status, elapsed);
+    if (binding.empty()) return;
+    const auto deadline = latest.state.activation.activation->deadline;
+    const auto key = read_key(thing);
+    const auto token = cloud.token(host.id, 8082, 60);
+    if (now_seconds() >= deadline) return;
+    Aws::Utils::Json::JsonValue grant;
+    grant.WithString("openaiApiKey", key.c_str()).WithString("token", token.c_str()).WithString("binding", binding.c_str())
+        .WithString("endpoint", microvm_https_endpoint(host.endpoint).c_str())
+        .WithString("expiresAt", std::to_string(deadline).c_str());
+    attachment_request(cloud, host, grant.View().WriteCompact().c_str());
 }
 void note_sample_error(AwsDevice& device, const std::string& thing) {
     try {
@@ -248,7 +305,7 @@ RunFollowup parse_followup(Aws::Utils::Json::JsonView event, bool fenced, const 
     return {identity("thingName"), identity("activationId"), identity("runId"), image, cutoff, fenced};
 }
 void handle_followup(Aws::Utils::Json::JsonView event, bool fenced, AwsDevice& device, CloudMicrovms& cloud,
-                     ControllerTimers& timers, const ControllerConfig& config, bool enabled) {
+                     ControllerTimers& timers, const ControllerConfig& config, bool enabled, const ReadKey& read_key = {}) {
     const auto work = parse_followup(event, fenced, config.cloud.image);
     const auto original = read_assignment(device, work.thing);
     if (!fenced && !same_run(original, work)) return;
@@ -292,7 +349,7 @@ void handle_followup(Aws::Utils::Json::JsonView event, bool fenced, AwsDevice& d
     }
     if (next.empty()) throw std::runtime_error("agent compute still unresolved after hosting cutoff");
     if (enabled) {
-        try { sample_thing(device, cloud, work.thing); }
+        try { sample_thing(device, cloud, work.thing, config.cloud, read_key); }
         catch (const std::exception& error) {
             std::cerr << "controller status: " << error.what() << '\n';
             note_sample_error(device, work.thing);
@@ -432,11 +489,14 @@ void handle_controller_event(const std::string& event, const ControllerConfig& c
     const auto view = body.View();
     AwsDevice device(credentials, client_config);
     CloudMicrovms cloud(credentials, client_config);
+    const ReadKey read_key = [&](const std::string& thing) {
+        return read_device_key(thing, credentials, client_config);
+    };
     ControllerTimers timers(config.schedules, credentials, client_config);
     if (view.ValueExists("source") && view.GetObject("source").IsString()) {
         const auto source = view.GetString("source");
         if (source == followup_source || source == fenced_source) {
-            handle_followup(view, source == fenced_source, device, cloud, timers, config, true);
+            handle_followup(view, source == fenced_source, device, cloud, timers, config, true, read_key);
             return;
         }
     }
@@ -458,7 +518,7 @@ void handle_controller_event(const std::string& event, const ControllerConfig& c
             reconcile_thing(device, cloud, timers, config, thing, 12, trigger ? &*trigger : nullptr);
         }, [&](bool stop_only) {
             if (skip) return;
-            try { sample_thing(device, cloud, thing, stop_only); }
+            try { sample_thing(device, cloud, thing, config.cloud, read_key, stop_only); }
             catch (const std::exception& error) {
                 std::cerr << "controller status: " << error.what() << '\n';
                 if (!stop_only) note_sample_error(device, thing);

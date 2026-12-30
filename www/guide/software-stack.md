@@ -13,7 +13,7 @@ The reference implementation assigns each component a small set of responsibilit
 | [Rig](https://github.com/mparkachov/txing/blob/main/docs/components/rig.md) | Go daemons | Radio adapters, inventory, evidence collection and Sparkplug publication |
 | [Witness](https://github.com/mparkachov/txing/blob/main/docs/components/witness.md) | Go on AWS Lambda | Projection of live lifecycle reports into named shadows |
 | [Office](https://github.com/mparkachov/txing/blob/main/docs/components/office.md) | React and TypeScript | Command selection, state display and operator sessions |
-| [Agent](https://github.com/mparkachov/txing/blob/main/docs/components/agent.md) | C++ | An operator process with its own device connections and assignment lifecycle |
+| [Agent](https://github.com/mparkachov/txing/blob/main/docs/components/agent.md) | C++ | Manages GPT-Live, delegated MCP tools and authenticated Office chat while the device sends video directly |
 
 ## Build automation, packaging and rollout
 

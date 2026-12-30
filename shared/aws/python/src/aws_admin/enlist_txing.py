@@ -544,29 +544,29 @@ class EnlistService:
     ) -> dict[str, Any]:
         resources = record.get("resources")
         if not isinstance(resources, Mapping):
-            if "mavlink" in _capabilities(record, context=self._record_context(record)):
-                raise EnlistError(
-                    f"type catalog record {self._record_context(record)!r} declares mavlink without resources.mavlink.channelName"
-                )
-            return {}
+            resources = {}
         capabilities = _capabilities(record, context=self._record_context(record))
-        ensured: dict[str, Any] = {}
-        for resource_name in ("boardVideo", "mavlink", "agentConversation"):
+        channels: dict[str, str] = {}
+        for name, suffix in (("agentConversation", "agent-conversation"), ("liveSignaling", "live-signaling")):
+            resource = resources.get(name)
+            if "agent" in capabilities:
+                if not isinstance(resource, Mapping) or resource.get("channelName") != "{device_id}-" + suffix:
+                    raise EnlistError(f"agent requires a device-scoped resources.{name}.channelName")
+            elif resource is not None:
+                raise EnlistError(f"resources.{name} requires the agent capability")
+        for resource_name in ("boardVideo", "mavlink", "agentConversation", "liveSignaling"):
             resource = resources.get(resource_name)
-            if not isinstance(resource, Mapping):
-                if resource_name == "mavlink" and "mavlink" in capabilities:
-                    raise EnlistError(
-                        f"type catalog record {self._record_context(record)!r} declares mavlink without resources.mavlink.channelName"
-                    )
-                continue
-            template = _optional_text(resource, "channelName")
+            template = _optional_text(resource, "channelName") if isinstance(resource, Mapping) else None
             if template is None:
                 if resource_name == "mavlink" and "mavlink" in capabilities:
                     raise EnlistError(
                         f"type catalog record {self._record_context(record)!r} declares mavlink without resources.mavlink.channelName"
                     )
                 continue
-            channel_name = template.replace("{device_id}", thing_name)
+            channels[resource_name] = template.replace("{device_id}", thing_name)
+
+        ensured: dict[str, Any] = {}
+        for resource_name, channel_name in channels.items():
             client = self._runtime.client("kinesisvideo", region_name=self._runtime.region_name)
             created = False
             try:

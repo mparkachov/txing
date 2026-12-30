@@ -1,7 +1,6 @@
 #include "agent/core.hpp"
 #include "agent/kvs.hpp"
 #include "agent/manual.hpp"
-#include "agent/local_conversation.hpp"
 #include "kvs_master/serialized_data_channel.hpp"
 #include <aws/core/utils/json/JsonSerializer.h>
 #include <arpa/inet.h>
@@ -9,82 +8,11 @@
 #include <unistd.h>
 #include <sys/socket.h>
 #include <array>
-#include <map>
 #include <sstream>
 #include <stdexcept>
 using namespace txing::agent;
 using namespace std::chrono_literals;
 Bytes frame(bool);
-void local_signaling() {
-    auto reserve = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (reserve < 0) throw std::runtime_error("local signaling fixture socket failed");
-    sockaddr_in address{}; address.sin_family = AF_INET; address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (bind(reserve, reinterpret_cast<sockaddr*>(&address), sizeof(address))) throw std::runtime_error("fixture bind failed");
-    socklen_t address_size = sizeof(address);
-    if (getsockname(reserve, reinterpret_cast<sockaddr*>(&address), &address_size)) throw std::runtime_error("fixture port failed");
-    const auto port = ntohs(address.sin_port); close(reserve);
-    std::atomic<bool> offered{false}, disconnected{false};
-    std::string viewer;
-    std::mutex viewer_mutex;
-    LocalConversationSignaling server(port, "test-thing", "test-run", 123456789,
-        [&](const std::string& id, const std::string& type, const std::string& payload) {
-            if (type == "offer" && payload == "fixture-offer") {
-                std::lock_guard<std::mutex> lock(viewer_mutex); viewer = id; offered = true;
-            }
-            if (type == "close") disconnected = true;
-        });
-    auto connect_socket = [&] {
-        int client = ::socket(AF_INET, SOCK_STREAM, 0);
-        if (client < 0) throw std::runtime_error("fixture client failed");
-        timeval timeout{3, 0}; setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-        if (connect(client, reinterpret_cast<sockaddr*>(&address), sizeof(address))) throw std::runtime_error("fixture connect failed");
-        return client;
-    };
-    auto handshake = [&](int client, const std::string& origin) {
-        const auto host = "127.0.0.1:" + std::to_string(port);
-        const std::string request = "GET /conversation HTTP/1.1\r\nHost: " + host +
-            "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
-            "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: txing.agent.local.v1\r\nOrigin: " + origin + "\r\n\r\n";
-        if (send(client, request.data(), request.size(), 0) != static_cast<ssize_t>(request.size())) throw std::runtime_error("fixture handshake write failed");
-        std::string response; char c;
-        while (response.find("\r\n\r\n") == std::string::npos && response.size() < 4096) {
-            if (recv(client, &c, 1, 0) != 1) break;
-            response.push_back(c);
-        }
-        return response;
-    };
-    int denied = connect_socket();
-    const auto rejected = handshake(denied, "http://attacker.example"); close(denied);
-    if (rejected.find(" 101 ") != std::string::npos) throw std::runtime_error("untrusted local origin accepted");
-    int client = connect_socket();
-    if (handshake(client, "http://localhost:5173").find(" 101 ") == std::string::npos)
-        throw std::runtime_error("trusted local origin rejected");
-    auto read_frame = [&] {
-        unsigned char header[2];
-        if (recv(client, header, 2, MSG_WAITALL) != 2 || (header[0] & 15) != 1 || (header[1] & 128))
-            throw std::runtime_error("local fixture frame header failed");
-        std::size_t length = header[1] & 127;
-        if (length == 126) { unsigned char extended[2]; if (recv(client, extended, 2, MSG_WAITALL) != 2) throw std::runtime_error("frame length failed"); length = (extended[0] << 8) | extended[1]; }
-        if (length > 4096) throw std::runtime_error("fixture frame too large");
-        std::string value(length, '\0');
-        if (recv(client, value.data(), length, MSG_WAITALL) != static_cast<ssize_t>(length)) throw std::runtime_error("fixture frame failed");
-        return value;
-    };
-    if (read_frame().find("test-thing") == std::string::npos) throw std::runtime_error("local identity missing");
-    const std::string message = R"({"type":"offer","payload":"fixture-offer"})";
-    std::vector<unsigned char> bytes{0x81, static_cast<unsigned char>(0x80 | message.size()), 1, 2, 3, 4};
-    for (std::size_t i = 0; i < message.size(); ++i) bytes.push_back(static_cast<unsigned char>(message[i]) ^ bytes[2 + i % 4]);
-    if (send(client, bytes.data(), bytes.size(), 0) != static_cast<ssize_t>(bytes.size())) throw std::runtime_error("fixture offer write failed");
-    const auto deadline = std::chrono::steady_clock::now() + 3s;
-    while (!offered && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(10ms);
-    if (!offered) throw std::runtime_error("local offer not delivered");
-    { std::lock_guard<std::mutex> lock(viewer_mutex); server.send(viewer, "answer", "fixture-answer"); }
-    if (read_frame().find("fixture-answer") == std::string::npos) throw std::runtime_error("local answer not delivered");
-    close(client);
-    const auto close_deadline = std::chrono::steady_clock::now() + 3s;
-    while (!disconnected && std::chrono::steady_clock::now() < close_deadline) std::this_thread::sleep_for(10ms);
-    if (!disconnected) throw std::runtime_error("local disconnect not delivered");
-}
 namespace {
 void require(bool ok, const char* what) { if (!ok) throw std::runtime_error(what); }
 // Signaling is exchanged in memory; the production Peer, ICE/DTLS/SRTP/SCTP,
@@ -344,31 +272,4 @@ void sdk_concurrent_data_channel() {
         std::this_thread::sleep_for(2ms);
     require(send_errors == 0 && corrupt == 0, "concurrent SDK sends failed or changed message type/content");
     require(binary_received == count && text_received == count, "concurrent SDK text/binary messages missing");
-    // Validate the production diagnostic against real ICE/SCTP traffic. Only
-    // numeric fields are exposed, even when peer labels contain private text.
-    std::map<std::string, long long> counters;
-    const auto metric_deadline = std::chrono::steady_clock::now() + 1s;
-    std::string diagnostic;
-    do {
-        diagnostic = pair.viewer->diagnostics();
-        std::istringstream fields(diagnostic);
-        std::string field;
-        while (fields >> field) {
-            const auto equals = field.find('=');
-            require(equals != std::string::npos, "SDK diagnostic field lacks numeric value");
-            const auto value = field.substr(equals + 1);
-            require(!value.empty() && value.find_first_not_of("-0123456789") == std::string::npos,
-                    "SDK diagnostic exposed nonnumeric peer data");
-            counters[field.substr(0, equals)] = std::stoll(value);
-        }
-        if (counters["dcReceived"] >= 2 * count) break;
-        std::this_thread::sleep_for(1ms);
-    } while (std::chrono::steady_clock::now() < metric_deadline);
-    require(diagnostic.size() < 1024 && diagnostic.find("concurrent-test") == std::string::npos,
-            "SDK diagnostic exposed channel identity or exceeded its bound");
-    if (!(counters["iceStatus"] == 0 && counters["dcAvailable"] == 1 && counters["dcLastSendStatus"] == 0 &&
-          counters["dcSendFailures"] == 0 && counters["dcBinaryReceived"] == count &&
-          counters["iceSent"] > 0 && counters["iceReceived"] > 0 &&
-          counters["dcSent"] == count && counters["dcReceived"] == 2 * count))
-        throw std::runtime_error("SDK diagnostics failed to report real bidirectional ICE/SCTP counters: " + diagnostic);
 }

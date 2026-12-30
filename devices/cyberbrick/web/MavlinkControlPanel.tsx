@@ -15,6 +15,7 @@ import {
   type MavlinkTelemetry,
   type MavlinkTarget,
 } from '../../../office/src/mavlink-control'
+import { mavlinkOwnerLabel } from '../../../office/src/mavlink-control-label'
 import MavlinkControllerPanel from '../../../office/src/MavlinkControllerPanel'
 import MavlinkDebugPanel from '../../../office/src/MavlinkDebugPanel'
 import { centeredSticks, readRoverMotion, type ControllerSticks } from '../../../office/src/mavlink-controller-input'
@@ -36,7 +37,6 @@ type ConnectionState = 'connecting' | 'error' | 'idle' | 'open' | 'reconnecting'
 type MavlinkControlContextValue = {
   activeHeldByCaller: boolean
   connectionState: ConnectionState
-  controlActionLabel: string
   canDrive: boolean
   controlLabel: string
   owner: string | null
@@ -83,7 +83,7 @@ const describeOwner = (
   if (activeHeldByCaller) {
     return `You hold control epoch ${controlState.activeControl.epoch}`
   }
-  return `Control held by ${controlState.activeControl.actor} (epoch ${controlState.activeControl.epoch})`
+  return `${mavlinkOwnerLabel(controlState.activeControl.actor)} (epoch ${controlState.activeControl.epoch})`
 }
 
 export function MavlinkControlProvider({
@@ -311,7 +311,6 @@ export function MavlinkControlProvider({
   }
 
   const controlLabel = describeOwner(controlState, activeHeldByCaller)
-  const controlActionLabel = controlState.activeControl ? 'Take over control' : 'Take control'
   const isControlActionDisabled = pendingAction !== null || !isConnected ||
     (!activeHeldByCaller && initialTarget === null)
 
@@ -320,7 +319,6 @@ export function MavlinkControlProvider({
       value={{
         activeHeldByCaller,
         connectionState,
-        controlActionLabel,
         canDrive,
         controlLabel,
         owner: controlState.activeControl?.actor ?? null,
@@ -359,7 +357,7 @@ export function RoverControllerPanel({ vehicleName, renderVideo }: {
       flight={control.flightState}
       linkStatus={linkStatus}
       renderVideo={renderVideo}
-      acquire={{ label: control.controlActionLabel, enabled: !control.isControlActionDisabled, run: control.acquireDriveControl }}
+      acquire={{ enabled: !control.isControlActionDisabled, run: control.acquireDriveControl }}
       release={{ enabled: !control.isControlActionDisabled, run: control.releaseDriveControl }}
       sendMotion={control.sendMotion}
     />

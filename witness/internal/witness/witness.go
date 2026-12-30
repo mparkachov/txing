@@ -468,27 +468,34 @@ func BuildReportedPayload(message *SparkplugMessage, observedAt int64) map[strin
 }
 
 func ResolveThingName(ctx context.Context, message *SparkplugMessage, awsClient AWS) (string, error) {
+	name, _, err := resolveTarget(ctx, message, awsClient)
+	return name, err
+}
+
+// Resolve the registered node type along with the name. Device names and
+// topic prefixes alone do not identify a cloud rig.
+func resolveTarget(ctx context.Context, message *SparkplugMessage, awsClient AWS) (name string, cloudRig bool, err error) {
 	if message.DeviceID != nil {
-		return *message.DeviceID, nil
+		return *message.DeviceID, false, nil
 	}
 	town, err := awsClient.DescribeThing(ctx, message.GroupID)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if town.ThingTypeName == nil || *town.ThingTypeName != "town" {
-		return "", fmt.Errorf("Sparkplug group id %q does not identify a town thing", message.GroupID)
+		return "", false, fmt.Errorf("Sparkplug group id %q does not identify a town thing", message.GroupID)
 	}
 	rig, err := awsClient.DescribeThing(ctx, message.EdgeNodeID)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if rig.Attributes["kind"] != RigKindAttribute {
-		return "", fmt.Errorf("Sparkplug edge node id %q does not identify a rig thing", message.EdgeNodeID)
+		return "", false, fmt.Errorf("Sparkplug edge node id %q does not identify a rig thing", message.EdgeNodeID)
 	}
 	if rig.Attributes["townId"] != message.GroupID {
-		return "", fmt.Errorf("Rig thing %q is not assigned to town %q", message.EdgeNodeID, message.GroupID)
+		return "", false, fmt.Errorf("Rig thing %q is not assigned to town %q", message.EdgeNodeID, message.GroupID)
 	}
-	return message.EdgeNodeID, nil
+	return message.EdgeNodeID, rig.ThingTypeName != nil && *rig.ThingTypeName == "cloud", nil
 }
 
 func reportedMetricsFromShadow(shadow map[string]any) (map[string]any, bool) {
@@ -603,9 +610,12 @@ func mergeMetrics(ctx context.Context, thingName string, reported map[string]any
 }
 
 func ProjectSparkplugMessage(ctx context.Context, message *SparkplugMessage, observedAt int64, awsClient AWS) (string, error) {
-	thingName, err := ResolveThingName(ctx, message, awsClient)
+	thingName, cloudRig, err := resolveTarget(ctx, message, awsClient)
 	if err != nil {
 		return "", err
+	}
+	if cloudRig {
+		return thingName, projectCloudRig(ctx, message, observedAt, awsClient)
 	}
 	reported := BuildReportedPayload(message, observedAt)
 	if message.DeviceID != nil && strings.HasPrefix(thingName, "virtual-quad-") {
@@ -713,4 +723,23 @@ func cloneAnyMap(input map[string]any) map[string]any {
 		}
 	}
 	return out
+}
+
+// A shadow update merges objects. Null each retired field in the same update
+// that replaces the metrics and advances the payload timestamp.
+func replacementMetrics(current, next map[string]any) map[string]any {
+	patch := cloneAnyMap(next)
+	for key, value := range current {
+		nextValue, exists := next[key]
+		if !exists {
+			patch[key] = nil
+			continue
+		}
+		currentObject, currentIsObject := value.(map[string]any)
+		nextObject, nextIsObject := nextValue.(map[string]any)
+		if currentIsObject && nextIsObject {
+			patch[key] = replacementMetrics(currentObject, nextObject)
+		}
+	}
+	return patch
 }

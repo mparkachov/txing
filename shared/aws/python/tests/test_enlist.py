@@ -379,14 +379,15 @@ class EnlistServiceTests(unittest.TestCase):
         simulation = json.loads(self.runtime.iot_data.shadows[(thing, "simulation")])
         self.assertEqual(simulation["state"]["reported"], {"phase": "stopped", "terminalRevision": 0})
         channel = f"{thing}-agent-conversation"
-        self.assertEqual(self.runtime.kinesisvideo.channels, {f"{thing}-board-video", f"{thing}-mavlink", channel})
+        self.assertEqual(self.runtime.kinesisvideo.channels, {f"{thing}-board-video", f"{thing}-mavlink", channel, f"{thing}-live-signaling"})
         self.assertEqual(result["auxiliaryResources"]["agentConversation"], {"channelName": channel, "created": True})
         self.assertEqual(self.runtime.kinesisvideo.create_requests[-1]["ChannelType"], "SINGLE_MASTER")
         repeated = self._enlist_device(rig["thingName"], "virtual-quad", "virtual-quad")
         self.assertEqual(repeated["thingName"], thing)
         self.assertEqual(repeated["initializedShadows"], [])
+        self.assertEqual(repeated["auxiliaryResources"]["liveSignaling"], {"channelName": f"{thing}-live-signaling", "created": False})
         self.assertEqual(repeated["auxiliaryResources"]["agentConversation"], {"channelName": channel, "created": False})
-        self.assertEqual(len(self.runtime.kinesisvideo.create_requests), 3)
+        self.assertEqual(len(self.runtime.kinesisvideo.create_requests), 4)
 
     def test_enlist_tbot_creates_mavlink_shadow_and_independent_signaling_channels(self) -> None:
         town = self._enlist_town()
@@ -417,7 +418,7 @@ class EnlistServiceTests(unittest.TestCase):
         self.assertEqual(self.runtime.kinesisvideo.create_requests[-1]["ChannelType"], "SINGLE_MASTER")
         self.assertEqual(
             self.runtime.kinesisvideo.channels,
-            {board_video["channelName"], mavlink["channelName"], conversation["channelName"]},
+            {board_video["channelName"], mavlink["channelName"], conversation["channelName"], f"{result['thingName']}-live-signaling"},
         )
 
         thing_name = result["thingName"]
@@ -436,8 +437,9 @@ class EnlistServiceTests(unittest.TestCase):
 
         self.assertFalse(repaired["created"])
         self.assertEqual(repaired["thingName"], thing_name)
+        self.assertFalse(repaired["auxiliaryResources"]["liveSignaling"]["created"])
         self.assertEqual(repaired["auxiliaryResources"]["agentConversation"], {**conversation, "created": False})
-        self.assertEqual(len(self.runtime.kinesisvideo.create_requests), 3)
+        self.assertEqual(len(self.runtime.kinesisvideo.create_requests), 4)
         self.assertEqual(repaired["initializedShadows"], ["mavlink"])
         self.assertEqual(self.runtime.iot_data.shadows[(thing_name, "board")], board_shadow)
         self.assertEqual(self.runtime.iot_data.shadows[(thing_name, "agent")], agent_shadow)

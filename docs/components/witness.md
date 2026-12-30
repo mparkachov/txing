@@ -11,7 +11,8 @@ Witness is the Go Sparkplug projection Lambda deployed by the standalone
 - provide independent [agent shutdown repair](#agent-shutdown-watch)
 
 Witness is the only authority that writes the `sparkplug` named shadow for
-rig and unit Things.
+rig and unit Things. For registered cloud rigs, Witness commits each
+[birth or death in a single shadow version](../sparkplug-lifecycle.md#cloud-rig-shadow-updates).
 
 ## Agent shutdown watch
 
@@ -76,6 +77,27 @@ The deeper projection semantics are documented in:
 - [Sparkplug lifecycle](../sparkplug-lifecycle.md)
 - [Unit thing shadow model](../../devices/unit/docs/thing-shadow.md)
 - [Unit device-rig shadow contract](../../devices/unit/docs/device-rig-shadow-spec.md)
+
+## Verify cloud rig refreshes
+
+Run `just witness::test` from the repository root. The cloud rig tests check
+every accepted document, including nested removals, stale deliveries, the
+wake acknowledgement and conflicting writes. The enrollment shadow must
+exist before the first census.
+
+For live verification, use the standard virtual quad and a single Witness
+writer. Subscribe read-only to the parent rig's
+`$aws/things/<rig>/shadow/name/sparkplug/update/documents` before starting
+the quad. Compare the previous and current versions across at least two
+scheduled censuses while Office is in View only. Verify each new birth
+advances the source timestamp and retains REDCON 1. Check consecutive
+versions so that a later successful read cannot hide an incomplete update.
+
+Confirm the simulator session, agent assignment, Office peers and direct
+GPT-Live connection persist. Check fresh MAVLink, advancing video receiver
+reports and a verified status reply after the refreshes. Stop the quad and confirm shutdown. Preserve only sanitized outcomes, release identities and shadow versions. Use the
+[Office diagnostics procedure](office.md#troubleshooting-a-disconnect)
+for per-viewer checks.
 
 ## Verify shutdown repair
 

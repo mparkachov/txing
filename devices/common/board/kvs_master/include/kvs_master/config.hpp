@@ -29,6 +29,7 @@ enum class KvsSessionKind {
 struct RuntimeConfig {
     std::string region;
     std::string channel_name;
+    std::string live_signaling_channel;
     std::string worker_name = TXING_BOARD_KVS_MASTER_BINARY_NAME;
     std::string client_id = TXING_BOARD_KVS_MASTER_BINARY_NAME;
     std::optional<std::string> mcp_webrtc_socket_path;

@@ -33,6 +33,19 @@ static Bytes capabilities() {
 int main() {
     const auto now = Time{} + 100s;
     Discovery discovery(true);
+    {
+        const auto generation = discovery.begin();
+        mavlink_message_t msg{};
+        mavlink_msg_heartbeat_pack(1, 1, &msg, MAV_TYPE_QUADROTOR, MAV_AUTOPILOT_ARDUPILOTMEGA,
+            MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | MAV_MODE_FLAG_SAFETY_ARMED, 4, MAV_STATE_ACTIVE);
+        discovery.observe(generation, encode(msg), now);
+        const auto reference = discovery.identity(now);
+        require(reference.armed && reference.custom_mode == 4, "armed Guided heartbeat unavailable");
+        discovery.observe(generation, heartbeat(MAV_TYPE_QUADROTOR), now + 1s);
+        const auto next = discovery.identity(now + 1s);
+        require(!next.armed && !next.custom_mode, "heartbeat retained a previously valid custom mode");
+        discovery.end();
+    }
     auto old = discovery.begin();
     discovery.observe(old, heartbeat(MAV_TYPE_GROUND_ROVER), now);
     auto rover = discovery.snapshot(now + 1s);

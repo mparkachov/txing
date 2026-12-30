@@ -7,7 +7,8 @@ export function evidenceSummary(evidence: ConversationEvidence): string {
     return 'Position unavailable: this source has not been qualified for current-position answers.'
   if (status !== 'available') return `${evidence.tool.replaceAll('_', ' ')}: ${status}`
   const age = typeof data.ageMs === 'number' ? ` · ${Math.max(0, Math.round(data.ageMs))} ms old` : ''
-  if (evidence.tool === 'describe_vehicle')
+  if (evidence.tool === 'describe_vehicle' &&
+      (data.vehicleTypeName ?? data.vehicleType ?? data.autopilotName ?? data.autopilot) != null)
     return `Vehicle: ${String(data.vehicleTypeName ?? data.vehicleType ?? 'unknown')} · autopilot: ${String(data.autopilotName ?? data.autopilot ?? 'unknown')}`
   if (evidence.tool === 'inspect_telemetry') {
     const values = Array.isArray(data.values) ? data.values.map((value: unknown) => {

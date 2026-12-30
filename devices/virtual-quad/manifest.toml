@@ -5,6 +5,9 @@ capabilities = ["sparkplug", "simulation", "mavlink", "video", "agent"]
 compatible_rig_types = ["cloud"]
 redcon_command_levels = [4, 1]
 
+[agent]
+delegation_model = "gpt-6.3-astra"
+
 [redcon_rules]
 4 = ["sparkplug"]
 3 = ["sparkplug"]
@@ -39,6 +42,9 @@ channel_name = "{device_id}-mavlink"
 
 [resources.agent_conversation]
 channel_name = "{device_id}-agent-conversation"
+
+[resources.live_signaling]
+channel_name = "{device_id}-live-signaling"
 
 [web]
 adapter = "web/virtual-quad-adapter.tsx"

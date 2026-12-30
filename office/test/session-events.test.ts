@@ -42,7 +42,7 @@ describe('Session Log transition tracking', () => {
       'Agent parameter queries enabled', 'Agent parameter queries · control lease busy',
     ])
     const failed: ConversationState = { ...enabled, turns: [{ id: 1, text: 'private prompt', status: 'failed',
-      failure: 'The agent could not verify the evidence for this reply. Try again.', reply: 'private answer' }] }
+      failure: 'The agent could not verify the evidence for this reply. Check the device state before repeating any command.', reply: 'private answer' }] }
     const entries = conversationEvents(enabled, failed)
     expect(entries.map((entry) => entry.message)).toEqual(['Agent reply failed · evidence unavailable'])
     expect(conversationEvents(failed, failed)).toEqual([])
@@ -149,6 +149,21 @@ describe('Session Log transition tracking', () => {
     expect(inventoryTransitions(['tbot', 'quad'], ['quad', 'tbot', 'quad'])).toEqual([])
     expect(inventoryTransitions(['tbot', 'quad'], ['tbot', 'unit']).map(({ objectId, message }) => [objectId, message]))
       .toEqual([['unit', 'Thing added to displayed inventory'], ['quad', 'Thing removed from displayed inventory']])
+  })
+
+  test('distinguishes the agent from another controller without logging MAVLink actor names', () => {
+    const entries: AppNotificationInput[] = []
+    const tracker = new SessionEventTracker('quad', (entry) => entries.push(entry))
+    for (const owner of [null, 'MCP qualification', 'agent-parameter-query', 'private owner', null]) {
+      recordMavlinkTransitions((...args) => tracker.transition(...args), {
+        linkStatus: 'live', held: false, owner, gamepadStatus: 'Gamepad connected',
+      })
+    }
+    expect(entries.map((entry) => entry.message)).toEqual([
+      'MAVLink control held by Agent',
+      'MAVLink control held by another controller',
+      'MAVLink control has no active owner',
+    ])
   })
 
   test('records MAVLink timeout and recovery without claiming control was released on an unknown link', () => {

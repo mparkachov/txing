@@ -114,6 +114,7 @@ ReconcileResult reconcile(ReconcileBackend& io, std::int64_t now, const std::str
         const auto run_id = io.identity();
         auto exact = io.request(run_id, *snapshot.state.activation.activation, decision_time);
         reserve_run(snapshot.state, current, decision_time, run_id, release, std::move(exact));
+        snapshot.state.run->live_mcp = io.requires_live_proof();
     }
     if (!io.save(snapshot, decision_time, snapshot.verified_at)) return ReconcileResult::conflict;
     if (!snapshot.state.run) return ReconcileResult::settled;

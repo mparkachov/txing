@@ -1,7 +1,5 @@
 #include "agent/kvs.hpp"
-#include "agent/harness_conversation.hpp"
-#include "agent/harness_provider.hpp"
-#include "agent/harness_tools.hpp"
+#include "agent/conversation_answer.hpp"
 #include "agent/discovery.hpp"
 #include "agent/json_input.hpp"
 
@@ -31,8 +29,9 @@ constexpr auto setup_timeout = 25s;
 // internal messages and log only the corresponding fixed category.
 const char* turn_failure_category(const std::exception& error) noexcept {
     const std::string_view reason(error.what());
-    if (reason == "invalid harness completion" || reason == "invalid harness answer" ||
-        reason == "invalid or incomplete harness stream") return "format";
+    if (reason == "live model update rejected") return "model_rejected";
+    if (reason == "invalid chat completion" || reason == "invalid chat answer" ||
+        reason == "invalid or incomplete chat stream") return "format";
     if (reason == "missing current evidence") return "evidence_missing";
     if (reason == "invalid evidence reference" || reason == "invalid current evidence reference") return "evidence_reference";
     if (reason == "unknown evidence reference") return "evidence_unknown";
@@ -41,14 +40,15 @@ const char* turn_failure_category(const std::exception& error) noexcept {
     if (reason == "stale or unavailable current evidence") return "evidence_current_unavailable";
     if (reason == "stale evidence" || reason == "stale heartbeat evidence") return "evidence_expired";
     if (reason == "telemetry changed during turn") return "evidence_changed";
-    if (reason == "harness invocation failed" || reason == "harness configuration unavailable" ||
-        reason == "harness unavailable") return "provider";
-    if (reason == "harness turn cancelled" || reason == "turn cancelled") return "cancelled";
+    if (reason == "chat invocation failed" || reason == "chat configuration unavailable" ||
+        reason == "chat unavailable") return "provider";
+    if (reason == "chat turn cancelled" || reason == "turn cancelled") return "cancelled";
     return "other";
 }
 
 const char* turn_failure_code(const std::exception& error) noexcept {
     const std::string_view category(turn_failure_category(error));
+    if (category == "model_rejected") return "model_rejected";
     if (category == "format") return "reply_invalid";
     if (category.substr(0, 9) == "evidence_") return "evidence_unavailable";
     if (category == "provider") return "provider_unavailable";
@@ -80,12 +80,11 @@ struct ConversationMaster::Impl {
     struct TurnContext {
         std::atomic<bool> cancelled{false};
         std::thread worker;
-        HarnessConversation conversation;
-        std::string session_id;
         bool pending = false;
         std::int64_t turn_id = 0;
         std::uint64_t identity_generation = 0;
         Time evidence_expires = Time::max();
+        std::function<bool(const VehicleDiscovery&)> recheck;
         ~TurnContext() { cancelled = true; if (worker.joinable()) worker.join(); }
     };
     struct Viewer {
@@ -99,6 +98,10 @@ struct ConversationMaster::Impl {
         std::uint64_t parameter_grant = 0;
         bool parameter_feature = false;
         bool telemetry_feature = false;
+        bool live_feature = false;
+        Time next_status{};
+        Aws::String previous_status;
+        std::int64_t status_sequence = 0;
         std::string parameter_status;
         std::unique_ptr<TurnContext> turn;
         bool closing = false;
@@ -106,11 +109,11 @@ struct ConversationMaster::Impl {
 
     Impl(TransportConfig config, const std::string& thing, const std::string& run,
          std::shared_ptr<Aws::Auth::AWSCredentialsProvider> provider, Verify authorized, Verify verify_assignment,
-         PrepareAuthentication prepare_authentication, ParameterGrant parameter_grants = {}, Harness harness = {},
-         bool start_worker = true, LocalSignal local_signal = {})
-        : config(std::move(config)), credentials(provider), aws_credentials(std::move(provider)), authorized(std::move(authorized)),
+         PrepareAuthentication prepare_authentication, ParameterGrant parameter_grants = {}, Chat chat = {},
+         bool start_worker = true)
+        : config(std::move(config)), credentials(std::move(provider)), authorized(std::move(authorized)),
           verify_assignment(std::move(verify_assignment)), prepare_authentication(std::move(prepare_authentication)),
-          parameter_grants(std::move(parameter_grants)), harness(std::move(harness)), local_signal(std::move(local_signal)) {
+          parameter_grants(std::move(parameter_grants)), chat(std::move(chat)) {
         this->config.max_data_bytes = max_frame;
         JsonValue message;
         message.WithString("type", "hello").WithString("thingId", thing.c_str()).WithString("runId", run.c_str());
@@ -181,6 +184,9 @@ struct ConversationMaster::Impl {
     }
 
     bool connect() {
+#ifdef TXING_AGENT_TESTING
+        if (test_signal) return true;
+#endif
         ChannelInfo channel{};
         channel.version = CHANNEL_INFO_CURRENT_VERSION;
         channel.pChannelName = const_cast<PCHAR>(config.channel.c_str());
@@ -215,10 +221,6 @@ struct ConversationMaster::Impl {
     }
 
     void send_signal(SIGNALING_MESSAGE_TYPE type, const std::string& viewer, const std::string& payload) {
-        if (local_signal) {
-            local_signal(viewer, type == SIGNALING_MESSAGE_TYPE_ANSWER ? "answer" : "ice", payload);
-            return;
-        }
 #ifdef TXING_AGENT_TESTING
         if (test_signal) return test_signal(type, viewer, payload);
 #endif
@@ -237,9 +239,7 @@ struct ConversationMaster::Impl {
         viewer.generation = generation;
         RtcConfiguration rtc{};
 #ifdef TXING_AGENT_TESTING
-        if (!test_signal && !local_signal)
-#else
-        if (!local_signal)
+        if (!test_signal)
 #endif
             rtc = kvs_ice_configuration(signaling, config);
         TransportEvents callbacks;
@@ -266,66 +266,77 @@ struct ConversationMaster::Impl {
         return viewer.peer->send(Bytes(text.begin(), text.end()), false);
     }
 
-    static std::string new_session_id() {
-        unsigned char random[24];
-        if (RAND_bytes(random, sizeof(random)) != 1) throw std::runtime_error("session randomness unavailable");
-        constexpr char hex[] = "0123456789abcdef";
-        std::string id;
-        for (auto byte : random) { id.push_back(hex[byte >> 4]); id.push_back(hex[byte & 15]); }
-        return id;
+    LiveChatStatus current_live_status() const {
+        auto state = chat.live_status();
+        const auto now = std::chrono::steady_clock::now();
+        if (!state.unavailable && (now < state.sampled || now - state.sampled >= 1s)) return {};
+        return state;
     }
 
-    bool start_turn(const std::string& id, Viewer& viewer, std::int64_t turn, std::string text) {
+    bool publish_live_status(Viewer& viewer) {
+        const auto state = current_live_status();
+        const auto now = std::chrono::steady_clock::now();
+        const auto vehicle = chat.session->discovery().identity(now);
+        const bool telemetry = vehicle.available && now >= vehicle.heartbeat_received && now - vehicle.heartbeat_received < 2500ms;
+        JsonValue update;
+        update.WithString("type", "live_status").WithBool("telemetry", telemetry).WithBool("mcp", state.mcp)
+            .WithBool("session", state.session).WithBool("sideband", state.sideband)
+            .WithBool("unavailable", state.unavailable).WithString("video", state.video)
+            .WithInt64("turn", state.turn).WithString("outcome", state.outcome);
+        if (state.turn) update.WithString("model", live_backend_model(state.last_model));
+        const auto data = update.View().WriteCompact();
+        if (now < viewer.next_status && data == viewer.previous_status) return true;
+        const auto epoch = std::chrono::system_clock::now().time_since_epoch();
+        update.WithInt64("seq", ++viewer.status_sequence)
+            .WithInt64("sentAtMs", std::chrono::duration_cast<std::chrono::milliseconds>(epoch).count());
+        if (state.turn) update.WithInt64("ageMs", std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::max(Time::duration::zero(), now - state.last_turn)).count());
+        viewer.previous_status = data;
+        viewer.next_status = now + 1s;
+        return send(viewer, update);
+    }
+
+    bool test_handler() const {
+#ifdef TXING_AGENT_TESTING
+        return static_cast<bool>(test_turn);
+#else
+        return false;
+#endif
+    }
+
+    bool start_turn(const std::string& id, Viewer& viewer, std::int64_t turn, std::string text, LiveTurnOptions options) {
         if (!viewer.turn) viewer.turn = std::make_unique<TurnContext>();
         auto& context = *viewer.turn;
         if (context.pending) return send(viewer, JsonValue{}.WithString("type", "turn_error").WithInt64("id", turn).WithString("code", "turn_busy"));
         if (context.worker.joinable()) context.worker.join();
-        if (!harness.local_turn && context.session_id.empty()) context.session_id = new_session_id();
         context.cancelled = false; context.pending = true; context.turn_id = turn;
-        context.identity_generation = harness.session->discovery().identity(std::chrono::steady_clock::now()).identity_generation;
+        context.identity_generation = chat.session->discovery().identity(std::chrono::steady_clock::now()).identity_generation;
         context.evidence_expires = Time::max();
+        context.recheck = {};
         const auto generation = viewer.generation;
         const auto expires = viewer.identity->expires_at;
-        const auto grant = viewer.parameter_grant;
-        const auto deadline = std::min(std::chrono::steady_clock::now() + (harness.local_camera ? 60s : 30s), viewer.expires);
-        context.worker = std::thread([this, id, generation, turn, text = std::move(text), grant, expires, deadline, &context] {
+        const auto deadline = std::min(std::chrono::steady_clock::now() + (chat.direct_camera ? 60s : 30s), viewer.expires);
+        context.worker = std::thread([this, id, generation, turn, text = std::move(text), expires, deadline, options, &context] {
             JsonValue reply;
             try {
-                std::cerr << "conversation turn started parameterQueries=" << (grant ? "enabled" : "disabled") << '\n';
                 const auto valid = [this, &context, expires, deadline] {
                     const auto now = std::chrono::steady_clock::now();
                     if (stopping || context.cancelled || wall_seconds() >= expires || now >= deadline || !authorized()) return false;
-                    const auto identity = harness.session->discovery().identity(now);
+                    const auto identity = chat.session->discovery().identity(now);
                     return identity.identity_generation == context.identity_generation &&
-                           (!harness.local_turn || (identity.available && now - identity.heartbeat_received < 2500ms));
+                           (!chat.turn_handler || (identity.available && now - identity.heartbeat_received < 2500ms));
                 };
-                HarnessAnswer answer;
+                ChatAnswer answer;
 #ifdef TXING_AGENT_TESTING
                 if (test_turn) answer = test_turn(text, valid);
                 else
 #endif
-                if (harness.local_turn) {
-                    answer = harness.local_turn(text, deadline, valid);
+                if (chat.turn_handler) {
+                    answer = chat.turn_handler(text, deadline, valid, options);
                     if (!valid()) throw std::runtime_error("turn cancelled");
-                } else {
-                const auto provider = [&](const std::string& messages) {
-                    const auto configured = read_harness_config(config.region, config.ca_path, aws_credentials);
-                    const auto& settings = authorized_harness_settings(configured, harness.arn, harness.settings, valid());
-                    return invoke_harness(configured, context.session_id, messages, config.region, config.ca_path,
-                                          aws_credentials, deadline, valid, settings);
-                };
-                HarnessTools tools(*harness.session, grant, deadline, valid);
-                answer = context.conversation.turn(text, deadline, valid, provider,
-                    [&](const std::string& name, const std::string& input) {
-                        auto result = tools.invoke(name, input);
-                        if (harness.observe_tool) harness.observe_tool(name, result);
-                        return result;
-                    });
-                if (!valid()) throw std::runtime_error("turn cancelled");
-                const auto confirmed = read_harness_config(config.region, config.ca_path, aws_credentials);
-                (void)authorized_harness_settings(confirmed, harness.arn, harness.settings, valid());
                 }
                 context.evidence_expires = answer.evidence_expires;
+                context.recheck = std::move(answer.recheck);
                 Aws::Utils::Array<JsonValue> evidence(answer.evidence.size());
                 for (std::size_t i = 0; i < answer.evidence.size(); ++i) {
                     const auto& item = answer.evidence[i]; JsonValue data(item.json.c_str());
@@ -340,11 +351,9 @@ struct ConversationMaster::Impl {
                 if (reply.View().WriteCompact().size() > max_frame) throw std::runtime_error("reply too large");
             } catch (const std::exception& error) {
                 std::cerr << "conversation turn failed: " << turn_failure_category(error) << '\n';
-                context.conversation = {}; context.session_id.clear();
                 reply.WithString("type", "turn_error").WithInt64("id", turn).WithString("code", turn_failure_code(error));
             } catch (...) {
                 std::cerr << "conversation turn failed: other\n";
-                context.conversation = {}; context.session_id.clear();
                 reply.WithString("type", "turn_error").WithInt64("id", turn).WithString("code", "turn_failed");
             }
             const auto payload = reply.View().WriteCompact();
@@ -380,27 +389,33 @@ struct ConversationMaster::Impl {
                 return send(viewer, JsonValue(R"({"type":"busy"})"));
             }
             admitted_viewer = id;
+            connected_viewer = viewer.generation;
             viewer.expires = std::chrono::steady_clock::now() + std::chrono::seconds(identity->expires_at - now);
             viewer.identity = std::move(identity);
+            bool status = false;
             if (message.ValueExists("features") &&
                 message.GetObject("features").IsListType()) {
                 const auto features = message.GetArray("features");
                 if (features.GetLength() > 16) return false;
                 for (std::size_t i = 0; i < features.GetLength(); ++i)
                     if (features[i].IsString()) {
+                        if (features[i].AsString() == "live_status_v1") status = true;
                         if (features[i].AsString() == "parameter_queries_v1" && parameter_grants.enable && parameter_grants.disable && parameter_grants.status)
                             viewer.parameter_feature = true;
-                        if (features[i].AsString() == "telemetry_v1" && harness.session &&
-                            (harness.local_turn || !harness.arn.empty())) viewer.telemetry_feature = true;
+                        if (features[i].AsString() == "telemetry_v1" && chat.session &&
+                            (chat.turn_handler || test_handler())) viewer.telemetry_feature = true;
                     }
             }
-            Aws::Utils::Array<Aws::String> accepted(1 + (viewer.parameter_feature ? 1 : 0) + (viewer.telemetry_feature ? 1 : 0));
+            viewer.live_feature = status && viewer.telemetry_feature && chat.live_status;
+            Aws::Utils::Array<Aws::String> accepted(1 + viewer.parameter_feature + viewer.telemetry_feature +
+                                                    viewer.live_feature);
             accepted[0] = "text";
             unsigned index = 1;
             if (viewer.parameter_feature) accepted[index++] = "parameter_queries_v1";
             if (viewer.telemetry_feature) accepted[index++] = "telemetry_v1";
+            if (viewer.live_feature) accepted[index++] = "live_status_v1";
             JsonValue ready; ready.WithString("type", "ready").WithArray("features", accepted);
-            if (harness.local_camera && viewer.telemetry_feature) ready.WithInteger("replyTimeoutMs", 65000);
+            if (chat.direct_camera && viewer.telemetry_feature) ready.WithInteger("replyTimeoutMs", 65000);
             return send(viewer, ready);
         }
         if (viewer.identity->expires_at <= wall_seconds()) return false;
@@ -432,14 +447,26 @@ struct ConversationMaster::Impl {
             text.find_first_not_of(" \t\r\n") == Aws::String::npos) return false;
         if (turn <= viewer.latest_turn) return true;
         viewer.latest_turn = turn;
-        if (viewer.telemetry_feature) return start_turn(id, viewer, turn, std::string(text.data(), text.size()));
+        LiveTurnOptions options;
+        if (viewer.live_feature) {
+            const auto reject = [&](const char* code) {
+                return send(viewer, JsonValue{}.WithString("type", "turn_error").WithInt64("id", turn).WithString("code", code));
+            };
+            if (message.KeyExists("model")) return reject("model_rejected");
+            if (!message.ValueExists("telemetryOnly") || !message.GetObject("telemetryOnly").IsBool())
+                return reject("turn_unavailable");
+            const auto current = current_live_status();
+            if (!current.mcp || !current.session || !current.sideband || current.unavailable) return reject("turn_unavailable");
+            options.telemetry_only = message.GetBool("telemetryOnly") || std::string_view(current.video) != "ready";
+        } else if (message.KeyExists("model") || message.KeyExists("telemetryOnly")) return false;
+        if (viewer.telemetry_feature) return start_turn(id, viewer, turn, std::string(text.data(), text.size()), options);
         return send(viewer, JsonValue{}.WithString("type", "reply").WithInt64("id", turn).WithString("text", "Roger"));
     }
 
     auto remove(std::map<std::string, Viewer>::iterator viewer) {
         if (viewer->second.turn) viewer->second.turn->cancelled = true;
         if (viewer->second.parameter_grant) parameter_grants.disable(viewer->second.parameter_grant);
-        if (admitted_viewer == viewer->first) admitted_viewer.clear();
+        if (admitted_viewer == viewer->first) { connected_viewer = 0; admitted_viewer.clear(); }
         return viewers.erase(viewer);
     }
 
@@ -482,9 +509,10 @@ struct ConversationMaster::Impl {
                 if (viewer.turn->worker.joinable()) viewer.turn->worker.join();
                 viewer.turn->pending = false;
                 const auto now = std::chrono::steady_clock::now();
-                const auto identity = harness.session->discovery().identity(now);
+                const auto identity = chat.session->discovery().identity(now);
                 const bool evidence_expired = now >= viewer.turn->evidence_expires ||
-                    (harness.local_turn && (!identity.available || now - identity.heartbeat_received >= 2500ms));
+                    (viewer.turn->recheck && !viewer.turn->recheck(identity)) ||
+                    (chat.turn_handler && (!identity.available || now - identity.heartbeat_received >= 2500ms));
                 const bool invalidated = viewer.turn->cancelled || evidence_expired ||
                     identity.identity_generation != viewer.turn->identity_generation;
                 if (invalidated) std::cerr << "conversation delivery failed: "
@@ -524,6 +552,11 @@ struct ConversationMaster::Impl {
             }
             for (auto it = viewers.begin(); it != viewers.end();) {
                 auto& viewer = it->second;
+                if (viewer.live_feature && viewer.identity && !viewer.closing &&
+                    (viewer.identity->expires_at <= wall_seconds() || !publish_live_status(viewer))) {
+                    it = remove(it);
+                    continue;
+                }
                 if (!viewer.parameter_grant || !parameter_grants.status) { ++it; continue; }
                 const auto status = parameter_grants.status(viewer.parameter_grant);
                 if (status == viewer.parameter_status) { ++it; continue; }
@@ -536,6 +569,7 @@ struct ConversationMaster::Impl {
     }
 
     void disconnect() noexcept {
+        connected_viewer = 0;
         // Revoke the admitted viewer before any peer destructor can block.
         const auto admitted = viewers.find(admitted_viewer);
         if (admitted != viewers.end() && admitted->second.parameter_grant) {
@@ -565,14 +599,15 @@ struct ConversationMaster::Impl {
         auto delay = 1s;
         while (!stopping) {
             try {
-                if (authorized() && authentication_ready() && !stopping && authorized() &&
-                    (local_signal || connect())) {
+                if (authorized() && authentication_ready() && !stopping && authorized() && connect()) {
                     delay = 1s;
+                    serving = true;
                     serve();
                 }
             } catch (const std::exception&) {
                 std::cerr << "conversation signaling unavailable\n";
             }
+            serving = false;
             disconnect();
             std::unique_lock<std::mutex> lock(mutex);
             wake.wait_for(lock, delay, [this] { return stopping.load(); });
@@ -582,16 +617,15 @@ struct ConversationMaster::Impl {
 
     TransportConfig config;
     Credentials credentials;
-    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> aws_credentials;
     Verify authorized, verify_assignment;
     PrepareAuthentication prepare_authentication;
     ParameterGrant parameter_grants;
-    Harness harness;
-    LocalSignal local_signal;
+    Chat chat;
     AuthenticateConversation authenticate;
     Bytes hello;
     std::string admitted_viewer;
-    std::atomic<bool> stopping{false}, signaling_lost{false}, connect_permit{false};
+    std::atomic<std::uint64_t> connected_viewer{0};
+    std::atomic<bool> serving{false}, stopping{false}, signaling_lost{false}, connect_permit{false};
     std::mutex mutex;
     std::condition_variable wake;
     std::deque<Event> events;
@@ -601,25 +635,20 @@ struct ConversationMaster::Impl {
     std::thread worker;
 #ifdef TXING_AGENT_TESTING
     std::function<void(SIGNALING_MESSAGE_TYPE, const std::string&, const std::string&)> test_signal;
-    std::function<HarnessAnswer(const std::string&, const std::function<bool()>&)> test_turn;
+    std::function<ChatAnswer(const std::string&, const std::function<bool()>&)> test_turn;
 #endif
 };
 
 ConversationMaster::ConversationMaster(TransportConfig config, std::string thing, std::string run,
     std::shared_ptr<Aws::Auth::AWSCredentialsProvider> provider, Verify authorized, Verify verify_assignment,
-    PrepareAuthentication prepare_authentication, ParameterGrant parameter_grants, Harness harness, LocalSignal local_signal)
+    PrepareAuthentication prepare_authentication, ParameterGrant parameter_grants, Chat chat)
     : impl_(std::make_unique<Impl>(std::move(config), thing, run, std::move(provider),
                                    std::move(authorized), std::move(verify_assignment), std::move(prepare_authentication),
-                                   std::move(parameter_grants), std::move(harness), true, std::move(local_signal))) {}
+                                   std::move(parameter_grants), std::move(chat))) {}
 ConversationMaster::~ConversationMaster() = default;
+bool ConversationMaster::serving() const { return impl_->serving && !impl_->signaling_lost && !impl_->stopping; }
+std::uint64_t ConversationMaster::connected_viewer() const { return impl_->connected_viewer; }
 void ConversationMaster::stop() noexcept { impl_->stop(); }
-void ConversationMaster::local_signal(const std::string& viewer, const std::string& type, const std::string& payload) {
-    if (!impl_->local_signal || viewer.empty() || viewer.size() > 64 || payload.size() > 32768) return;
-    if (type == "offer") impl_->enqueue({Impl::Kind::offer, viewer, payload});
-    else if (type == "ice") impl_->enqueue({Impl::Kind::remote_ice, viewer, payload});
-    else if (type == "close") impl_->enqueue({Impl::Kind::close, viewer, {}});
-}
-
 #ifdef TXING_AGENT_TESTING
 void test_conversation_master() {
     using Impl = ConversationMaster::Impl;
@@ -639,14 +668,14 @@ void test_conversation_master() {
     auto require = [](bool condition, const char* message) {
         if (!condition) throw std::runtime_error(message);
     };
-    require(std::string_view(turn_failure_category(std::runtime_error("invalid harness completion"))) == "format" &&
+    require(std::string_view(turn_failure_category(std::runtime_error("invalid chat completion"))) == "format" &&
             std::string_view(turn_failure_category(std::runtime_error("stale evidence"))) == "evidence_expired" &&
-            std::string_view(turn_failure_category(std::runtime_error("harness invocation failed"))) == "provider" &&
+            std::string_view(turn_failure_category(std::runtime_error("chat invocation failed"))) == "provider" &&
             std::string_view(turn_failure_category(std::runtime_error("sensitive synthetic provider detail"))) == "other",
             "conversation diagnostics must use fixed privacy-safe categories");
-    require(std::string_view(turn_failure_code(std::runtime_error("invalid harness completion"))) == "reply_invalid" &&
+    require(std::string_view(turn_failure_code(std::runtime_error("invalid chat completion"))) == "reply_invalid" &&
             std::string_view(turn_failure_code(std::runtime_error("stale evidence"))) == "evidence_unavailable" &&
-            std::string_view(turn_failure_code(std::runtime_error("harness invocation failed"))) == "provider_unavailable" &&
+            std::string_view(turn_failure_code(std::runtime_error("chat invocation failed"))) == "provider_unavailable" &&
             std::string_view(turn_failure_code(std::runtime_error("sensitive synthetic provider detail"))) == "turn_failed",
             "conversation errors must use fixed privacy-safe codes");
     require(!master.authentication_ready(), "conversation allowed setup without an authenticator");
@@ -776,10 +805,10 @@ void test_conversation_master() {
         void control(bool, const std::string&) override {}
     } test_operator;
     Session test_session(Profile{}, [] { return std::unique_ptr<Transport>{}; }, test_operator, std::chrono::steady_clock::now());
-    master.harness = {&test_session, "synthetic", {}, {}, {}, false};
+    master.chat = {&test_session, {}, false, {}};
     std::atomic<unsigned> invocations{0};
     std::atomic<bool> waiting{false};
-    master.test_turn = [&](const std::string& question, const std::function<bool()>& valid) -> HarnessAnswer {
+    master.test_turn = [&](const std::string& question, const std::function<bool()>& valid) -> ChatAnswer {
         ++invocations;
         if (question == "failure") throw std::runtime_error("synthetic provider failure");
         if (question == "wait") {
@@ -794,7 +823,7 @@ void test_conversation_master() {
     wait_for([&] { return first_replies.hellos == 3; }, "model viewer did not receive hello");
     send(*first, R"({"type":"auth","token":"test-token","features":["telemetry_v1"]})");
     wait_for([&] { return first_replies.ready == 3; }, "model viewer was not admitted");
-    require(first_replies.telemetry && invocations == 0, "opening chat invoked the harness");
+    require(first_replies.telemetry && invocations == 0, "opening chat invoked the chat");
     send(*first, R"({"type":"message","id":11,"text":"open question"})");
     wait_for([&] { return first_replies.model == 1; }, "model answer was not delivered");
     send(*first, R"({"type":"message","id":11,"text":"duplicate"})");
@@ -844,19 +873,28 @@ void test_conversation_master() {
     std::mutex wire_mutex;
     std::deque<std::pair<std::string, std::string>> wire;
     std::atomic<unsigned> local_hello{0}, local_ready{0}, local_reply{0}, local_error{0};
-    std::atomic<bool> local_telemetry{false}, local_parameters{false};
-    ConversationMaster local_master(config, "local-thing", "local-run", credentials, [] { return true; }, [] { return true; },
+    std::atomic<bool> local_telemetry{false}, local_parameters{false}, live_status{false}, rejected_model{false};
+    Impl local_master(config, "local-thing", "local-run", credentials, [] { return true; }, [] { return true; },
         [] { return AuthenticateConversation([](std::string_view token) -> std::optional<ConversationOperator> {
             if (token == "local-test-token") return ConversationOperator{"operator", wall_seconds() + 30};
             return {};
-        }); }, {}, {&local_session, {}, {}, {}, [&](const std::string& text, Time, const ConversationMaster::Verify& fresh) -> HarnessAnswer {
+        }); }, {}, {&local_session, [&](const std::string& text, Time, const ConversationMaster::Verify& fresh,
+                                                    LiveTurnOptions selection) -> ChatAnswer {
             if (text == "unavailable") throw std::runtime_error("stale or unavailable current evidence");
-            require(text == "What flight mode is it in?" && fresh(), "local handler did not receive the typed message and telemetry");
+            require(selection.telemetry_only && text == "What flight mode is it in?" && fresh(), "local handler did not receive the typed message and telemetry");
             return {"Flight mode is Stabilize.", {{"status", "get_status", R"({"availability":"available","mode":"Stabilize"})",
                      std::chrono::steady_clock::now()}}, Time::max()};
-        }, false}, [&](const std::string&, const std::string& type, const std::string& payload) {
-            std::lock_guard<std::mutex> lock(wire_mutex); wire.emplace_back(type, payload);
-        });
+        }, true, [] {
+            LiveChatStatus sample;
+            sample.sampled = std::chrono::steady_clock::now();
+            sample.session = sample.sideband = sample.mcp = true;
+            return sample;
+        }}, false);
+    local_master.test_signal = [&](auto type, const std::string&, const std::string& payload) {
+        std::lock_guard<std::mutex> lock(wire_mutex);
+        wire.emplace_back(type == SIGNALING_MESSAGE_TYPE_ANSWER ? "answer" : "ice", payload);
+    };
+    local_master.worker = std::thread([&] { local_master.run_worker(); });
     TransportEvents local_events;
     local_events.data = [&](Bytes payload, bool binary) {
         if (binary) return;
@@ -872,14 +910,18 @@ void test_conversation_master() {
             }
             ++local_ready;
         }
+        if (v.GetString("type") == "live_status" && v.GetBool("session") && v.GetBool("mcp") &&
+            v.GetString("video") == "paused" && v.GetBool("telemetry") && v.GetInt64("seq") > 0) live_status = true;
+        if (v.GetString("type") == "turn_error" && v.GetInt64("id") == 3 && v.GetString("code") == "model_rejected")
+            rejected_model = true;
         if (v.GetString("type") == "reply" && v.GetInt64("id") == 1 && v.GetString("text") == "Flight mode is Stabilize." &&
             v.GetArray("evidence").GetLength() == 1 && v.GetArray("evidence")[0].GetString("tool") == "get_status") ++local_reply;
         if (v.GetString("type") == "turn_error" && v.GetInt64("id") == 2 && v.GetString("code") == "evidence_unavailable")
             ++local_error;
     };
     Peer local_viewer(viewer_config, RtcConfiguration{}, std::move(local_events),
-        [&](std::string candidate) { local_master.local_signal("viewer", "ice", candidate); }, [](Connection) {});
-    local_master.local_signal("viewer", "offer", local_viewer.description(true));
+        [&](std::string candidate) { local_master.enqueue({Impl::Kind::remote_ice, "viewer", candidate}); }, [](Connection) {});
+    local_master.enqueue({Impl::Kind::offer, "viewer", local_viewer.description(true)});
     bool answered = false;
     std::vector<std::string> candidates;
     const auto pump = [&] {
@@ -897,15 +939,18 @@ void test_conversation_master() {
         require(done(), "local conversation did not complete");
     };
     local_wait([&] { return local_hello.load() == 1; });
-    send(local_viewer, R"({"type":"auth","token":"local-test-token","features":["telemetry_v1","parameter_queries_v1"]})");
+    send(local_viewer, R"({"type":"auth","token":"local-test-token","features":["telemetry_v1","parameter_queries_v1","live_status_v1"]})");
     local_wait([&] { return local_ready.load() == 1; });
     require(local_telemetry && !local_parameters, "read-only local handler advertised the wrong capabilities");
     telemetry.data(heartbeat_bytes, true);
-    send(local_viewer, R"({"type":"message","id":1,"text":"What flight mode is it in?"})");
+    local_wait([&] { return live_status.load(); });
+    send(local_viewer, R"({"type":"message","id":1,"telemetryOnly":false,"text":"What flight mode is it in?"})");
     local_wait([&] { return local_reply.load() == 1; });
-    send(local_viewer, R"({"type":"message","id":2,"text":"unavailable"})");
+    send(local_viewer, R"({"type":"message","id":2,"telemetryOnly":true,"text":"unavailable"})");
     local_wait([&] { return local_error.load() == 1; });
-    local_master.local_signal("viewer", "close", {});
+    send(local_viewer, R"({"type":"message","id":3,"model":"gpt-6-luna","telemetryOnly":true,"text":"reject"})");
+    local_wait([&] { return rejected_model.load(); });
+    local_master.enqueue({Impl::Kind::close, "viewer", {}});
     local_master.stop();
 }
 #endif

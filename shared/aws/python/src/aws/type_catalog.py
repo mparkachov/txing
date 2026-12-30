@@ -200,6 +200,8 @@ def _device_record(manifest: DeviceManifest, *, rig_type: str) -> dict[str, Any]
             },
         }
     )
+    if manifest.agent_delegation_model is not None:
+        record["agent"] = {"delegationModel": manifest.agent_delegation_model}
     if manifest.redcon_metric_rules:
         record["redconMetricRules"] = {
             str(level): list(metrics)
@@ -218,6 +220,8 @@ def _device_record(manifest: DeviceManifest, *, rig_type: str) -> dict[str, Any]
         resources["agentConversation"] = {
             "channelName": manifest.agent_conversation_channel_template,
         }
+    if manifest.live_signaling_channel_template is not None:
+        resources["liveSignaling"] = {"channelName": manifest.live_signaling_channel_template}
     if resources:
         record["resources"] = resources
     return record

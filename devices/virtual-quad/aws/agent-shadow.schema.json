@@ -104,6 +104,12 @@
                     "null"
                   ],
                   "minLength": 1
+                },
+                "readinessProfile": {
+                  "enum": [
+                    "live-mcp",
+                    null
+                  ]
                 }
               }
             },
@@ -229,6 +235,9 @@
                       "$ref": "#/$defs/error"
                     }
                   }
+                },
+                "chat": {
+                  "$ref": "#/$defs/chat"
                 }
               }
             },
@@ -409,6 +418,144 @@
         },
         "lastError": {
           "$ref": "#/$defs/error"
+        }
+      }
+    },
+    "chat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "available",
+        "live",
+        "model",
+        "mcp"
+      ],
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "live": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "videoConnected"
+          ],
+          "properties": {
+            "state": {
+              "enum": [
+                "connecting",
+                "connected",
+                "disconnected"
+              ]
+            },
+            "videoConnected": {
+              "type": "boolean"
+            }
+          }
+        },
+        "model": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "enum": [
+                "pending",
+                "verified",
+                "failed"
+              ]
+            },
+            "id": {
+              "enum": [
+                "gpt-6-luna",
+                "gpt-6.3-astra",
+                null
+              ]
+            }
+          }
+        },
+        "mcp": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "enum": [
+                "starting",
+                "granted",
+                "verified",
+                "failed"
+              ]
+            }
+          }
+        },
+        "reason": {
+          "enum": [
+            "configuration",
+            "service",
+            "mcp",
+            "live",
+            "verifying",
+            "mcp_failed",
+          "verification_failed",
+            null
+          ]
+        },
+        "verifiedAt": {
+          "$ref": "#/$defs/nullableTime"
+        }
+      },
+      "if": {
+        "properties": {
+          "available": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "verifiedAt"
+        ],
+        "properties": {
+          "verifiedAt": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "reason": {
+            "type": "null"
+          },
+          "live": {
+            "properties": {
+              "state": {
+                "const": "connected"
+              }
+            }
+          },
+          "model": {
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "state": {
+                "const": "verified"
+              }
+            }
+          },
+          "mcp": {
+            "properties": {
+              "state": {
+                "const": "verified"
+              }
+            }
+          }
         }
       }
     }

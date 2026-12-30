@@ -191,7 +191,7 @@ void ParameterTools::drive(Session& session, Time now) {
         Bytes frame(MAVLINK_MAX_PACKET_LEN); frame.resize(mavlink_msg_to_send_buffer(frame.data(), &message));
         sent_at_ = std::chrono::steady_clock::now();
         listening_ = true;
-        if (!session.telemetry_.transport || !session.telemetry_.transport->send(frame, true)) { finish("send_failed"); return; }
+        if (!session.send_mavlink(frame)) { finish("send_failed"); return; }
         phase_ = Phase::waiting_value; deadline_ = now + 10s; session.last_client_ = now; return;
     }
     if (phase_ == Phase::waiting_value) {

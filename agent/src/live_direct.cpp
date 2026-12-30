@@ -9,7 +9,7 @@
 #include <algorithm>
 #include <stdexcept>
 
-namespace txing::agent::live_poc {
+namespace txing::agent::live_session {
 namespace {
 using namespace std::chrono_literals;
 using Aws::Utils::Json::JsonValue;
@@ -34,13 +34,11 @@ std::string string(JsonView json, const char* field) {
     return value.IsString() ? value.AsString().c_str() : "";
 }
 
-std::string ice_kind(const std::string& kind) {
-    return kind == "host" || kind == "srflx" || kind == "prflx" || kind == "relay" ? kind : "unknown";
-}
+
 }
 
-DirectSignaling::DirectSignaling(LiveDirectConfig config, std::string activation, bool withhold, Time now, bool continuous)
-    : activation_(std::move(activation)), attempt_(attempt_id()), withhold_(withhold), continuous_(continuous), started_(now) {
+DirectSignaling::DirectSignaling(LiveDirectConfig config, std::string activation, Time now)
+    : activation_(std::move(activation)), attempt_(attempt_id()), started_(now) {
     if (!protocol::valid_token(activation_) || !config.factory) throw std::invalid_argument("invalid simulator activation");
     channel_ = config.factory();
     config.signaling.label = protocol::label;
@@ -61,9 +59,10 @@ bool DirectSignaling::send(const char* type, const std::string& sdp) {
     auto packet = JsonValue().WithString("type", type).WithString("activation", activation_.c_str())
         .WithString("attempt", attempt_.c_str());
     if (!requested_) {
-        packet.WithBool("withhold", withhold_);
-        if (continuous_) packet.WithBool("continuous", true);
+        packet.WithBool("withhold", false);
+        packet.WithBool("continuous", true);
     }
+    packet.WithInt64("videoEpoch", video_epoch_).WithBool("videoEnabled", video_enabled_);
     if (!sdp.empty()) packet.WithString("sdp", sdp.c_str());
     const auto text = packet.View().WriteCompact();
     return channel_->send(Bytes(text.begin(), text.end()), false);
@@ -86,18 +85,17 @@ bool DirectSignaling::consume(const Bytes& bytes) {
     if (!connected.IsBool() || !frames.IsIntegerType() || frames.AsInt64() < 0 || !keyframes.IsIntegerType() ||
         keyframes.AsInt64() < 0 || keyframes.AsInt64() > frames.AsInt64()) return false;
     if (static_cast<std::uint64_t>(frames.AsInt64()) < status_.frames ||
-        static_cast<std::uint64_t>(keyframes.AsInt64()) < status_.keyframes || (withhold_ && frames.AsInt64())) return false;
+        static_cast<std::uint64_t>(keyframes.AsInt64()) < status_.keyframes) return false;
+    {
+        const auto epoch = member(json, "videoEpoch"), start = member(json, "videoStart");
+        if (!epoch.IsIntegerType() || epoch.AsInt64() < 0 || epoch.AsInt64() > video_epoch_ ||
+            !start.IsIntegerType() || start.AsInt64() < 0 || start.AsInt64() > keyframes.AsInt64()) return false;
+        // An older poll may arrive after an enable/disable transition.
+        status_.video_start = video_enabled_ && epoch.AsInt64() == video_epoch_ ? start.AsInt64() : 0;
+    }
     status_.connected = connected.AsBool();
     status_.frames = frames.AsInt64();
     status_.keyframes = keyframes.AsInt64();
-    const auto requests = member(json, "iceRequests"), responses = member(json, "iceResponses"), received = member(json, "iceReceived");
-    if (requests.IsIntegerType() && responses.IsIntegerType() && received.IsIntegerType()) {
-        status_.ice_requests = requests.AsInt64();
-        status_.ice_responses = responses.AsInt64();
-        status_.ice_received = received.AsInt64();
-    }
-    status_.local_ice = ice_kind(string(json, "localIce"));
-    status_.remote_ice = ice_kind(string(json, "remoteIce"));
     const auto offer = string(json, "offer");
     if (!offer.empty()) {
         if (offer.size() >= protocol::sdp_limit || offer.find("\nm=video ") == std::string::npos ||
@@ -107,7 +105,13 @@ bool DirectSignaling::consume(const Bytes& bytes) {
     return true;
 }
 
-void DirectSignaling::tick(Time now) {
+void DirectSignaling::tick(Time now, bool video_enabled) {
+    if (video_enabled_ != video_enabled) {
+        video_enabled_ = video_enabled;
+        ++video_epoch_;
+        status_.video_start = 0;
+        next_poll_ = {};
+    }
     if (status_.failure) return;
     if (unexpected_binary_ || messages_.dropped()) { status_.failure = "invalid_simulator_signaling"; return; }
     for (unsigned count = 0; count < 16; ++count) {
@@ -124,10 +128,15 @@ void DirectSignaling::tick(Time now) {
         return;
     }
     if (last_status_ == Time{} && now - started_ >= 25s) { status_.failure = "simulator_signaling_unavailable"; return; }
-    if (state == Connection::connected && now >= next_poll_) {
-        if (!send(requested_ ? "poll" : "start")) { status_.failure = "simulator_signaling_send_failed"; return; }
-        requested_ = true;
+    if (state == Connection::connected && (next_poll_ == Time{} || now >= next_poll_)) {
         next_poll_ = now + 250ms;
+        if (send(requested_ ? "poll" : "start")) {
+            requested_ = true;
+        } else if (!requested_ || !status_.connected) {
+            status_.failure = "simulator_signaling_send_failed";
+        }
+        // A dropped poll on an established sender can wait for the next
+        // interval. Only a valid reply extends the signaling lease above.
     }
 }
 
@@ -147,21 +156,32 @@ void DirectSignaling::disconnect() {
     channel_->stop();
 }
 
-struct LiveSideband::Impl {
-    Impl(std::string id, std::string key, Event on_event)
+namespace {
+class LiveSideband final : public Sideband {
+public:
+    LiveSideband(std::string id, std::string key, Event on_event)
         : session(std::move(id)), authorization("Bearer " + key), event(std::move(on_event)) {
         if (!protocol::valid_token(session)) throw std::invalid_argument("invalid Live session ID");
         worker = std::thread([this] { run(); });
     }
-    ~Impl() { stopping = true; worker.join(); }
+    ~LiveSideband() override { stopping = true; worker.join(); }
+    bool connected() const override { return attached && !bad; }
+    bool failed() const override { return bad; }
+    bool send(std::string message) override {
+        if (!connected()) return false;
+        const auto size = message.size();
+        if (!outgoing.push(std::move(message), size) || outgoing.dropped()) { bad = true; return false; }
+        wants_write = true;
+        return true;
+    }
 
+private:
     const std::string session, authorization;
     const Event event;
     Queue<std::string> outgoing{16, 64 * 1024};
     std::atomic<bool> stopping{false}, attached{false}, bad{false}, wants_write{false};
     lws* socket = nullptr;
     std::string incoming;
-    std::deque<std::string> seen;
     std::thread worker;
 
     void receive(lws* wsi, void* data, std::size_t size) {
@@ -173,25 +193,18 @@ struct LiveSideband::Impl {
         const auto type = string(message.View(), "type");
         // The sideband also reflects audio. Keep only the events used for
         // lifecycle, delegation and verification and never log their payloads.
-        if (type == "session.started" || type == "session.closed" || type == "session.output_transcript.delta" ||
+        if (type == "session.started" || type == "session.updated" || type == "session.closed" || type == "session.output_transcript.delta" ||
             type == "session.commentary.appended" || type == "session.delegation.created" || type == "response.event" ||
             type == "error" || type == "transport.failed") {
-            auto id = string(message.View(), "event_id");
-            if (id.size() > 256) throw std::runtime_error("invalid sideband event ID");
-            if (id.empty() || std::find(seen.begin(), seen.end(), id) == seen.end()) {
-                if (!id.empty()) {
-                    if (seen.size() >= 256) seen.pop_front();
-                    seen.push_back(std::move(id));
-                }
-                event(Bytes(incoming.begin(), incoming.end()));
-            }
+            if (string(message.View(), "event_id").size() > 256) throw std::runtime_error("invalid sideband event ID");
+            event(Bytes(incoming.begin(), incoming.end()));
         }
         incoming.clear();
     }
 
     static int callback(lws* wsi, lws_callback_reasons reason, void*, void* data, std::size_t size) noexcept {
         if (!wsi) return 0;
-        auto* owner = static_cast<Impl*>(lws_context_user(lws_get_context(wsi)));
+        auto* owner = static_cast<LiveSideband*>(lws_context_user(lws_get_context(wsi)));
         if (!owner) return 0;
         auto& self = *owner;
         try {
@@ -253,17 +266,9 @@ struct LiveSideband::Impl {
         } catch (...) { bad = true; }
     }
 };
+}
 
-LiveSideband::LiveSideband(std::string session_id, std::string key, Event on_event)
-    : impl_(std::make_unique<Impl>(std::move(session_id), std::move(key), std::move(on_event))) {}
-LiveSideband::~LiveSideband() = default;
-bool LiveSideband::connected() const { return impl_->attached && !impl_->bad; }
-bool LiveSideband::failed() const { return impl_->bad; }
-bool LiveSideband::send(std::string message) {
-    if (!connected()) return false;
-    const auto size = message.size();
-    if (!impl_->outgoing.push(std::move(message), size) || impl_->outgoing.dropped()) { impl_->bad = true; return false; }
-    impl_->wants_write = true;
-    return true;
+std::unique_ptr<Sideband> DirectProvider::attach(const std::string& session, const std::string& key, Sideband::Event event) {
+    return std::make_unique<LiveSideband>(session, key, std::move(event));
 }
 }

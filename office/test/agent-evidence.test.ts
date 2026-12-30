@@ -2,6 +2,14 @@ import { describe, expect, test } from 'bun:test'
 import { evidenceSummary } from '../src/agent-evidence'
 
 describe('agent evidence summaries', () => {
+  test('labels a text-only vehicle result without inventing unknown fields', () => {
+    const data = { availability: 'available' }
+    expect(evidenceSummary({ id: 'mcp-1', tool: 'describe_vehicle', data })).toBe('describe vehicle')
+    expect(evidenceSummary({ id: 'two', tool: 'describe_vehicle', data: {
+      ...data, vehicleTypeName: 'Quadrotor', autopilotName: 'ArduPilot',
+    } })).toBe('Vehicle: Quadrotor · autopilot: ArduPilot')
+  })
+
   test('shows the derived armed state alongside the raw heartbeat value', () => {
     const data = { availability: 'available', message: 'HEARTBEAT', field: 'base_mode', values: [{ integer: 65 }], armed: false, ageMs: 891 }
     expect(evidenceSummary({ id: 'one', tool: 'inspect_telemetry', data })).toBe('HEARTBEAT.base_mode: 65 · disarmed · 891 ms old')

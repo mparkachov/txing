@@ -1,7 +1,10 @@
 # Agent
 
-The C++ agent observes TBot telemetry and video and provides explicit
-QGroundControl control. It runs on macOS and in AWS Lambda MicroVMs.
+The C++ runtime serves TBot and virtual quad. In a Lambda MicroVM it hosts
+Office chat, verifies GPT-Live delegation over MAVLink MCP and brokers
+direct video. The macOS foreground client supports observation and explicit
+QGroundControl control.
+[Conversation architecture](../docs/agent-conversation-architecture.md)
 
 - [Agent guide](../docs/components/agent.md)
 - [Native prerequisites and operation](../docs/components/agent.md#native-operation)

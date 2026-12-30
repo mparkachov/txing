@@ -1,1 +1,0 @@
-"""Synthetic model comparison tests."""

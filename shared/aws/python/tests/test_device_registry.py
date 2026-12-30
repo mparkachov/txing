@@ -402,11 +402,11 @@ class DeviceRegistryTests(unittest.TestCase):
         )
         self.assertEqual(
             runtime.kinesisvideo.channels,
-            {"tbot-tbot01-board-video", "tbot-tbot01-mavlink", "tbot-tbot01-agent-conversation"},
+            {"tbot-tbot01-board-video", "tbot-tbot01-mavlink", "tbot-tbot01-agent-conversation", "tbot-tbot01-live-signaling"},
         )
         self.assertEqual(
             [request["ChannelName"] for request in runtime.kinesisvideo.create_requests],
-            ["tbot-tbot01-board-video", "tbot-tbot01-mavlink", "tbot-tbot01-agent-conversation"],
+            ["tbot-tbot01-board-video", "tbot-tbot01-mavlink", "tbot-tbot01-agent-conversation", "tbot-tbot01-live-signaling"],
         )
 
     def test_register_virtual_quad_provisions_one_conversation_channel(self) -> None:
@@ -420,9 +420,9 @@ class DeviceRegistryTests(unittest.TestCase):
         )
 
         self.assertEqual(registration.thing_name, "virtual-quad-quad01")
-        self.assertEqual(runtime.kinesisvideo.create_requests[-1]["ChannelName"], "virtual-quad-quad01-agent-conversation")
+        self.assertEqual(runtime.kinesisvideo.create_requests[-1]["ChannelName"], "virtual-quad-quad01-live-signaling")
         self.assertEqual(runtime.kinesisvideo.create_requests[-1]["ChannelType"], "SINGLE_MASTER")
-        self.assertEqual(len(runtime.kinesisvideo.create_requests), 3)
+        self.assertEqual(len(runtime.kinesisvideo.create_requests), 4)
 
     def test_assign_device_validates_target_rig_type_before_updating_parent_ids(self) -> None:
         runtime = _FakeRuntime()

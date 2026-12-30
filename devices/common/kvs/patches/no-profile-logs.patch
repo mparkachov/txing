@@ -1,0 +1,10 @@
+--- a/src/source/Include_i.h
++++ b/src/source/Include_i.h
+@@ -24,4 +24,7 @@
+ ////////////////////////////////////////////////////
+ // Project include files
+ ////////////////////////////////////////////////////
++// The SDK emits PROFILE above WARN. Keep operational warnings and errors
++// without printing timing data or ICE pair information.
++#define DLOGP(...) ((void) 0)
+ #include <com/amazonaws/kinesis/video/webrtcclient/Include.h>

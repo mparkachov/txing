@@ -114,7 +114,8 @@ class MicrovmHostTests(unittest.TestCase):
 
     def test_hook_isolation_and_post_restore_start(self):
         status, initial = self.request(self.ingress, "/status")
-        self.assertEqual((status, initial["phase"], initial["credentials"]), (200, "waiting-for-run", {}))
+        self.assertEqual((status, initial["phase"]), (200, "waiting-for-run"))
+        self.assertNotIn("credentials", initial)
         self.assertEqual(self.request(self.hooks, "/aws/lambda-microvms/runtime/v1/ready", "")[0], 200)
         self.assertEqual(self.request(self.ingress, "/aws/lambda-microvms/runtime/v1/run", "{}")[0], 404)
         self.assertEqual(self.request(self.hooks, "/aws/lambda-microvms/runtime/v1/run", "{}")[0], 400)
@@ -228,7 +229,7 @@ class MicrovmHostTests(unittest.TestCase):
             environment = dict(os.environ, AWS_CONFIG_FILE=str(config),
                                AWS_SHARED_CREDENTIALS_FILE=str(credentials))
             process = subprocess.Popen([str(ROOT / "tmp/agent-build/txing-agent"), "--microvm",
-                                        "--ca", str(ROOT / "agent/probe/hooks.json"),
+                                        "--ca", str(ROOT / "agent/cloud/hooks.json"),
                                         "--hook-port", str(hooks), "--attachment-port", str(ingress)],
                                        env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             try:
@@ -241,7 +242,8 @@ class MicrovmHostTests(unittest.TestCase):
                         self.assertIsNone(process.poll(), "production host exited before readiness")
                         self.assertLess(time.monotonic(), deadline, "build phase attempted AWS profile reads")
                         time.sleep(0.02)
-                self.assertEqual((status, data["phase"], data["credentials"]), (200, "waiting-for-run", {}))
+                self.assertEqual((status, data["phase"]), (200, "waiting-for-run"))
+                self.assertNotIn("credentials", data)
                 for hook in ("ready", "validate"):
                     self.assertEqual(self.request(hooks, "/aws/lambda-microvms/runtime/v1/" + hook, "")[0], 200)
             finally:

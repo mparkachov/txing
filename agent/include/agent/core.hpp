@@ -37,6 +37,8 @@ struct Profile {
     int highest_control_redcon = 2;
     bool position_qualified = false;
     bool observe_video = true;
+    // Accept lease replies for the simulator MCP adapter without enabling manual uplink.
+    bool simulator_mcp = false;
 };
 Profile profile(const std::string& registered_type, const std::string& thing,
                 const std::string& region, const std::string& ca_path);
@@ -44,7 +46,7 @@ struct Lifecycle {
     bool born = false;
     int redcon = 4;
     Time expires_at = Time::max();
-    std::string simulation_activation{};
+    std::string agent_activation{};
 };
 struct VideoRtp {
     std::uint32_t timestamp_90khz;
@@ -133,6 +135,7 @@ public:
     virtual void video(const EncodedVideo&) = 0;
     virtual void connection(Stream, Connection, const std::string&) = 0;
     virtual void control(bool held, const std::string& reason) = 0;
+    virtual void mcp_control(bool, const std::string&) {}
 };
 
 class Session final : public Actions {
@@ -147,6 +150,9 @@ public:
     bool tick(Time);
     void shutdown(const std::string& reason);
     const std::string& stop_reason() const { return stop_reason_; }
+    // Sample on the hosting thread after the session is stopped.
+    std::uint64_t upstream_mavlink_frames() const { return upstream_mavlink_frames_; }
+    std::uint64_t control_leases_acquired() const { return control_leases_acquired_; }
     bool acquire(std::string) override;
     bool send(Bytes) override;
     void release() override;
@@ -164,6 +170,7 @@ public:
     std::string parameter_query_status(std::uint64_t grant) const;
 private:
     friend class ParameterTools;
+    friend class McpLease;
     struct Link {
         TransportConfig config;
         std::unique_ptr<Transport> transport;
@@ -182,7 +189,7 @@ private:
         Bytes bytes;
         Stream stream = Stream::telemetry;
         Connection state = Connection::stopped;
-        bool held = false;
+        bool held = false, mcp = false;
         std::string detail;
     };
     struct Command {
@@ -193,9 +200,10 @@ private:
     };
     void update(Link&, Stream, bool wanted, Time);
     bool text(const std::string&);
+    bool send_mavlink(const Bytes&);
     void response(const std::string&, Time);
     void lose(const std::string&, bool release = true);
-    void emit_control(bool, const std::string&);
+    void emit_control(bool, const std::string&, bool mcp = false);
     void request(const std::string&, const std::string&, Time);
     Profile profile_;
     TransportFactory factory_;
@@ -211,9 +219,12 @@ private:
     std::uint64_t epoch_ = 0, sequence_ = 0;
     std::uint64_t video_source_ = 0;
     std::uint64_t control_generation_ = 0;
+    std::uint64_t upstream_mavlink_frames_ = 0, control_leases_acquired_ = 0;
     std::atomic<std::uint64_t> authorized_generation_{0};
     std::atomic<std::uint64_t> evidence_generation_{0};
     std::atomic<int> observed_redcon_{4};
+    // A grant belongs to exactly one controller on the shared MAVLink peer.
+    bool mcp_owner_ = false;
     std::atomic<bool> manual_control_held_{false};
     std::string session_id_, pending_id_, pending_type_;
     std::string stop_reason_;

@@ -5,6 +5,7 @@ import {
 } from '../../../office/src/mavlink-control'
 import { buildMavlinkFrame, type MavlinkFrame } from '../../../office/src/mavlink-wire'
 import { centeredSticks, type ControllerSticks } from '../../../office/src/mavlink-controller-input'
+import { quadFrameFreshnessMs } from './virtual-quad-media-status'
 
 const target = { systemId: 1, componentId: 1 }
 const guidedMode = 4
@@ -13,7 +14,6 @@ const takeoffCommand = 22
 const flightAltitude = 2
 const ground = 1
 const inAir = 2
-const maxVideoAgeMs = 2_000
 
 type Position = {
   latitude: number
@@ -162,7 +162,7 @@ export class VirtualQuadFlight {
   public view(): QuadFlightView {
     const now = performance.now()
     const heartbeat = this.connected && now - this.heartbeatAt < 2_500
-    const camera = now - this.videoAt() < maxVideoAgeMs
+    const camera = now - this.videoAt() < quadFrameFreshnessMs
     const position = heartbeat && now - this.positionAt < 2_000 ? this.position : null
     const landed = heartbeat && now - this.landedAt < 2_000 ? this.landed : null
     const armed = heartbeat ? this.state.armed : null
@@ -175,7 +175,7 @@ export class VirtualQuadFlight {
       held, owner: this.owner, error: this.error, pending, armed, mode, landed,
       position: position && position.heading === null && now - this.attitudeAt < 2_000
         ? { ...position, heading: this.attitudeHeading } : position,
-      canAcquire: ready && this.supported === true && !held && !this.owner && !pending,
+      canAcquire: ready && this.supported === true && !held && !pending,
       canTakeOff: ready && held && !pending && armed === false && landed === ground,
       canMove: ready && held && !pending && armed === true && landed === inAir && mode === modes[guidedMode],
       canLand: ready && held && !pending && armed === true && landed !== ground && mode !== modes[landMode],
@@ -187,7 +187,7 @@ export class VirtualQuadFlight {
     this.error = null
     this.leaseOperation = 'Acquiring'
     try {
-      await this.session.activate(false)
+      await this.session.takeControl()
     } catch (error) {
       this.error = error instanceof Error ? error.message : 'Unable to acquire flight control'
       this.nextOwnerPoll = performance.now()

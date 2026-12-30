@@ -220,6 +220,13 @@ ParsedCli ParseCli(const std::vector<std::string>& arguments, const EnvLookup& l
             "is required when the mavlink capability is enabled"
         );
     }
+    if (const auto live = lookup_env("TXING_LIVE_SIGNALING_CHANNEL"); live && !live->empty()) {
+        const auto thing = lookup_env("TXING_THING_ID");
+        if (!thing || thing->empty() || *live != *thing + "-live-signaling" || !parsed.config.mavlink_bridge_socket_path)
+            throw std::runtime_error("Live signaling requires the device's own channel and MAVLink bridge");
+        parsed.config.live_signaling_channel = *live;
+        parsed.config.isolate_video_peers = true;
+    }
     if (parsed.config.board_video_bridge_socket_path.has_value() || parsed.camera_probe) {
         parsed.config.region = LookupValue(
             options,

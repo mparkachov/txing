@@ -43,7 +43,10 @@ Session::Session(Profile p, TransportFactory f, Operator& op, Time now, VideoObs
                 switch (event->kind) {
                     case Observation::telemetry: operator_.telemetry(event->bytes); break;
                     case Observation::connection: operator_.connection(event->stream, event->state, event->detail); break;
-                    case Observation::control: operator_.control(event->held, event->detail); break;
+                    case Observation::control:
+                        if (event->mcp) operator_.mcp_control(event->held, event->detail);
+                        else operator_.control(event->held, event->detail);
+                        break;
                 }
             } catch (...) { response_overflow_ = true; }
         }
@@ -108,8 +111,8 @@ bool Session::search_parameters(std::uint64_t grant, std::string filter) { retur
 std::shared_ptr<const ParameterQueryResult> Session::parameter_result(std::uint64_t grant) const { return parameter_tools_->result(grant, *this); }
 std::string Session::parameter_query_status(std::uint64_t grant) const { return parameter_tools_->status(grant, *this); }
 
-void Session::emit_control(bool held, const std::string& reason) {
-    Observation event{}; event.kind = Observation::control; event.held = held; event.detail = reason;
+void Session::emit_control(bool held, const std::string& reason, bool mcp) {
+    Observation event{}; event.kind = Observation::control; event.held = held; event.detail = reason; event.mcp = mcp;
     const auto dropped = events_.dropped();
     events_.push(std::move(event), reason.size() + 64);
     if (events_.dropped() != dropped) response_overflow_ = true;
@@ -117,6 +120,11 @@ void Session::emit_control(bool held, const std::string& reason) {
 bool Session::text(const std::string& s) {
     return telemetry_.transport && telemetry_.transport->state() == Connection::connected &&
            telemetry_.transport->send(Bytes(s.begin(), s.end()), false);
+}
+bool Session::send_mavlink(const Bytes& bytes) {
+    if (!telemetry_.transport || !telemetry_.transport->send(bytes, true)) return false;
+    ++upstream_mavlink_frames_;
+    return true;
 }
 void Session::request(const std::string& type, const std::string& actor, Time now) {
     pending_type_ = type; pending_id_ = "agent-" + std::to_string(++sequence_); request_at_ = now;
@@ -140,7 +148,8 @@ void Session::lose(const std::string& reason, bool release_lease) {
         text(release.View().WriteCompact().c_str());
     }
     held_ = false; pending_id_.clear(); pending_type_.clear(); session_id_.clear();
-    if (was_authorized && !tool) emit_control(false, reason);
+    if (was_authorized && !tool) emit_control(false, reason, mcp_owner_);
+    mcp_owner_ = false;
 }
 
 void Session::response(const std::string& payload, Time now) {
@@ -187,9 +196,10 @@ void Session::response(const std::string& payload, Time now) {
         session_id_ = active.GetString("sessionId").c_str();
         epoch_ = static_cast<std::uint64_t>(active.GetInt64("epoch"));
         held_ = true; last_renewed_ = now; next_renew_ = now + 1s;
-        if (!tool_current_) { authorized_generation_ = ++control_generation_; manual_control_held_ = true; }
+        ++control_leases_acquired_;
+        if (!tool_current_ && !mcp_owner_) { authorized_generation_ = ++control_generation_; manual_control_held_ = true; }
         pending_id_.clear(); pending_type_.clear();
-        if (!tool_current_) emit_control(true, "acquired");
+        if (!tool_current_) emit_control(true, "acquired", mcp_owner_);
     } else if (pending_type_ == "control.renew_active" && type == "control.renewed" && held_) {
         last_renewed_ = now; next_renew_ = now + 1s; pending_id_.clear(); pending_type_.clear();
     } else lose("unexpected control response");
@@ -255,7 +265,7 @@ void Session::update(Link& link, Stream stream, bool wanted, Time now) {
                 const auto size = bytes.size();
                 Observation e{}; e.kind = Observation::telemetry; e.bytes = std::move(bytes);
                 observations_.push(std::move(e), size + 64);
-            } else if (!profile_.allows_control) {
+            } else if (!profile_.allows_control && !profile_.simulator_mcp) {
                 return;
             } else if (bytes.size() <= 4096) {
                 const auto before = responses_.dropped();
@@ -317,6 +327,10 @@ bool Session::tick(Time now) {
     std::deque<Command> commands;
     { std::lock_guard<std::mutex> lock(commands_mutex_); commands.swap(commands_); }
     for (auto& c : commands) {
+        if (mcp_owner_) {
+            if (c.kind == Command::acquire) emit_control(false, "control_busy");
+            continue;
+        }
         switch (c.kind) {
             case Command::activity: last_client_ = now; break;
             case Command::release: lose("operator released"); break;
@@ -329,7 +343,7 @@ bool Session::tick(Time now) {
                 break;
             case Command::send:
                 if (!held_ || c.authority_generation != authorized_generation_.load()) break;
-                if (held_ && telemetry_.transport && telemetry_.transport->send(c.bytes, true)) last_client_ = now;
+                if (send_mavlink(c.bytes)) last_client_ = now;
                 else if (held_) lose("MAVLink send failed");
                 break;
         }

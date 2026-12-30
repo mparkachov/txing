@@ -1,1 +1,1 @@
-"""Passive MAVLink MCP qualification tests."""
+"""MAVLink MCP adapter regression tests."""

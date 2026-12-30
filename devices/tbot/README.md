@@ -108,8 +108,8 @@ just aws::cert "$THING_ID"
 
 Re-enlistment preserves existing named-shadow payloads and creates missing
 `mavlink` and `agent` shadows. The fresh daemon certificate policy grants master
-access to exactly `<thing>-board-video` and `<thing>-mavlink`; Office retains
-viewer-only Kinesis Video permissions. After the runtime is proven in service,
+access to `<thing>-board-video`, `<thing>-mavlink` and `<thing>-live-signaling`.
+Office uses separate viewer permissions for board video, MAVLink and conversation. After the runtime is proven in service,
 an operator must manually delete the legacy named `mcp` shadow. Do not remove
 it before the MAVLink runtime cutover is verified, and no deploy or enlistment
 operation deletes it automatically.
@@ -126,7 +126,11 @@ After deploying the updated shared AWS catalog/enlistment code, re-enlist an
 existing TBot with the `aws::deploy-device` command above to create a missing
 `agent` shadow. Re-enlistment preserves an existing shadow. For an old
 Go/Fargate shadow, follow the [legacy retirement procedure](../../docs/components/agent.md#legacy-retirement)
-before re-enlisting. Office Agent Debug reads the current shadow for diagnostics.
+before re-enlisting. Follow the [agent rollout](../../docs/components/agent.md#agent-capability-rollout)
+for channel permissions, credential provisioning and a matching board release.
+The hosted agent verifies passive Rover status at REDCON 2. At REDCON 1
+the board sends H.264 directly to GPT-Live. Chat has no motor or parameter
+write access. The Office badge requires fresh verified chat readiness.
 
 TBot uses the shared board daemon and KVS master with TBot-derived MAVLink
 identities. ArduPilot exclusively owns the DRV8835; `txing-tbot-mavlink` owns

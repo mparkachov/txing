@@ -87,6 +87,22 @@ class TypeCatalogTests(unittest.TestCase):
                 deployed[name] = json.loads(deployed[name])
         self.assertEqual(expected, deployed)
 
+    def test_agent_model_round_trips_only_for_agent_capable_types(self) -> None:
+        ssm = _FakeSsmClient()
+        catalog = SsmTypeCatalog(ssm, repo_root=REPO_ROOT)
+        catalog.sync()
+        types = (("raspi", "tbot"), ("cloud", "virtual-quad"))
+        self.assertEqual(
+            {key for key in ssm.parameters if key.endswith("/delegationModel")},
+            {f"/txing/town/{rig}/{device}/agent/delegationModel" for rig, device in types},
+        )
+        for rig, device in types:
+            record = catalog.get_device_type(rig, device)
+            self.assertEqual(record["agent"], {"delegationModel": "gpt-6.3-astra"})
+            self.assertEqual(record["resources"]["liveSignaling"]["channelName"], "{device_id}-live-signaling")
+        self.assertNotIn("agent", catalog.get_rig_type("cloud"))
+        self.assertNotIn("agent", catalog.get_device_type("raspi", "unit"))
+
     def test_tbot_conversation_channel_matches_deployed_catalog(self) -> None:
         record = build_type_records(repo_root=REPO_ROOT)[device_type_path("raspi", "tbot")]
         channel = record["resources"]["agentConversation"]["channelName"]
@@ -195,6 +211,7 @@ class TypeCatalogTests(unittest.TestCase):
                 "boardVideo": {"channelName": "{device_id}-board-video"},
                 "mavlink": {"channelName": "{device_id}-mavlink"},
                 "agentConversation": {"channelName": "{device_id}-agent-conversation"},
+                "liveSignaling": {"channelName": "{device_id}-live-signaling"},
             },
         )
         self.assertEqual(tbot_record["web"], {"adapter": "web/tbot-adapter.tsx"})

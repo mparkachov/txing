@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { mavlinkDriveRefreshMs, mavlinkWebRtcDataChannelLabel } from '../../../office/src/mavlink-control'
+import { mavlinkOwnerLabel } from '../../../office/src/mavlink-control-label'
 import { createCredentialProvider } from '../../../office/src/aws-credentials'
 import type { AppNotificationInput } from '../../../office/src/app-notifications'
 import VideoPanel from '../../../office/src/VideoPanel'
@@ -8,7 +9,7 @@ import { VideoOverlayRow, type MavlinkVideoStatus } from '../../../office/src/Vi
 import MavlinkControllerPanel from '../../../office/src/MavlinkControllerPanel'
 import MavlinkDebugPanel from '../../../office/src/MavlinkDebugPanel'
 import { VirtualQuadFlight, type QuadFlightView } from './virtual-quad-flight'
-import { readQuadMavlinkStatus } from './virtual-quad-media-status'
+import { quadViewerExpired, readQuadMavlinkStatus } from './virtual-quad-media-status'
 
 const landedLabel: Record<number, string> = { 1: 'Landed', 2: 'Airborne', 3: 'Taking off', 4: 'Landing' }
 
@@ -18,7 +19,7 @@ export function VirtualQuadMavlinkDiagnostics({ status, connectionError, view, v
   view: QuadFlightView | null
   videoAvailable: boolean
 }) {
-  const owner = view?.held ? 'You have control' : view?.owner ? `Control held by ${view.owner}` : 'No active controller'
+  const owner = view?.held ? 'You have control' : view?.owner ? mavlinkOwnerLabel(view.owner) : 'No active controller'
   const connection = status === 'inactive' ? 'MAVLink control peer idle' : `MAVLink ${status}`
   return (
     <MavlinkDebugPanel vehicleName="Virtual quadcopter" connection={connection} owner={owner}
@@ -54,10 +55,12 @@ export function VirtualQuadLiveView({
   notify: (notification: AppNotificationInput) => void
 }) {
   const videoFrameAt = useRef(-Infinity)
+  const videoFailedAt = useRef<number | null>(null)
+  const [videoAttempt, setVideoAttempt] = useState(0)
   const flight = useRef<VirtualQuadFlight | null>(null)
   const [view, setView] = useState<QuadFlightView | null>(null)
   const [connectionError, setConnectionError] = useState<string | null>(null)
-  const readVideoTime = useEffectEvent(() => videoAvailable ? videoFrameAt.current : -Infinity)
+  const readVideoTime = useEffectEvent(() => videoAvailable && videoFailedAt.current === null ? videoFrameAt.current : -Infinity)
   const mavlinkStatus = mavlinkAvailable ? readQuadMavlinkStatus(view, connectionError) : 'inactive'
   const flightError = mavlinkAvailable ? view?.error : null
 
@@ -68,8 +71,21 @@ export function VirtualQuadLiveView({
   }, [deviceId, flightError, notify])
 
   useEffect(() => {
-    if (!videoAvailable) videoFrameAt.current = -Infinity
-  }, [videoAvailable])
+    if (!videoAvailable) return
+    const openedAt = performance.now()
+    // Replace only this tab's video peer. Hidden tabs can have suspended
+    // presentation callbacks, so wait for visibility before retrying.
+    const timer = window.setInterval(() => {
+      if (document.hidden || !quadViewerExpired(performance.now(), openedAt, videoFrameAt.current, videoFailedAt.current)) return
+      window.clearInterval(timer)
+      setVideoAttempt((attempt) => attempt + 1)
+    }, 250)
+    return () => {
+      window.clearInterval(timer)
+      videoFrameAt.current = -Infinity
+      videoFailedAt.current = null
+    }
+  }, [videoAvailable, videoAttempt])
 
   useEffect(() => {
     if (!mavlinkAvailable) {
@@ -189,8 +205,12 @@ export function VirtualQuadLiveView({
           (videoAvailable && view?.supported === false ? 'Flight controls unavailable' : null)}
         showControllerToggle={videoAvailable && mavlinkAvailable}
         renderVideo={(controlOverlay) => videoAvailable ? (
-          <VideoPanel channelName={`${deviceId}-board-video`} resolveIdToken={resolveIdToken}
-            debugEnabled={debugEnabled} onFramePresented={() => { videoFrameAt.current = performance.now() }}
+          <VideoPanel key={videoAttempt} channelName={`${deviceId}-board-video`} resolveIdToken={resolveIdToken}
+            debugEnabled={debugEnabled}
+            onFramePresented={() => {
+              if (videoFailedAt.current === null) videoFrameAt.current = performance.now()
+            }}
+            onRuntimeError={() => { videoFailedAt.current = performance.now() }}
             overlay={<VideoOverlayRow controls={controlOverlay} debug={{ enabled: debugEnabled, toggle: onToggleDebug }} />}
             videoOnly />
         ) : (
@@ -205,7 +225,7 @@ export function VirtualQuadLiveView({
         canMove={mavlinkAvailable && videoAvailable && (view?.canMove ?? false)}
         owner={view?.owner}
         flight={{ armed: view?.armed ?? null, mode: view?.mode ?? null }}
-        acquire={{ label: 'Acquire control', enabled: mavlinkAvailable && videoAvailable && (view?.canAcquire ?? false), run: async (signal) => {
+        acquire={{ enabled: mavlinkAvailable && videoAvailable && (view?.canAcquire ?? false), run: async (signal) => {
           const controller = flight.current
           if (!controller || signal.aborted) return
           const abort = () => controller.close()

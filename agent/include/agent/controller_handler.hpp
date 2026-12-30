@@ -7,6 +7,9 @@
 #include <vector>
 
 namespace txing::agent {
+std::string read_device_key(const std::string& thing,
+                            const std::shared_ptr<Aws::Auth::AWSCredentialsProvider>&,
+                            const Aws::Client::ClientConfiguration&);
 struct ControllerConfig {
     CloudConfig cloud;
     std::string release;

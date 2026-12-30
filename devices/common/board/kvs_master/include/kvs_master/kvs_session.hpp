@@ -4,6 +4,7 @@
 #include "kvs_master/aws_env.hpp"
 #include "kvs_master/board_mavlink_bridge.hpp"
 #include "kvs_master/config.hpp"
+#include "kvs_master/signaling_health.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -21,7 +22,7 @@ class KvsSession {
     virtual ~KvsSession() = default;
 
     virtual void Start() = 0;
-    virtual bool SignalingConnected() const noexcept = 0;
+    virtual SignalingStatus SignalingState() noexcept = 0;
     virtual void PushH264AccessUnit(
         const std::uint8_t* data,
         std::size_t len,

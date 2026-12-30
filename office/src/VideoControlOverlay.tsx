@@ -9,7 +9,7 @@ type Link =
 type Authority = {
   state: 'unknown' | 'none' | 'current' | 'other'
   label: string
-  action?: { label: string; disabled: boolean; run: () => void }
+  action?: { disabled: boolean; run: () => void }
 }
 
 const mavlinkLabel: Record<MavlinkVideoStatus, string> = {
@@ -80,12 +80,14 @@ export default function VideoControlOverlay({
   const active = link.protocol === 'MAVLink' ? link.status === 'live' : link.transport !== null
   const detail = link.protocol === 'MAVLink' ? link.detail : null
   const description = [status, authority?.label, detail].filter(Boolean).join(' · ')
+  const actionLabel = authority?.state === 'current' ? 'Release control' :
+    authority?.state === 'other' ? 'Take over control' : 'Take control'
   const icon = authority?.state === 'current' ? 'held' : link.protocol === 'MAVLink' || authority?.action ? 'control' : 'mcp'
   return (
     <div className="video-control-overlay" role="group" aria-label="Video controls">
       {authority?.action ? (
-        <VideoOverlayButton icon={icon} aria-label={authority.action.label} aria-description={description}
-          title={`${authority.action.label} · ${description}`} data-control-owner={authority.state}
+        <VideoOverlayButton icon={icon} aria-label={actionLabel} aria-description={description}
+          title={`${actionLabel} · ${description}`} data-control-owner={authority.state}
           data-linked={active} disabled={authority.action.disabled} onClick={authority.action.run} />
       ) : (
         <span className="video-overlay-icon" role="img" aria-label={description} title={description}

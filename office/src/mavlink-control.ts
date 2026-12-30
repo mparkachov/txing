@@ -361,22 +361,25 @@ export class MavlinkControlSession {
   }
 
   public async activate(takeover: boolean): Promise<MavlinkControlState> {
-    const { state } = await this.sendControlRequest('control.activate', {
+    const { state, responseType } = await this.sendControlRequest('control.activate', {
       actor: this.actor,
       takeover,
     })
-    if (!state.activeControl) {
-      throw new Error('MAVLink control.activate returned no active control')
+    if (responseType !== 'control.activated' || !state.activeControl || state.activeControl.epoch !== state.epoch) {
+      throw new Error('MAVLink control.activate returned no valid grant')
     }
     this.activeSessionId = state.activeControl.sessionId
     this.publishControlState(state)
     return state
   }
 
+  // Only for an explicit operator action. The displayed owner can already be stale.
+  public takeControl(): Promise<MavlinkControlState> {
+    return this.activate(true)
+  }
+
   public async takeManualControl(target: MavlinkTarget): Promise<void> {
-    // The explicit human action may displace an owner that the observer has
-    // not seen yet. Cached ownership is for display, not takeover authority.
-    await this.activate(true)
+    await this.takeControl()
     try {
       await this.selectMode(target, 'manual')
       await this.armDisarm(target, true)
@@ -499,14 +502,21 @@ export class MavlinkControlSession {
     if (this.closed || !this.activeSessionId || !this.controlState.activeControl) {
       return
     }
+    const epoch = this.controlState.activeControl.epoch
     try {
-      const { state } = await this.sendControlRequest('control.renew_active', {
-        epoch: this.controlState.activeControl.epoch,
-      })
-      this.publishControlState(state)
+      await this.sendControlRequest('control.renew_active', { epoch })
     } catch (error) {
+      if (this.closed || !this.activeSessionId || this.controlState.activeControl?.epoch !== epoch) return
       this.activeSessionId = null
       this.publishControlState(this.controlState)
+      if (error instanceof MavlinkControlError && error.code === 'stale_epoch') {
+        // A takeover ends any pending commands. Keep the healthy peer as an
+        // observer and refresh the owner without replaying the activation.
+        this.clearPendingCommand(error)
+        this.clearFlightStateWaiters(error)
+        await this.getState().catch(() => undefined)
+        return
+      }
       this.onProtocolError(
         error instanceof Error ? `MAVLink active-control renewal failed: ${error.message}` : 'MAVLink active-control renewal failed',
       )

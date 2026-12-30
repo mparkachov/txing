@@ -16,6 +16,7 @@ import {
   type MotionSource,
 } from './mavlink-controller-input'
 import { mavlinkDriveRefreshMs } from './mavlink-control'
+import { mavlinkOwnerLabel } from './mavlink-control-label'
 import { useSessionEvents } from './session-events'
 import { recordMavlinkTransitions } from './mavlink-transition-events'
 
@@ -34,7 +35,7 @@ type ControllerProps = {
   linkDetail?: string | null
   showControllerToggle?: boolean
   renderVideo: (controlOverlay: ReactNode) => ReactNode
-  acquire: { label: string; enabled: boolean; run: (signal: AbortSignal) => Promise<void> }
+  acquire: { enabled: boolean; run: (signal: AbortSignal) => Promise<void> }
   release: { enabled: boolean; run: Release }
   takeoff?: Action
   land?: Action
@@ -336,9 +337,8 @@ export default function MavlinkControllerPanel({
       link={{ protocol: 'MAVLink', status: linkStatus, detail: linkDetail }}
       authority={{
         state: held ? 'current' : owner ? 'other' : linkStatus === 'live' ? 'none' : 'unknown',
-        label: held ? 'You have control' : owner ? `Control held by ${owner}` : 'View only',
+        label: held ? 'You have control' : owner ? mavlinkOwnerLabel(owner) : 'View only',
         action: {
-          label: held ? 'Release control' : acquire.label,
           disabled: held ? !release.enabled : !acquire.enabled || !centered,
           run: held ? releaseControl : acquireControl,
         },

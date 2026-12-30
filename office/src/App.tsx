@@ -306,7 +306,6 @@ function App({ initialAuthError = '' }: AppProps) {
   const [isLoadingShadow, setIsLoadingShadow] = useState(false)
   const [isUpdatingShadow, setIsUpdatingShadow] = useState(false)
   const [isDebugEnabled, setIsDebugEnabled] = useState(false)
-  const [agentDebugTarget, setAgentDebugTarget] = useState<HTMLDivElement | null>(null)
   const [agentShadowView, setAgentShadowView] = useState<AgentShadowView | null>(null)
   const [isTakingMcpControl, setIsTakingMcpControl] = useState(false)
   const [isTownPanelOpen, setIsTownPanelOpen] = useState(false)
@@ -2476,7 +2475,6 @@ function App({ initialAuthError = '' }: AppProps) {
               sparkplugReady={navigationCapabilityStatus === 'ready'}
               discoveredRun={conversationRun}
               tokens={resolveSessionTokens}
-              debugTarget={agentDebugTarget}
               log={appendSessionLogEntry}
             />
           )}
@@ -2490,12 +2488,6 @@ function App({ initialAuthError = '' }: AppProps) {
 
           {isDebugEnabled && (
             <DebugPanel
-              agentDiagnostics={isDeviceShadowTargetCurrent && chatThing ? (
-                <section className="agent-debug-panel" aria-label="Agent debug">
-                  <strong>Agent</strong>
-                  <div ref={setAgentDebugTarget} />
-                </section>
-              ) : undefined}
               agentShadow={hasAgentCapability
                 ? currentAgentShadow ?? { status: 'loading', json: '', error: '' }
                 : undefined}

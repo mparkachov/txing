@@ -82,3 +82,16 @@ writable.
 The contract is language-neutral. Either component may be replaced by another
 implementation as long as it preserves the v1 proto semantics and field
 numbers.
+
+## Direct Live viewer
+
+On a board with agent signaling configured, the shared KVS worker also
+offers a separate peer for GPT-Live. It obtains credentials from the board
+bridge and accepts signaling only on the device's `-live-signaling` channel.
+This channel carries no camera frames. A bounded sender consumes the same
+encoded H.264 access units as ordinary viewers and recovers at a fresh
+keyframe. The camera generation and receiver reports fence stale evidence.
+Silence keeps the direct peer open when the camera is paused. The sender
+does not participate in board video readiness or the ordinary viewer count.
+No bridge RPC or Office viewer is required to relay video.
+[Media contract](../agent-conversation-architecture.md#one-hosted-session-across-camera-changes)

@@ -47,7 +47,7 @@ The video route is derived from the selected route and office origin. It is not 
 - Virtual quadcopter flight during an operational session: separate camera
   and MAVLink peers, with an explicit flight lease gated by decoded video
   and fresh telemetry. [Virtual quadcopter flight](../../devices/virtual-quad/README.md#flight-in-office)
-- active control requires an explicit take-control action
+- [Operator takeover](#operator-takeover) applies to every device offering active control
 - board video: AWS KVS WebRTC
 
 The app expects `capabilities` to include `sparkplug` and uses it to decide which named shadows should exist for a selected thing.
@@ -66,8 +66,8 @@ Catalog cards and route headers show every declared capability except
 badges use the reported Sparkplug shadow projection. The virtual quad's
 `simulation` badge also respects the matching session's expiry from the
 `simulation` shadow. For every eligible device declaring `agent`, the Agent
-badge turns green when the `agent` shadow reports a currently verified running
-agent. Agent media connections appear in Debug. Browser connection status
+badge requires a currently verified running assignment in the `agent` shadow.
+Office also requires [verified chat readiness](#hosted-live-chat). Browser connection status
 appears in the video overlay.
 [Agent badge and shadow contract](../contracts/agent-shadow.md#device-and-office-boundaries)
 
@@ -78,6 +78,28 @@ panel. Office provides the authenticated shadow reader, command publishing,
 navigation, capability stack and notification stream. The video overlay shows
 MAVLink heartbeat reception by the browser peer. Media connection
 state has no authority to advance the reported REDCON.
+
+On the open virtual quad page, a camera can become ready in the simulation
+shadow just before Sparkplug reports the change. If the same unexpired
+REDCON 2 session still has MAVLink and agent eligibility, Office rechecks
+both shadows once after 350 ms. The check is limited to one second and
+cannot extend either readiness deadline. The existing telemetry view and
+chat can stay connected during this read. Video still requires a matching
+fresh REDCON 1 projection. An unresolved mismatch makes the session
+unavailable. Office skips the recheck on explicit capability loss, Stop,
+expiry or a session change.
+
+**Device session unverified** means Office lacks a fresh matching pair of
+shadows. An activation mismatch means that the agent and a verified device
+session have different identifiers.
+
+On the virtual quad, the visible tab replaces its own video peer after
+30 seconds without a first decoded frame or two seconds without another
+frame. An explicit error invalidates camera freshness immediately. Retry
+follows after one second for an established viewer or ten seconds for a
+failed startup. Hidden tabs can suspend presentation callbacks, so the retry waits
+for visibility. Frame and heartbeat freshness still gate control. Replacing
+the video peer does not replace the MAVLink observer or acquire a lease.
 [Virtual quadcopter architecture](../virtual-quadcopter-architecture.md#office-and-flight-authority)
 
 All device types use the same Office navigation panel on the device and video
@@ -92,17 +114,15 @@ without a current timeout leave that space empty.
 
 **Agent chat** appears below the main device content and above Debug when the
 device's Agent badge turns green. Office connects
-automatically, including at REDCON 2 with the camera off. The composer becomes
-available after Office verifies the current run and the agent authenticates
-your Office session. The conversation stays open across the device and video
+automatically, including at REDCON 2 with the camera off. Office verifies the
+current run and the agent authenticates your Office session. Hosted GPT-Live
+also checks [chat readiness](#hosted-live-chat) before enabling Send.
+The conversation stays open across the device and video
 views of the same run.
 
-Type a message and press Enter or select the send arrow. When model-backed
-telemetry is enabled, the agent can look up current observations and include
-them with its reply. Model-written statements may be inaccurate even when an
-observation is cited. An agent without the feature replies `Roger` to each
-accepted message. **Busy** means another Office
-conversation holds the slot. Use **Retry** after that conversation ends or
+Type a message and press Enter or select the send arrow. Check the
+reported evidence against the device before acting on an answer. **Busy**
+means another Office conversation holds the slot. Use **Retry** after that conversation ends or
 after a connection failure. An unanswered message is marked **Interrupted**
 when the connection ends. The panel hides and disconnects when the Agent
 badge goes gray. The transcript scrolls within the panel and stays in memory
@@ -129,20 +149,59 @@ It records only transitions Office observes while the tab is open; it is not a
 server-side audit log and cannot reconstruct events during closure, lost
 connectivity, or browser suspension.
 
-In **Debug**, the Agent panel beside the MAVLink diagnostics contains the
-conversation status and parameter-query controls. When the agent supports it,
-**Enable parameter queries** starts off for each conversation. Enabling it
-allows the agent to request a free device-control lease for a parameter lookup;
-it does not itself send a query. Disabling it or
-ending the authenticated conversation revokes that permission. A lookup never
-takes over another controller's lease. Releasing a lookup lease can stop or
-land the vehicle: the board requests neutral, Hold and disarm, and virtual
-quad starts landing on authority loss. An agent without the negotiated feature
-does not show the control. The panel distinguishes a disabled grant, missing
-MAVLink traffic, REDCON ineligibility and a busy control lease. Passive
-observation remains available independently. Opening or closing Debug does not
-end the conversation or change the parameter-query permission.
-[Cloud agent chat and qualification](agent.md#office-chat)
+### Hosted Live chat
+
+The Agent badge turns green and chat appears only after GPT-Live delegates
+a passive status question and the answer matches the MCP result and fresh
+MAVLink. This happens even with Office closed. The device type's
+[delegation model](../aws.md#hosted-agent-model-in-the-type-catalog)
+is fixed for each run. After Office authenticates, Send uses current
+evidence from the agent. Office never resends a message automatically.
+
+The small video camera beside Send shows whether GPT-Live can use the
+current view. A green camera indicates fresh receiver feedback and video
+samples. A muted camera with a slash means no verified current view.
+The icon initially reflects the current run's shadow and then uses live
+conversation updates. After three seconds without an update the icon
+clears and Send waits for fresh evidence. Neither Office playback nor
+frames sent by the simulator establish GPT-Live reception.
+
+At REDCON 2, ask for the current view and status. With fresh telemetry and
+qualified MCP access, the agent reports **Camera unavailable** and the
+verified armed state and mode. The same read-only behavior applies until
+direct video is verified at REDCON 1. Check any reported landmark against
+the camera panel. Office video and GPT-Live use separate peers. Closing Office
+disconnects its own viewer and chat. The [hosted session](../agent-conversation-architecture.md#one-hosted-session-across-camera-changes)
+and qualification continue through camera changes on the same healthy run.
+
+A typed request on a virtual quad at REDCON 1 with verified video can
+request configuration changes or simulated flight. **View only** applies to
+the manual controls in the video overlay. The agent can only acquire a
+free lease. A manual controller keeps control. Explicit operator takeover
+overrides the agent. A failed reply can follow an executed request. Verify
+the device independently before repeating any command. TBot chat is
+limited to status and the current view.
+[Supported tools](agent.md#office-chat)
+
+## Operator takeover
+
+On every device with active control, select **Take control** or **Take over
+control** in the video overlay to replace **any** current controller. This
+includes the agent, a ground station, another Office user and another session
+of the same user. Both buttons request takeover even when the displayed owner
+is missing or stale. There is no approval, release or lease expiry to wait for.
+
+The device transfers authority as soon as it accepts the request. If two
+operators request control, the last request accepted by the device wins.
+Only the new session can send commands under the new lease. Earlier commands
+already accepted by the vehicle can still have effects. Other viewers can
+show the old owner until their next status update or renewal.
+
+Keep the connection live and wait for **You have control** or **You have
+active control** before acting. A green link indicator alone does not confirm
+ownership. Center MAVLink sticks first. Device readiness and failsafe checks
+still apply. Viewing, reconnecting, moving a stick and agent tool calls
+cannot displace an active controller.
 
 ## MAVLink controller
 
@@ -152,6 +211,10 @@ or releases control, and its green dot indicates a live connection. At
 REDCON 2, rovers show the same icons on the camera placeholder. Unit and
 Mac use the same overlay row for MCP status, and Unit shows its
 active-control action there.
+
+See [Operator takeover](#operator-takeover) and
+[Flight in Office](../../devices/virtual-quad/README.md#flight-in-office)
+for the virtual quad's handoff and automatic landing behavior.
 
 The physical gamepad and keyboard work with the on-screen controller
 closed. Select the gamepad icon to show or hide the on-screen sticks.
@@ -163,7 +226,7 @@ the browser's standard mapping.
 | --- | --- | --- |
 | Left stick | Climb, descend, yaw | Forward and reverse |
 | Right stick | Forward, back, left, right | Steering |
-| Menu | Hold for one second to acquire control. Press to release. | Hold for one second to take control or take over. Press to release. |
+| Menu | Hold for one second to take control or take over. Press to release. | Hold for one second to take control or take over. Press to release. |
 | LB | Hover | Stop movement |
 | A | Hold for one second to take off | — |
 | B | Land | — |
@@ -186,7 +249,17 @@ MQTT snapshots. The Session Log displays a shadow rejection when its client
 token, named shadow, and operation match a pending Office request. The Agent
 panel refreshes over HTTPS and shows its own read status. Virtual quad, TBot,
 and Cyberbrick use the same **ArduPilot / MAVLink** panel above the shadows
-for connection, control ownership, and telemetry details.
+for connection, control ownership, and telemetry details. **Control held by Agent**
+means the agent holds the MAVLink lease for a tool call or parameter lookup.
+The video overlay and Session Log use the same **Agent** label.
+
+### Troubleshooting a disconnect
+
+Check the Session Log for the first affected peer and the active run.
+Video, MAVLink and conversation use separate WebRTC connections. Continued
+Office playback cannot establish the health of the other peers. Compare
+fresh heartbeat, device session, verified execution and chat availability.
+Keep credentials, media and conversation content out of incident reports.
 
 ## Local Development
 
@@ -220,18 +293,7 @@ Local Cognito sign-in remains allowed for:
 - `http://localhost:5173/`
 - `http://127.0.0.1:5173/`
 
-To use the checked-out agent instead of the assigned cloud agent, select
-**Use local agent** on the device page after starting the agent with
-`--local-chat`. This control appears only in local development. See
-[Local Office chat](agent.md#local-office-chat) for lifecycle, credentials,
-and parameter-query behavior.
-
-For a typed read-only virtual-quad status check through GPT-Live and Luna,
-select the [Live/Luna provider in the local agent](agent.md#local-office-chat-with-gpt-live-and-luna)
-before connecting with **Use local agent**. The [direct camera option](agent.md#direct-camera-in-local-office-chat)
-uses the same chat panel on an isolated virtual quad. The Mac agent starts
-the camera session at video readiness so the panel can attach after Live is
-already receiving video.
+Local Office uses the same assigned cloud agent as the published build.
 
 ## Cloudflare Pages
 

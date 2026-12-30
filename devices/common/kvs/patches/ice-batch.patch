@@ -1,0 +1,31 @@
+--- a/src/source/Ice/IceAgent.c
++++ b/src/source/Ice/IceAgent.c
+@@ -1807,5 +1807,5 @@
+     UINT32 newLocalCandidateCount = 0;
+     PIceAgent pIceAgent = (PIceAgent) customData;
+-    BOOL locked = FALSE, stopScheduling = FALSE;
++    BOOL locked = FALSE, stopScheduling = FALSE, moreCandidates = FALSE;
+     PDoubleListNode pCurNode = NULL;
+     UINT64 data;
+@@ -1841,4 +1841,9 @@
+         // srflx candidates.
+         else if (pIceCandidate->state == ICE_CANDIDATE_STATE_VALID && !pIceCandidate->reported) {
++            // Leave overflow candidates unreported for the next timer tick.
++            if (newLocalCandidateCount >= ARRAY_SIZE(newLocalCandidates)) {
++                moreCandidates = TRUE;
++                continue;
++            }
+             newLocalCandidates[newLocalCandidateCount++] = *pIceCandidate;
+             pIceCandidate->reported = TRUE;
+@@ -1856,7 +1861,8 @@
+     /* stop scheduling if there is a nominated candidate pair (in cases where the pair does not have relay, which is set via stopGathering flag), no
+      * more pending candidate and relay candidates are added or if timeout is reached. */
+-    if (ATOMIC_LOAD_BOOL(&pIceAgent->stopGathering) ||
+-        (totalCandidateCount > 0 && pendingCandidateCount == 0 && ATOMIC_LOAD_BOOL(&pIceAgent->addedRelayCandidate)) ||
+-        currentTime >= pIceAgent->candidateGatheringEndTime) {
++    if (!moreCandidates &&
++        (ATOMIC_LOAD_BOOL(&pIceAgent->stopGathering) ||
++         (totalCandidateCount > 0 && pendingCandidateCount == 0 && ATOMIC_LOAD_BOOL(&pIceAgent->addedRelayCandidate)) ||
++         currentTime >= pIceAgent->candidateGatheringEndTime)) {
+         DLOGI("Candidate gathering completed.");
+         PROFILE_WITH_START_END_TIME_OBJ(pIceAgent->candidateGatheringStartTime, pIceAgent->candidateGatheringProcessEndTime,

@@ -36,6 +36,7 @@ func StartWorkload(root, device, activation string) (*Workload, error) {
 		"TXING_KVS_SYSTEM_CA_CERT_PATH="+filepath.Join(root, "certs", "starfield.pem"),
 		"QUAD_VIDEO_CHANNEL="+device+"-board-video",
 		"QUAD_MAVLINK_CHANNEL="+device+"-mavlink",
+		"QUAD_DIRECT_LIVE_CHANNEL="+directLiveChannel(device),
 		"QUAD_SIMULATION_ACTIVATION="+activation,
 	)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
@@ -46,6 +47,13 @@ func StartWorkload(root, device, activation string) (*Workload, error) {
 	w := &Workload{cmd: cmd, done: make(chan struct{}), dir: dir, health: health}
 	go func() { w.waitErr = cmd.Wait(); close(w.done) }()
 	return w, nil
+}
+
+func directLiveChannel(device string) string {
+	if device == "" {
+		return ""
+	}
+	return device + "-live-signaling"
 }
 
 func (w *Workload) Done() <-chan struct{} { return w.done }
@@ -61,6 +69,7 @@ func (w *Workload) Health() Health {
 func (w *Workload) readHealth(clock func() time.Time) Health {
 	f, err := os.Open(w.health)
 	if err != nil {
+		fmt.Println("QUAD_HEALTH_REJECTED reason=unavailable")
 		return Health{}
 	}
 	defer f.Close()
@@ -75,8 +84,12 @@ func (w *Workload) readHealth(clock func() time.Time) Health {
 		Mavlink    bool  `json:"mavlink"`
 		Video      bool  `json:"video"`
 	}
-	if err != nil || len(data) > 512 || json.Unmarshal(data, &sample) != nil ||
-		sample.ObservedAt < now.Add(-2500*time.Millisecond).UnixMilli() || sample.ObservedAt > now.UnixMilli() {
+	if err != nil || len(data) > 512 || json.Unmarshal(data, &sample) != nil || sample.ObservedAt <= 0 {
+		fmt.Println("QUAD_HEALTH_REJECTED reason=invalid")
+		return Health{}
+	}
+	if age := now.UnixMilli() - sample.ObservedAt; age < 0 || age > 2500 {
+		fmt.Printf("QUAD_HEALTH_REJECTED reason=timestamp ageMs=%d\n", age)
 		return Health{}
 	}
 	return Health{sample.Heartbeat, sample.Navigation, sample.Mavlink, sample.Video}

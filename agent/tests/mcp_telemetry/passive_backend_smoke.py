@@ -2,7 +2,9 @@
 
 import asyncio
 import io
+import os
 import socket
+import sys
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -29,8 +31,9 @@ async def check_status():
             await asyncio.sleep(0.1)
 
     server = StdioServerParameters(
-        command="mavlink-mcp",
-        args=["--transport", "stdio", "--backend", "ardupilot", "--conn", f"udpin:127.0.0.1:{port}"],
+        command=sys.executable,
+        args=["-B", "-m", "mavlink_mcp.server", "--transport", "stdio", "--backend", "ardupilot", "--conn", f"udpin:127.0.0.1:{port}"],
+        env={key: os.environ[key] for key in ("PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH") if key in os.environ},
     )
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
         sender.bind(("127.0.0.1", 0))
@@ -38,6 +41,9 @@ async def check_status():
         async with stdio_client(server) as (receive, send):
             async with ClientSession(receive, send) as session:
                 await session.initialize()
+                if "--status-only" in sys.argv:
+                    assert [tool.name for tool in (await session.list_tools()).tools] == ["get_status"]
+                    assert not (await session.list_resources()).resources
                 heartbeat = asyncio.create_task(feed(sender))
                 try:
                     result = await asyncio.wait_for(session.call_tool("get_status", {}), timeout=5)

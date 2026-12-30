@@ -180,7 +180,7 @@ class AgentReleaseTests(unittest.TestCase):
         }.items():
             (self.source / name).write_text(content)
         for src, dest in (("agent/cloud/Release.Dockerfile", "Release.Dockerfile"),
-                          ("agent/probe/hooks.json", "hooks.json"), ("agent/stack.yaml", "stack.yaml")):
+                          ("agent/cloud/hooks.json", "hooks.json"), ("agent/stack.yaml", "stack.yaml")):
             shutil.copyfile(ROOT / src, self.source / dest)
         self.package()
         self.bin = self.root / "bin"

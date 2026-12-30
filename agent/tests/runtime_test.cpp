@@ -1,8 +1,7 @@
 #include "agent/core.hpp"
 #include "agent/discovery.hpp"
 #include "agent/parameter_inventory.hpp"
-#include "agent/harness_tools.hpp"
-#include "agent/harness_provider.hpp"
+#include "read_tools.hpp"
 #include <mavlink/v2.0/common/mavlink.h>
 #include "agent/aws.hpp"
 #include "agent/controller_shadow.hpp"
@@ -11,10 +10,12 @@
 #include "agent/reconcile.hpp"
 #include "agent/kvs.hpp"
 #include "agent/microvm.hpp"
+#include "agent/hosted_mcp.hpp"
+#include <sys/socket.h>
+#include <unistd.h>
 #include <aws/core/Aws.h>
 #include <aws/core/auth/AWSCredentialsProviderChain.h>
 #include <aws/core/utils/json/JsonSerializer.h>
-#include <aws/bedrock-agentcore/model/InvokeHarnessRequest.h>
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -51,6 +52,11 @@ struct RecordingOperator : Operator {
         ++video_count;
     }
     void connection(Stream, Connection, const std::string&) override {}
+    std::atomic<int> mcp_granted{0}, mcp_released{0};
+    void mcp_control(bool held, const std::string& reason) override {
+        if (held) ++mcp_granted;
+        else { loss_reason = reason; ++mcp_released; }
+    }
     void control(bool held, const std::string& reason) override {
         if (held) { ++granted; if (actions) actions->send(frame(true)); }
         else { loss_reason = reason; ++lost; }
@@ -133,6 +139,121 @@ void discovery_peer_lifecycle() {
     REQUIRE(f.session.discovery().snapshot(std::chrono::steady_clock::now()).availability == "peer_unavailable");
 }
 
+void simulator_mcp_lease() {
+    for (const std::string scenario : {"no_sim", "busy", "manual_first", "mcp_first", "lost", "stale", "invalid", "exit", "replacement",
+                                       "armed", "armed_failure", "completed"}) {
+        RecordingOperator op;
+        auto peer = std::make_shared<FakeState>();
+        peer->busy = scenario == "busy";
+        auto config = profile("virtual-quad", "virtual-quad-test", "region", "ca");
+        config.observe_video = false;
+        config.simulator_mcp = true;
+        auto now = std::chrono::steady_clock::now();
+        Session session(config, [peer] { return std::make_unique<FakeTransport>(peer); }, op, now);
+        session.verified({true, 1, now + 60s, "activation"}, now);
+        REQUIRE(session.tick(now));
+        int fd[2];
+        REQUIRE(socketpair(AF_UNIX, SOCK_DGRAM, 0, fd) == 0);
+        McpLease bridge;
+        bridge.start(fd[0]);
+        const auto encode = [](const mavlink_message_t& message) {
+            Bytes data(MAVLINK_MAX_PACKET_LEN);
+            data.resize(mavlink_msg_to_send_buffer(data.data(), &message));
+            return data;
+        };
+        mavlink_message_t message{};
+        mavlink_msg_heartbeat_pack(1, 1, &message, MAV_TYPE_QUADROTOR, MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 0, MAV_STATE_ACTIVE);
+        peer->events.data(encode(message), true);
+        mavlink_sim_state_t sim{};
+        sim.q1 = 1;
+        mavlink_msg_sim_state_encode(1, 1, &message, &sim);
+        if (scenario != "no_sim") peer->events.data(encode(message), true);
+        now = std::chrono::steady_clock::now();
+        bridge.drive(session, now, true, 0, 7, 0);
+        REQUIRE(peer->text.empty() && peer->binary.empty());
+        bridge.drive(session, now, true, 1, 7, 0);
+        char buffer[16]{};
+        REQUIRE(recv(fd[1], buffer, sizeof(buffer), MSG_DONTWAIT) > 0);
+        REQUIRE(buffer[0] == (scenario == "no_sim" ? 'X' : 'P'));
+        const auto transmit = [&](const Bytes& data) {
+            Bytes packet{1, 0, 0, 0, 0, 0, 0, 0};
+            packet.insert(packet.end(), data.begin(), data.end());
+            REQUIRE(send(fd[1], packet.data(), packet.size(), 0) > 0);
+        };
+        if (scenario == "manual_first") {
+            REQUIRE(session.acquire("manual") && session.tick(now) && session.tick(now));
+        }
+        transmit({'A'});
+        bridge.drive(session, now, true, 1, 7, 0);
+        REQUIRE(session.tick(now));
+        bridge.drive(session, now, true, 1, 7, 0);
+        if (scenario == "manual_first") {
+            REQUIRE(recv(fd[1], buffer, sizeof(buffer), MSG_DONTWAIT) == 1 && buffer[0] == 'X');
+            REQUIRE(peer->text.size() == 1 && session.control_leases_acquired() == 1);
+            REQUIRE(session.send(frame(true)) && session.tick(now) && peer->binary.size() == 1);
+            REQUIRE(!op.mcp_granted);
+        } else if (scenario == "busy" || scenario == "no_sim") {
+            REQUIRE(peer->text.size() == (scenario == "busy" ? 1u : 0u));
+            REQUIRE(session.control_leases_acquired() == 0);
+        } else {
+            REQUIRE(recv(fd[1], buffer, sizeof(buffer), MSG_DONTWAIT) == 1 && buffer[0] == 'G');
+            REQUIRE(session.control_leases_acquired() == 1);
+            if (scenario == "mcp_first") {
+                REQUIRE(session.acquire("manual"));
+                session.client_activity();
+                session.release();
+                REQUIRE(session.tick(now) && !session.send(frame(true)));
+                eventually([&] { return op.mcp_granted == 1 && op.lost == 1; });
+                REQUIRE(!op.granted && peer->text.size() == 1);
+            }
+            const char parameter[MAVLINK_MSG_PARAM_REQUEST_READ_FIELD_PARAM_ID_LEN] = "FENCE_ENABLE";
+            mavlink_msg_param_request_read_pack(255, 190, &message, 1, 1, parameter, -1);
+            auto request = encode(message);
+            if (scenario == "invalid") request.back() ^= 1;
+            transmit(request);
+            bridge.drive(session, now, true, 1, 7, 0);
+            REQUIRE(peer->binary.size() == (scenario == "invalid" ? 0u : 1u));
+            if (scenario == "exit" || scenario == "mcp_first") transmit({'X'});
+            if (scenario == "completed") {
+                bridge.drive(session, now, true, 0, 7, 1);
+                eventually([&] { return op.mcp_released.load() == 1; });
+                REQUIRE(op.loss_reason == "MCP turn completed");
+            }
+            if (scenario == "lost") {
+                receive(peer, reply("unsolicited", "control.state", 8));
+                REQUIRE(session.tick(now));
+            }
+            if (scenario == "armed" || scenario == "armed_failure") {
+                mavlink_msg_heartbeat_pack(1, 1, &message, MAV_TYPE_QUADROTOR, MAV_AUTOPILOT_ARDUPILOTMEGA,
+                                           MAV_MODE_FLAG_SAFETY_ARMED, 4, MAV_STATE_ACTIVE);
+                peer->events.data(encode(message), true);
+                now = std::chrono::steady_clock::now();
+                bridge.drive(session, now, true, 0, 7, 1);
+                REQUIRE(recv(fd[1], buffer, sizeof(buffer), MSG_DONTWAIT) == 1 && buffer[0] == 'D');
+            }
+            if (scenario == "armed_failure") {
+                // The next turn failed before dispatch while the camera remained live.
+                bridge.drive(session, now, true, 0, 7, 0);
+                REQUIRE(peer->text.back().find("control.release_active") != std::string::npos);
+            }
+            if (scenario == "armed") {
+                bridge.drive(session, now, true, 2, 7, 1);
+                REQUIRE(recv(fd[1], buffer, sizeof(buffer), MSG_DONTWAIT) == 9 && buffer[0] == 'H');
+                transmit(request);  // A delayed command from turn one.
+                bridge.drive(session, now, true, 2, 7, 1);
+                REQUIRE(peer->binary.size() == 1 && peer->text.size() == 1);
+                bridge.drive(session, now, false, 0, 0, 1);
+            }
+            transmit(request);
+            bridge.drive(session, now + (scenario == "stale" ? 2s : 0s), scenario != "replacement", 1, 7, 0);
+            REQUIRE(peer->binary.size() == (scenario == "invalid" ? 0u : 1u));
+            REQUIRE((peer->text.back().find("control.release_active") != std::string::npos) == (scenario != "lost"));
+        }
+        bridge.reset();
+        ::close(fd[1]);
+        session.shutdown("end");
+    }
+}
 void direct_video_observation() {
     auto config = profile("virtual-quad", "id", "region", "ca");
     config.observe_video = false;
@@ -148,7 +269,9 @@ void direct_video_observation() {
     session.verified({true, 1, now + 5s, "sim-activation"}, now);
     REQUIRE(session.tick(now));
     REQUIRE(connections == 1 && peer->config.channel == "id-mavlink" && peer->config.media == Media::data);
-    REQUIRE(!session.acquire("direct-poc") && op.video_count == 0 && peer->binary.empty() && peer->text.empty());
+    REQUIRE(!session.acquire("observer") && op.video_count == 0 && peer->binary.empty() && peer->text.empty());
+    session.shutdown("test run ended");
+    REQUIRE(session.upstream_mavlink_frames() == 0 && session.control_leases_acquired() == 0);
 }
 void parameter_tools_authority() {
     RecordingOperator op;
@@ -165,7 +288,7 @@ void parameter_tools_authority() {
                                MAV_MODE_FLAG_MANUAL_INPUT_ENABLED | MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, MAV_STATE_ACTIVE);
     Bytes bytes(MAVLINK_MAX_PACKET_LEN); bytes.resize(mavlink_msg_to_send_buffer(bytes.data(), &heartbeat));
     links[0]->events.data(bytes, true); tick();
-    HarnessTools passive(session, 0, std::chrono::steady_clock::now() + 2s, [] { return true; });
+    ReadTools passive(session, 0, std::chrono::steady_clock::now() + 2s, [] { return true; });
     JsonValue identity(passive.invoke("describe_vehicle", "{}").c_str());
     REQUIRE(identity.WasParseSuccessful() && identity.View().GetString("vehicleTypeName") == "quadcopter");
     JsonValue page(passive.invoke("describe_vehicle", R"({"message":"HEARTBEAT"})").c_str());
@@ -235,6 +358,7 @@ void parameter_tools_authority() {
     REQUIRE(session.query_parameters(grant)); active_tick();
     REQUIRE(!links[0]->text.empty() && links[0]->binary.empty());
     active_tick(); REQUIRE(links[0]->binary.size() == 1);
+    REQUIRE(session.upstream_mavlink_frames() == 1 && session.control_leases_acquired() == 1);
     REQUIRE(links[0]->binary[0][7] == MAVLINK_MSG_ID_PARAM_REQUEST_LIST);
     REQUIRE(!session.send(frame()));
     mavlink_message_t value{};
@@ -373,7 +497,7 @@ void parameter_tools_failure_paths() {
     Bytes unqualified_frame(MAVLINK_MAX_PACKET_LEN);
     unqualified_frame.resize(mavlink_msg_to_send_buffer(unqualified_frame.data(), &unqualified_position));
     other_link->events.data(unqualified_frame, true); other_now = std::chrono::steady_clock::now(); other_tick(other_now);
-    HarnessTools unqualified_tools(other, 0, std::chrono::steady_clock::now() + 2s, [] { return true; });
+    ReadTools unqualified_tools(other, 0, std::chrono::steady_clock::now() + 2s, [] { return true; });
     JsonValue unqualified(unqualified_tools.invoke("inspect_telemetry", R"({"message":"GLOBAL_POSITION_INT","field":"lat"})").c_str());
     REQUIRE(unqualified.WasParseSuccessful() && unqualified.View().GetString("availability") == "position_unqualified" &&
             unqualified.View().ValueExists("reason") && !unqualified.View().ValueExists("values") && !unqualified.View().ValueExists("degrees"));
@@ -408,8 +532,8 @@ void parameter_search_pages() {
     }
     tick(); REQUIRE(session.parameter_result(grant)->inventory.complete);
     const auto frames_before = link->binary.size(), controls_before = link->text.size();
-    HarnessTools tools(session, grant, std::chrono::steady_clock::now() + 5s, [] { return true; });
-    HarnessTools disabled(session, 0, std::chrono::steady_clock::now() + 5s, [] { return true; });
+    ReadTools tools(session, grant, std::chrono::steady_clock::now() + 5s, [] { return true; });
+    ReadTools disabled(session, 0, std::chrono::steady_clock::now() + 5s, [] { return true; });
     JsonValue disabled_read(disabled.invoke("read_parameter", R"({"name":"PARAM_0"})").c_str());
     REQUIRE(disabled_read.View().GetString("availability") == "parameter_queries_disabled");
     JsonValue guessed(tools.invoke("read_parameter", R"({"name":"PARAM_0"})").c_str());
@@ -433,7 +557,7 @@ void parameter_search_pages() {
     JsonValue empty(invoke(R"({"query":"NO_MATCH"})").c_str());
     REQUIRE(empty.WasParseSuccessful() && empty.View().GetArray("matches").GetLength() == 0 && empty.View().ValueExists("searchAdvice"));
     REQUIRE(link->binary.size() == frames_before && link->text.size() == controls_before);
-    HarnessTools next_turn(session, grant, std::chrono::steady_clock::now() + 5s, [] { return true; });
+    ReadTools next_turn(session, grant, std::chrono::steady_clock::now() + 5s, [] { return true; });
     JsonValue old_name(next_turn.invoke("read_parameter", R"({"name":"PARAM_0"})").c_str());
     REQUIRE(old_name.View().GetString("availability") == "search_required" && link->binary.size() == frames_before);
     auto read = std::async(std::launch::async, [&] { return tools.invoke("read_parameter", R"({"name":"PARAM_0"})"); });
@@ -456,57 +580,6 @@ void parameter_search_pages() {
     }
     JsonValue rejected_read(tools.invoke("read_parameter", R"({"name":"PARAM_0","offset":0})").c_str());
     REQUIRE(rejected_read.View().GetString("availability") == "invalid_request");
-}
-void harness_configuration_guard() {
-    const std::string arn = "arn:aws:bedrock-agentcore:eu-central-1:123456789012:harness/txing_poc-0123456789";
-    REQUIRE(parse_harness_config(arn + "|false").privacy_confirmed == false);
-    REQUIRE(parse_harness_config(arn + "|true").arn == arn);
-    bool rejected = false;
-    try { parse_harness_config("arn:aws:bedrock-agentcore:us-east-1:123456789012:harness/txing_poc-0123456789|true"); }
-    catch (const std::invalid_argument&) { rejected = true; }
-    REQUIRE(rejected);
-    const auto selected = parse_harness_settings("eu.amazon.nova-lite-v1:0", "First prompt\nSecond line");
-    REQUIRE(selected.model == "eu.amazon.nova-lite-v1:0" && selected.system_prompt == "First prompt\nSecond line");
-    REQUIRE(parse_harness_settings_value("eu.amazon.nova-lite-v1:0|one|two").system_prompt == "one|two");
-    bool invalid_serialization = false;
-    try { parse_harness_settings_value("model-without-separator"); }
-    catch (const std::invalid_argument&) { invalid_serialization = true; }
-    REQUIRE(invalid_serialization);
-    const auto replacement = parse_harness_settings("eu.amazon.nova-2-lite-v1:0", "Replacement prompt");
-    Aws::BedrockAgentCore::Model::InvokeHarnessRequest request;
-    configure_harness_request(request, selected);
-    REQUIRE(request.GetModel().GetBedrockModelConfig().GetModelId() == selected.model.c_str());
-    REQUIRE(request.GetSystemPrompt().size() == 1 && request.GetSystemPrompt()[0].GetText() == selected.system_prompt.c_str());
-    Aws::BedrockAgentCore::Model::InvokeHarnessRequest next_request;
-    configure_harness_request(next_request, replacement);
-    REQUIRE(next_request.GetModel().GetBedrockModelConfig().GetModelId() == replacement.model.c_str());
-    REQUIRE(request.GetSystemPrompt()[0].GetText() == selected.system_prompt.c_str());
-    configure_harness_request(next_request, selected);
-    REQUIRE(next_request.GetSystemPrompt().size() == 1 && next_request.GetSystemPrompt()[0].GetText() == selected.system_prompt.c_str());
-    REQUIRE(authorized_harness_settings({arn, true}, arn, selected, true).model == selected.model);
-    REQUIRE(authorized_harness_settings({arn, true}, arn, replacement, true).model == replacement.model);
-    for (const auto& authorization : std::vector<std::pair<HarnessConfig, bool>>{
-             {{arn, false}, true}, {{arn + "-changed", true}, true}, {{arn, true}, false}}) {
-        bool denied = false;
-        try { (void)authorized_harness_settings(authorization.first, arn, selected, authorization.second); }
-        catch (const std::runtime_error&) { denied = true; }
-        REQUIRE(denied);
-    }
-    REQUIRE(parse_harness_settings("arn:aws:bedrock:eu-central-1:123456789012:inference-profile/example", "x").model.find("arn:") == 0);
-    for (const auto& pair : std::vector<std::pair<std::string, std::string>>{
-             {"", "prompt"}, {"model with spaces", "prompt"}, {"model", ""},
-             {"model", std::string("a\0b", 3)}, {"model", std::string(3501, 'x')}}) {
-        bool invalid = false;
-        try { parse_harness_settings(pair.first, pair.second); } catch (const std::invalid_argument&) { invalid = true; }
-        REQUIRE(invalid);
-    }
-    auto credentials = Aws::MakeShared<Aws::Auth::SimpleAWSCredentialsProvider>("test", "key", "secret");
-    rejected = false;
-    try {
-        invoke_harness({arn, false}, "123456789012345678901234567890123", "[]", "eu-central-1", "ca", credentials,
-                       std::chrono::steady_clock::now() + 1s, [] { return true; });
-    } catch (const std::runtime_error&) { rejected = true; }
-    REQUIRE(rejected);
 }
 void profile_and_framing() {
     auto p = profile("tbot", "unrelated-name", "region", "ca");
@@ -890,6 +963,8 @@ void cloud_launch_request() {
     JsonValue observer_hook(observer_request.View().GetString("runHookPayload"));
     REQUIRE(observer_hook.View().GetString("deviceType") == "virtual-quad");
     REQUIRE(saved_launch_lifetime_end(observer, "run-3") == 3110);
+    REQUIRE(!hook.View().ValueExists("conversationProvider") && !observer_hook.View().ValueExists("conversationProvider"));
+    REQUIRE(!observer_hook.View().ValueExists("openaiApiKey") && !hook.View().ValueExists("openaiApiKey"));
     bool rejected = false;
     try { make_cloud_request(config, "tbot-test", "run-2", "activation-1", 3100, 3100); }
     catch (...) { rejected = true; } REQUIRE(rejected);
@@ -976,6 +1051,43 @@ void runtime_sampling() {
             runtime.GetObject("video").GetString("lastError") == "KVS signaling callback: KVS status 0xbeef" &&
             runtime.GetObject("control").GetString("lastError") == "stale_epoch" && patch.find("private-token") == std::string::npos);
     bool rejected = false;
+    auto hosted = snapshot;
+    hosted.state.run->live_mcp = true;
+    const auto state = controller_shadow_patch(hosted, 105, 105);
+    REQUIRE(parse_controller_shadow(state).state.run->live_mcp);
+    const std::string thing = "virtual-quad-test";
+    const std::string binding = "run.0123456789abcdef0123456789abcdef";
+    JsonValue live(Aws::String(sample.c_str()));
+    live.WithString("thingId", thing.c_str()).WithString("conversationProvider", "live-mcp")
+        .WithString("mcpBinding", binding.c_str()).WithBool("mcpQualified", false)
+        .WithInt64("telemetryMessages", 4).WithInt64("videoFrames", 0).WithInt64("assignmentAgeMs", 200);
+    const auto data = [&]() -> std::string { return live.View().WriteCompact().c_str(); };
+    REQUIRE(pending_mcp_binding(hosted, thing, data(), 0) == binding);
+    live.WithString("thingId", "tbot-example");
+    REQUIRE(pending_mcp_binding(hosted, "tbot-example", data(), 0) == binding);
+    live.WithString("thingId", thing.c_str());
+    REQUIRE(pending_mcp_binding(snapshot, thing, data(), 0).empty());
+    REQUIRE(pending_mcp_binding(hosted, "other", data(), 0).empty());
+    REQUIRE(pending_mcp_binding(hosted, thing, data(), 15000).empty());
+    live.WithBool("mcpQualified", true);
+    REQUIRE(pending_mcp_binding(hosted, thing, data(), 0).empty());
+    JsonValue chat;
+    chat.WithString("model", "gpt-6-luna").WithBool("available", true).WithBool("connected", true)
+        .WithBool("videoConnected", true).WithString("reason", "").WithInt64("verifiedAt", 104)
+        .WithString("token", "private-token");
+    live.WithObject("chat", chat);
+    const auto published = [&] {
+        return runtime_sample_patch(hosted, "vm.lambda-microvm.eu-central-1.on.aws", data(), 105);
+    };
+    const auto verified = published();
+    REQUIRE(verified.find("\"available\":true") != std::string::npos &&
+            verified.find("\"videoConnected\":true") != std::string::npos &&
+            verified.find("private-token") == std::string::npos && verified.find(binding) == std::string::npos);
+    chat.WithString("model", "unsupported").WithString("reason", "private-token");
+    live.WithObject("chat", chat);
+    const auto invalid = published();
+    REQUIRE(invalid.find("\"available\":false") != std::string::npos &&
+            invalid.find("private-token") == std::string::npos && invalid.find("unsupported") == std::string::npos);
     try { runtime_sample_patch(snapshot, "example.com", sample, 105); }
     catch (...) { rejected = true; } REQUIRE(rejected);
     snapshot.state.run->run_id = "new-run"; rejected = false;
@@ -1035,7 +1147,6 @@ void sdk_peers();
 void sdk_manual();
 void sdk_concurrent_data_channel();
 void sdk_conversation_cognito();
-void local_signaling();
 namespace txing::agent { void test_conversation_master(); }
 namespace txing::agent { void test_parameter_encoding_fallback(); }
 int main() {
@@ -1054,12 +1165,12 @@ int main() {
         for (const auto& test : std::vector<std::pair<const char*, void(*)()>>{
             {"profile and framing", profile_and_framing}, {"virtual quad observation", virtual_quad_observation},
             {"direct video observation", direct_video_observation},
+            {"simulator MCP lease", simulator_mcp_lease},
             {"discovery peer lifecycle", discovery_peer_lifecycle},
             {"parameter tools authority", parameter_tools_authority},
             {"parameter encoding fallback", test_parameter_encoding_fallback},
             {"parameter tools failure paths", parameter_tools_failure_paths},
             {"parameter search pages", parameter_search_pages},
-            {"harness configuration guard", harness_configuration_guard},
             {"lifecycle and recovery", lifecycle_and_recovery},
             {"silent telemetry recovery", silent_telemetry_recovery},
             {"operator and authority", operator_and_authority}, {"loss and shutdown", loss_and_shutdown},
@@ -1069,7 +1180,6 @@ int main() {
             {"SDK credential chain", sdk_credential_chain}, {"projected lifecycle", projected_lifecycle}, {"assigned cloud streams", assigned_cloud_streams}, {"controller shadow", controller_shadow}, {"cloud launch request", cloud_launch_request}, {"known assignment drain", known_assignment_drain}, {"runtime sampling", runtime_sampling},
             {"real SDK peers", sdk_peers}, {"real SDK manual UDP", sdk_manual},
             {"real SDK concurrent data channel", sdk_concurrent_data_channel},
-            {"local conversation signaling", local_signaling},
             {"Office conversation master", test_conversation_master}, {"Office Cognito access tokens", sdk_conversation_cognito}}) {
             test.second(); std::cout << "PASS " << test.first << std::endl;
         }

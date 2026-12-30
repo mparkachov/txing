@@ -41,13 +41,17 @@ release, and checks that the version is newer than that component's last tag.
 Cloudflare Pages builds and publishes office from Git.
 
 Agent releases publish `txing-agent-release-linux-arm64.zip`, containing the
-prebuilt C++ MicroVM runtime, dependency-packaged `provided.al2023` controller,
+prebuilt C++ MicroVM runtime with its pinned Python MCP server, dependency-packaged `provided.al2023` controller,
 source/dependency/base provenance and checksums. `just agent::deploy` creates
-initial disabled infrastructure; the operator's `just agent::publish <version>`
-uploads an immutable S3 package, waits for a successful image build and selects
-it for later launches. It preserves running versions and existing activation
-gates. Publication retains the two newest successful image versions and their
-S3 bundles. [Agent publication](components/agent.md#publish-a-release)
+the initial disabled infrastructure. The GitHub workflow invokes the AWS
+publisher. It uploads an immutable S3 package, waits for a successful image
+build and selects it for later launches. It preserves the deployed template,
+running versions and activation gates. Apply [infrastructure changes](components/agent.md#upgrade-an-existing-agent-stack)
+separately. Reserve `just agent::publish <version>` for manual recovery.
+Publication retains the two newest successful image versions and their
+S3 bundles. The model comes from the type catalog and the controller reads the per-Thing
+secret after restore. Preserve compatible device and Office releases for
+[rollback](components/agent.md#agent-capability-rollout). [Agent publication](components/agent.md#publish-a-release)
 
 Rig releases publish these Linux `aarch64` assets:
 

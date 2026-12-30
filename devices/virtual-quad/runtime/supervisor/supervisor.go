@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log"
 	"os"
 	"os/exec"
@@ -18,39 +17,6 @@ const (
 	runLimit = 840 * time.Second
 	grace    = 10 * time.Second
 )
-
-func recordResources(scratch string, done <-chan struct{}) {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	var previousVM cpuSample
-	for {
-		select {
-		case <-done:
-			return
-		case <-ticker.C:
-			var scratchBytes int64
-			err := filepath.WalkDir(scratch, func(_ string, entry fs.DirEntry, err error) error {
-				if err != nil {
-					return err
-				}
-				if entry.Type().IsRegular() {
-					info, err := entry.Info()
-					if err != nil {
-						return err
-					}
-					scratchBytes += info.Size()
-				}
-				return nil
-			})
-			if err != nil {
-				log.Print("QUAD_SCRATCH_SAMPLE_UNAVAILABLE")
-			} else {
-				log.Printf("QUAD_SCRATCH_SAMPLE bytes=%d", scratchBytes)
-			}
-			previousVM = recordVMResources(previousVM)
-		}
-	}
-}
 
 type childResult struct {
 	name string
@@ -113,6 +79,11 @@ func shutdown(children []*exec.Cmd, pending int, exit <-chan childResult) {
 	log.Print("QUAD_CHILDREN_REAPED")
 }
 
+// SITL loads message intervals in milliseconds before accepting connections.
+// SIM_STATE drives video. EKF and extended state gate flight. Repeat SYS_STATUS,
+// GPS_RAW_INT and HOME_POSITION so a late observer needs no stream requests.
+const messageIntervals = "108 33\n193 200\n245 200\n1 500\n24 500\n242 500\n"
+
 func runWorkload(ctx context.Context, mediaEnv, mediaArgs []string, monitor func(context.Context, string)) error {
 	if ctx.Err() != nil {
 		return nil
@@ -123,20 +94,13 @@ func runWorkload(ctx context.Context, mediaEnv, mediaArgs []string, monitor func
 		return err
 	}
 	defer os.RemoveAll(scratch)
-	done := make(chan struct{})
-	go recordResources(scratch, done)
-	defer close(done)
 
 	healthPath := filepath.Join(scratch, "health.json")
 	if monitor != nil {
 		mediaEnv = append(mediaEnv, "QUAD_HEALTH_FILE="+healthPath)
 	}
-	// The pinned SITL build reads message IDs and intervals in milliseconds.
-	// SIM_STATE drives the camera. EKF_STATUS_REPORT and EXTENDED_SYS_STATE gate flight.
-	// ArduCopter slows streams fourfold during parameter transfers. Keep EKF
-	// updates within the media worker's 1500 ms freshness window under that load.
 	intervals := filepath.Join(scratch, "message-intervals-chan0.txt")
-	if err := os.WriteFile(intervals, []byte("108 33\n193 200\n245 200\n"), 0600); err != nil {
+	if err := os.WriteFile(intervals, []byte(messageIntervals), 0600); err != nil {
 		return fmt.Errorf("configure SITL telemetry: %w", err)
 	}
 	exit := make(chan childResult, 2)
@@ -176,7 +140,7 @@ func runWorkload(ctx context.Context, mediaEnv, mediaArgs []string, monitor func
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		log.Printf("QUAD_SUPERVISOR_STOP elapsed_ms=%d", time.Since(start).Milliseconds())
+		log.Print("QUAD_SUPERVISOR_STOP")
 		return nil
 	case <-timer.C:
 		log.Print("QUAD_RUN_DEADLINE")

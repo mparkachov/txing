@@ -1,6 +1,7 @@
 #pragma once
 
-#include "agent/core.hpp"
+#include "agent/live_chat_status.hpp"
+#include "agent/live_session.hpp"
 #include <aws/core/auth/AWSCredentialsProvider.h>
 #include <array>
 
@@ -10,7 +11,7 @@ struct MicrovmRun {
     std::string run_id, activation_id;
     std::int64_t deadline = 0;
     bool simulation_bound = false;
-    bool harness_synthetic = false;
+    bool assigned() const { return !run_id.empty(); }
 };
 struct ProjectionObservation;
 struct ControllerState;
@@ -20,29 +21,22 @@ Lifecycle assigned_run_lifecycle(const MicrovmRun&, const ProjectionObservation&
 struct HookReply { unsigned status; std::string body; };
 struct WireMessage { Bytes bytes; bool binary; };
 
-// Tracks changes in memory; diagnostics contain only counts and expiration.
-// Never retain a credential tuple in image-build state or serialize it.
-class AuditedCredentials final : public Aws::Auth::AWSCredentialsProvider {
-public:
-    explicit AuditedCredentials(std::shared_ptr<Aws::Auth::AWSCredentialsProvider>);
-    Aws::Auth::AWSCredentials GetAWSCredentials() override;
-    std::string status() const;
-private:
-    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> source_;
-    mutable std::mutex mutex_;
-    Aws::Auth::AWSCredentials previous_;
-    std::uint64_t calls_ = 0, generations_ = 0;
-};
-
-// One disposable experiment, not the production lifecycle controller. The
-// runner is created exclusively by /run, after the image snapshot is restored.
+// Start the assigned runner only after the image has been restored.
 class MicrovmApplication final : public Operator {
 public:
     using Runner = std::function<void(const MicrovmRun&, MicrovmApplication&)>;
     explicit MicrovmApplication(Runner, std::function<void()> prepare = {}, bool require_assignment = false);
     ~MicrovmApplication();
     HookReply hook(const std::string& path, const std::string& body);
-    std::string status() const;
+    std::string status(bool attachment = false) const;
+    // The controller uses the separately authenticated attachment port. Only
+    // the MCP port token can enter a delegated session.
+    void chat_status(std::optional<LiveBackend>, const LiveChatStatus&, bool serving);
+    void mcp_endpoint(std::string);
+    bool mcp_binding(std::string);
+    std::string take_live_key();
+    HookReply install_live_grant(const std::string&);
+    MicrovmMcpRef qualified_mcp() const;
     bool attach();
     bool attached() const;
     void detach();
@@ -53,12 +47,12 @@ public:
     void stop();
     void actions(Actions*, bool allows_control = true);
     void authorized(bool, Time verified_at = Time{});
-    void credential_status(std::string);
     void stopped(std::string);
     void telemetry(const Bytes&) override;
     void video(const EncodedVideo&) override;
     void connection(Stream, Connection, const std::string&) override;
     void control(bool, const std::string&) override;
+    void mcp_control(bool, const std::string&) override;
 private:
     bool assignment_fresh(Time now) const;
     void publish(std::string);
@@ -69,16 +63,21 @@ private:
     std::atomic<bool> stopping_{false};
     mutable std::mutex mutex_;
     MicrovmRun run_;
-    Time started_{};
-    std::string phase_ = "waiting-for-run", reason_, credentials_ = "{}";
+    std::string mcp_endpoint_, mcp_binding_, live_key_;
+    MicrovmMcpRef mcp_;
+    std::optional<LiveBackend> configured_model_;
+    LiveChatStatus chat_;
+    bool serving_ = false;
+    Time mcp_expiration_{};
+    std::string phase_ = "waiting-for-run", reason_;
     std::string codec_, control_state_ = "observing", control_error_;
-    std::uint64_t telemetry_ = 0, video_ = 0, presentation_ = 0, receipt_ = 0;
+    std::uint64_t telemetry_ = 0, video_ = 0, receipt_ = 0;
     std::size_t frame_bytes_ = 0;
     std::array<Connection, 2> connections_{Connection::stopped, Connection::stopped};
     std::array<std::string, 2> errors_;
     Actions* actions_ = nullptr;
     bool allows_control_ = false;
-    bool attached_ = false, held_ = false, prepared_ = false, control_attempted_ = false;
+    bool attached_ = false, held_ = false, mcp_held_ = false, prepared_ = false, control_attempted_ = false;
     const bool require_assignment_;
     bool authorized_ = false;
     Time assignment_verified_at_{};

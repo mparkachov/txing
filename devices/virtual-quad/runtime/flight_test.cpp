@@ -1,4 +1,5 @@
 #include "flight.hpp"
+#include "media_health.hpp"
 
 #include <mavlink/v2.0/common/mavlink.h>
 
@@ -84,8 +85,71 @@ class Scenario {
 };
 
 constexpr auto acquire = R"({"type":"control.activate","requestId":"a","actor":"Office","takeover":false})";
+constexpr auto take = R"({"type":"control.activate","requestId":"t","actor":"Office","takeover":true})";
+constexpr auto agent = R"({"type":"control.activate","requestId":"m","actor":"MCP qualification","takeover":false})";
 constexpr auto renew = R"({"type":"control.renew_active","requestId":"n","epoch":1})";
 constexpr auto release = R"({"type":"control.release_active","requestId":"r","epoch":1})";
+
+void ExplicitTakeover() {
+    for (const auto* first : {agent, take}) {
+        Scenario test;
+        Check(test.Reply(test.owner, take, "control_busy"), "takeover before readiness");
+        test.Report(false, MAV_LANDED_STATE_ON_GROUND);
+        Check(test.Reply(test.owner, first, "\"epoch\":1"), "initial activation failed");
+        const auto count = test.writes.size();
+        Check(test.Reply(test.observer, acquire, "control_busy"), "implicit takeover");
+        Check(test.Reply(test.observer, take, "\"epoch\":2"), "explicit takeover did not advance epoch");
+        Check(test.Reply(test.observer, take, "\"epoch\":2"), "same peer advanced epoch");
+        Check(test.Reply(test.owner, renew, "stale_epoch"), "old lease renewed");
+        Check(test.Reply(test.owner, release, "stale_epoch"), "old lease released the new owner");
+        Check(test.Reply(test.owner, agent, "control_busy"), "agent retook control");
+        const auto arm = test.Command(MAV_CMD_COMPONENT_ARM_DISARM, 1);
+        test.flight.SendFrame(test.owner, 1, arm);
+        test.flight.SendFrame(test.owner, 2, arm);
+        test.flight.SendFrame(test.observer, 1, arm);
+        test.flight.ClosePeer(test.owner);
+        Check(test.writes.size() == count && test.flight.SafeToExit(), "handoff changed ground state");
+        test.flight.SendFrame(test.observer, 2, arm);
+        Check(test.writes.size() == count + 1 && test.writes.back() == arm, "new owner could not write immediately");
+    }
+}
+
+void AirborneTakeover() {
+    Scenario test;
+    test.Report(true, MAV_LANDED_STATE_IN_AIR, 2000);
+    Check(test.Reply(test.owner, agent, "control.activated"), "agent could not acquire");
+    test.flight.SendFrame(test.owner, 1, test.Move(0.5f));
+    const auto count = test.writes.size();
+    Check(test.Reply(test.observer, take, "\"epoch\":2"), "airborne takeover failed");
+    const auto message = Decode(test.writes.back());
+    mavlink_set_position_target_local_ned_t neutral{};
+    mavlink_msg_set_position_target_local_ned_decode(&message, &neutral);
+    Check(test.flight.SafeToExit() && test.writes.size() == count + 1 &&
+        message.msgid == MAVLINK_MSG_ID_SET_POSITION_TARGET_LOCAL_NED &&
+        neutral.vx == 0 && neutral.vy == 0 && neutral.vz == 0 && neutral.yaw_rate == 0,
+        "old Guided target was not replaced by hover");
+    test.flight.SendFrame(test.owner, 1, test.Command(MAV_CMD_NAV_LAND));
+    test.flight.ClosePeer(test.owner);
+    const auto move = test.Move(-0.5f);
+    test.flight.SendFrame(test.observer, 2, move);
+    Check(test.writes.size() == count + 2 && test.writes.back() == move, "handoff did not fence the old pilot");
+    test.flight.ClosePeer(test.observer);
+    Check(test.LastCommand().param2 == 9, "loss of new owner did not request LAND");
+    Check(test.Reply(test.flight.OpenPeer(), take, "control_busy"), "takeover interrupted automatic landing");
+}
+
+void TakeoverPreservesPendingArm() {
+    Scenario test;
+    test.Report(false, MAV_LANDED_STATE_ON_GROUND);
+    Check(test.Reply(test.owner, agent, "control.activated"), "agent could not acquire");
+    test.flight.SendFrame(test.owner, 1, test.Command(MAV_CMD_COMPONENT_ARM_DISARM, 1));
+    Check(test.Reply(test.observer, take, "\"epoch\":2"), "takeover after arm command failed");
+    test.flight.ClosePeer(test.observer);
+    Check(!test.flight.SafeToExit(), "handoff forgot the previous uplink");
+    test.now += 1s;
+    test.Report(true, MAV_LANDED_STATE_IN_AIR, 500);
+    Check(test.LastCommand().param2 == 9, "late arm after new owner disconnected did not request LAND");
+}
 
 void LeaseAndLanding() {
     Scenario test;
@@ -185,6 +249,60 @@ void ExpiryAndStop() {
         "shutdown did not close the write gate permanently");
 }
 
+void RefreshDoesNotMaskLossOrRevokeAnotherPeer() {
+    using namespace txing::board::kvs_master;
+    using Status = SignalingStatus;
+    txing::virtual_quad::MediaHealth media;
+    Scenario test;
+    SignalingHealth master;
+    master.Observe(SignalingEvent::connected, test.now);
+    media.Update(true, true, master.Read(test.now, true), Status::connected);
+    test.Report(false, MAV_LANDED_STATE_ON_GROUND);
+    Check(test.Reply(test.owner, acquire, "control.activated"), "could not acquire before refresh");
+    master.Observe(SignalingEvent::ice_config, test.now);
+    test.flight.ClosePeer(test.observer);
+    test.now += 100ms;
+    media.Update(true, true, master.Read(test.now, true), Status::connected);
+    test.flight.Tick(media.mavlink && media.video);
+    Check(media.mavlink && media.video && test.Reply(test.owner, renew, "control.renewed"),
+        "viewer departure or refresh revoked a healthy owner");
+    const auto replacement = test.flight.OpenPeer();
+    Check(test.Reply(replacement, take, "control.activated"), "refresh blocked operator takeover");
+    test.Report(true, MAV_LANDED_STATE_IN_AIR, 2000);
+    test.now += 100ms;
+    master.Observe(SignalingEvent::ice_config, test.now);
+    media.Update(false, true, master.Read(test.now, true), Status::connected);
+    test.flight.Tick(media.mavlink && media.video);
+    Check(!media.mavlink && media.video && test.LastCommand().param2 == 9, "heartbeat loss failed to revoke and LAND");
+
+    // The first refresh completes during a heartbeat outage. A second
+    // refresh and its retry span the return of telemetry.
+    test.now += 6s;
+    master.Observe(SignalingEvent::connected, test.now);
+    media.Update(false, true, master.Read(test.now, true), Status::connected);
+    Check(!media.mavlink && media.video, "connected signaling masked the missing heartbeat");
+    for (const auto delay : {1s, 2s}) {
+        test.now += delay;
+        master.Observe(SignalingEvent::ice_config, test.now);
+        media.Update(false, true, master.Read(test.now, true), Status::connected);
+        Check(!media.mavlink && media.video, "repeated refresh masked the heartbeat outage");
+    }
+    test.now += 1500ms;
+    media.Update(true, true, master.Read(test.now, true), Status::connected);
+    Check(!media.mavlink && media.video, "a new heartbeat restored MAVLink before signaling recovered");
+    master.Observe(SignalingEvent::connected, test.now);
+    media.Update(true, true, master.Read(test.now, true), Status::refreshing);
+    Check(media.mavlink && media.video, "camera refresh revoked healthy media");
+    media.Update(true, false, Status::connected, Status::refreshing);
+    Check(media.mavlink && !media.video, "camera loss hidden during refresh");
+    media.Update(true, true, Status::connected, Status::refreshing);
+    Check(!media.video, "camera reactivated without fresh signaling");
+    media.Update(true, true, Status::connected, Status::connected);
+    Check(media.mavlink && media.video, "fresh media failed to recover");
+    media.Update(true, true, Status::refresh_expired, Status::transport_lost);
+    Check(!media.mavlink && !media.video, "source frames masked transport loss");
+}
+
 void PeerClosureFencesReconnect() {
     Scenario test;
     test.Report(false, MAV_LANDED_STATE_ON_GROUND);
@@ -217,9 +335,13 @@ void PeerClosureFencesReconnect() {
 
 int main() {
     try {
+        ExplicitTakeover();
+        AirborneTakeover();
+        TakeoverPreservesPendingArm();
         LeaseAndLanding();
         FullMavlinkUnderLease();
         ExpiryAndStop();
+        RefreshDoesNotMaskLossOrRevokeAnotherPeer();
         PeerClosureFencesReconnect();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

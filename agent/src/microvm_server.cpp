@@ -52,9 +52,14 @@ struct Server {
             return respond(socket, request, app.hook(request.path + std::strlen(hook_prefix),
                 std::string(reinterpret_cast<char*>(request.body), request.size)));
         }
+        if (request.post && !std::strcmp(request.path, "/live-grant")) {
+            const auto response = app.install_live_grant(std::string(reinterpret_cast<char*>(request.body), request.size));
+            std::memset(request.body, 0, request.size);
+            return respond(socket, request, response);
+        }
         if (request.post || std::strcmp(request.path, "/status"))
             return respond(socket, request, {404, "{\"error\":\"unknown attachment endpoint\"}"});
-        return respond(socket, request, {200, app.status()});
+        return respond(socket, request, {200, app.status(true)});
     }
     static int callback(lws* socket, lws_callback_reasons reason, void* user, void* data, std::size_t size) noexcept {
         if (reason == LWS_CALLBACK_PROTOCOL_INIT || reason == LWS_CALLBACK_PROTOCOL_DESTROY ||

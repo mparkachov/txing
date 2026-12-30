@@ -70,7 +70,7 @@ class AwsTemplatePolicyTests(unittest.TestCase):
     def test_device_daemon_policy_scopes_mavlink_master_access_to_capability(self) -> None:
         script = AWS_DIR / "scripts" / "aws_lib.sh"
 
-        def render(thing_id: str, capabilities: str) -> dict[str, object]:
+        def render(thing_id: str, capabilities: str, live: str = "") -> dict[str, object]:
             with tempfile.TemporaryDirectory() as tempdir:
                 policy_path = Path(tempdir) / "policy.json"
                 subprocess.run(
@@ -79,18 +79,19 @@ class AwsTemplatePolicyTests(unittest.TestCase):
                         "-c",
                         'set -eu; . "$1"; TXING_AWS_REGION=eu-central-1; export TXING_AWS_REGION; '
                         'txing_cert_write_device_daemon_policy "$2" aws 123456789012 "$3" '
-                        'txing/town/rig/tbot-local "$4"',
+                        'txing/town/rig/tbot-local "$4" "$5"',
                         "sh",
                         str(script),
                         str(policy_path),
                         thing_id,
                         capabilities,
+                        live,
                     ],
                     check=True,
                 )
                 return json.loads(policy_path.read_text(encoding="utf-8"))
 
-        tbot_policy = render("tbot-local", "board,mavlink,video")
+        tbot_policy = render("tbot-local", "board,mavlink,video", "tbot-local-live-signaling")
         cyberbrick_policy = render("cyberbrick-local", "board,mavlink,video")
         unit_policy = render("unit-local", "board,mcp,video")
 
@@ -109,6 +110,7 @@ class AwsTemplatePolicyTests(unittest.TestCase):
             [
                 "arn:aws:kinesisvideo:eu-central-1:123456789012:channel/tbot-local-board-video/*",
                 "arn:aws:kinesisvideo:eu-central-1:123456789012:channel/tbot-local-mavlink/*",
+                "arn:aws:kinesisvideo:eu-central-1:123456789012:channel/tbot-local-live-signaling/*",
             ],
         )
         self.assertEqual(
@@ -591,7 +593,7 @@ class AwsTemplatePolicyTests(unittest.TestCase):
                     'checkpath() { :; }\n'
                     'unset TXING_UNRELATED_VALUE\n'
                     '. "$1"\n'
-                    'command=/bin/true\n'
+                    'command="$(command -v sh)"\n'
                     'defaults=/dev/null\n'
                     'daemon_env="$2"\n'
                     'log_profile=production\n'
@@ -679,47 +681,39 @@ class AwsTemplatePolicyTests(unittest.TestCase):
              for line in master.splitlines() if ":channel/" in line],
             ["tbot-*-agent-conversation/*", "virtual-quad-*-agent-conversation/*"],
         )
-        cognito = role.split("Sid: OfficeConversationCognito", 1)[1].split("- Effect: Allow", 1)[0]
+        cognito = role.split("Sid: OfficeConversationCognito", 1)[1].split("- Sid:", 1)[0]
         self.assertIn("Action: ssm:GetParameters", cognito)
         self.assertEqual(
             [line.strip().split(":parameter/", 1)[1].removesuffix("'")
              for line in cognito.splitlines() if ":parameter/" in line],
             ["txing/stack/WebCognitoUserPoolId", "txing/stack/WebCognitoUserPoolClientId"],
         )
-        harness = role.split("Sid: DiscoveryHarnessConfig", 1)[1].split("- !If", 1)[0]
-        self.assertIn("Action: ssm:GetParameters", harness)
+        self.assertIn("channel/tbot-*-live-signaling/*", role)
+        self.assertIn("channel/virtual-quad-*-live-signaling/*", role)
+        self.assertNotIn("-board-video/", role)
+        self.assertNotIn("secretsmanager:", role)
+        self.assertNotIn("live-signaling", _template_text().split("Sid: BoardVideoViewer", 1)[1].split(
+            "TxingAdminIdentityPoolRoleAttachment:", 1)[0])
+
+    def test_live_models_and_secret_permissions_are_separate(self) -> None:
+        template = (REPO_ROOT / "agent/stack.yaml").read_text(encoding="utf-8")
+        role = template.split("  ExecutionRole:\n", 1)[1].split("  ControllerRole:\n", 1)[0]
+        read = role.split("Action: ssm:GetParameter\n", 1)[1].split("- Effect:", 1)[0]
         self.assertEqual(
             [line.strip().split(":parameter/", 1)[1].removesuffix("'")
-             for line in harness.splitlines() if ":parameter/" in line],
-            ["txing/stack/AgentHarnessPoc", "txing/stack/AgentHarnessSettings"],
+             for line in read.splitlines() if ":parameter/" in line],
+            ["txing/town/cloud/virtual-quad/agent/delegationModel", "txing/town/raspi/tbot/agent/delegationModel"],
         )
-        invocation = role.split("Sid: DiscoveryHarnessInvoke", 1)[1].split("- !Ref AWS::NoValue", 1)[0]
-        self.assertIn("bedrock-agentcore:InvokeHarness", invocation)
-        self.assertIn("bedrock-agentcore:InvokeAgentRuntime", invocation)
-        self.assertIn("!GetAtt DiscoveryHarness.Arn", invocation)
-        self.assertIn("!GetAtt DiscoveryHarness.Environment.AgentCoreRuntimeEnvironment.AgentRuntimeArn", invocation)
-        self.assertIn("${DiscoveryHarness.Environment.AgentCoreRuntimeEnvironment.AgentRuntimeArn}/runtime-endpoint/DEFAULT", invocation)
-
-    def test_agent_harness_additional_models_are_explicit_resources(self) -> None:
-        template = (REPO_ROOT / "agent/stack.yaml").read_text(encoding="utf-8")
-        harness_role = template.split("  HarnessExecutionRole:\n", 1)[1].split("  DiscoveryHarness:\n", 1)[0]
-        additional = harness_role.split("- HarnessAdditionalModels", 1)[1].split("- !Ref AWS::NoValue", 1)[0]
-        self.assertIn("Resource: !Ref HarnessAdditionalModelArns", additional)
-        self.assertNotIn("Resource: '*'", additional)
-        self.assertIn("(inference-profile|foundation-model)", template)
-        settings = template.split("  HarnessSettingsConfig:\n", 1)[1].split("  ControllerFailures:\n", 1)[0]
-        self.assertIn("Name: /txing/stack/AgentHarnessSettings", settings)
-        self.assertIn("Value: !Join ['|', [!Ref HarnessModel, !Ref HarnessSystemPrompt]]", settings)
-
-    def test_agent_harness_selects_only_named_inline_functions(self) -> None:
-        template = (REPO_ROOT / "agent/stack.yaml").read_text(encoding="utf-8")
-        provider = (REPO_ROOT / "agent/src/harness_provider.cpp").read_text(encoding="utf-8")
-        names = ["describe_vehicle", "inspect_telemetry", "search_parameters", "read_parameter"]
-        expected_template = "AllowedTools: [" + ", ".join(f"'@{name}'" for name in names) + "]"
-        # submit_answer is an invocation-only final-answer handoff, not a harness default tool.
-        expected_request = "constexpr const char* allowed[] = {" + ", ".join(f'\"@{name}\"' for name in names + ["submit_answer"]) + "};"
-        self.assertIn(expected_template, template)
-        self.assertIn(expected_request, provider)
+        self.assertNotIn("ssm:GetParametersByPath", role)
+        controller = template.split("  ControllerRole:\n", 1)[1].split("  Controller:\n", 1)[0]
+        self.assertIn("Action: secretsmanager:GetSecretValue", controller)
+        self.assertIn("secretsmanager:VersionStage: AWSCURRENT", controller)
+        self.assertIn("secret:tbot-*-??????", controller)
+        self.assertIn("secret:virtual-quad-*-??????", controller)
+        self.assertNotIn("kms:Decrypt", template)
+        self.assertNotIn("bedrock", template.lower())
+        self.assertNotIn("secretsmanager:Put", template)
+        self.assertNotIn("AWS::SecretsManager::Secret", template)
 
     def test_template_defines_rig_daemon_credential_resources(self) -> None:
         template = _template_text()

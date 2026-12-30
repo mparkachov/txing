@@ -87,6 +87,10 @@ ControllerSnapshot parse_controller_shadow(const std::string& text) {
         auto value = object(reported, "run");
         RunReservation run;
         run.run_id = str(value, "id"); run.release = str(value, "release");
+        if (value.ValueExists("readinessProfile")) {
+            if (str(value, "readinessProfile") != "live-mcp") throw std::runtime_error("invalid readiness profile");
+            run.live_mcp = true;
+        }
         run.activation_id = str(controller, "runActivationId");
         run.request = str(controller, "launchRequest");
         run.phase = phase(str(controller, "runPhase"));
@@ -132,6 +136,8 @@ std::string controller_shadow_patch(const ControllerSnapshot& snapshot, std::int
         if (r.request.empty() || r.request.size() > 2048) throw std::invalid_argument("invalid launch request length");
         JsonValue run;
         run.WithString("id", r.run_id.c_str()).WithString("release", r.release.c_str());
+        if (r.live_mcp) run.WithString("readinessProfile", "live-mcp");
+        else run.WithNull("readinessProfile");
         if (r.microvm_id.empty()) run.WithNull("microvmId");
         else run.WithString("microvmId", r.microvm_id.c_str());
         controller.WithString("runActivationId", r.activation_id.c_str()).WithString("runPhase", phase_name(r.phase))

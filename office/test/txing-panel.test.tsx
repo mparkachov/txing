@@ -48,7 +48,7 @@ describe('txing panel', () => {
     expect(markup).toContain('aria-label="Board Wi-Fi online"')
     expect(markup).not.toContain('Load Shadow')
     expect(markup).not.toContain('Connect')
-    expect(markup).not.toContain('aria-label="Take control"')
+    expect(markup).toContain('aria-label="Take control"')
     expect(markup).not.toContain('status-redcon-dot')
     expect(markup).not.toContain('status-switch-track')
   })
@@ -78,6 +78,7 @@ describe('txing panel', () => {
 
     expect(markup).toContain('status-video-offline-surface')
     expect(markup).toContain('data-drive-mode="mqtt-jsonrpc"')
+    expect(markup).toContain('aria-label="Take control"')
     expect(markup).toContain('MCP over MQTT JSON-RPC')
     expect(markup).toContain('video-control-overlay')
     expect(markup).toContain('data-control-owner="unknown"')

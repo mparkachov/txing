@@ -32,53 +32,10 @@ class ManualCliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("UDP port", result.stderr)
 
-    def test_live_probe_rejects_mixed_modes_before_network(self):
-        for args in (("fixture", "--live-poc", "telemetry", "--control"),
-                     ("fixture", "--live-poc", "telemetry", "--local-chat"),
-                     ("fixture", "--live-poc", "video", "--live-poc-withhold-camera", "--control"),
-                     ("--attach", "fixture", "--live-poc", "telemetry"),
-                     ("--attach", "fixture", "--live-poc", "video", "--live-poc-withhold-camera"),
-                     ("fixture", "--live-poc-model", "astra"),
-                     ("fixture", "--live-poc", "telemetry", "--live-poc-model", "other"),
-                     ("fixture", "--live-poc", "telemetry", "--live-poc-media", "direct"),
-                     ("fixture", "--live-poc", "video", "--live-poc-withhold-camera", "--live-poc-media", "bad"),
-                     ("fixture", "--live-poc", "video", "--live-poc-landmark", "orange tower", "--live-poc-interrupt-signaling"),
-                     ("fixture", "--live-poc", "video", "--live-poc-withhold-camera", "--live-poc-media", "direct", "--live-poc-interrupt-signaling"),
-                     ("fixture", "--live-poc", "video"),
-                     ("fixture", "--live-poc", "video", "--live-poc-landmark", "tower"),
-                     ("fixture", "--live-poc", "video", "--live-poc-landmark", "orange tower", "--live-poc-withhold-camera"),
-                     ("fixture", "--live-poc", "telemetry", "--live-poc-withhold-camera")):
-            with self.subTest(args=args):
-                result = self.invoke(*args, env={**os.environ, "OPENAI_API_KEY": "", "TXING_MCP_TUNNEL_ID": ""})
-                self.assertEqual(result.returncode, 2)
-                self.assertNotIn("require OPENAI_API_KEY and TXING_MCP_TUNNEL_ID", result.stderr)
-
-    def test_live_probe_requires_local_provider_configuration(self):
-        env = {**os.environ, "OPENAI_API_KEY": "", "TXING_MCP_TUNNEL_ID": ""}
-        for args in (("telemetry",), ("telemetry", "--live-poc-model", "astra"),
-                     ("video", "--live-poc-landmark", "orange tower"),
-                     ("video", "--live-poc-withhold-camera", "--live-poc-media", "direct"),
-                     ("video", "--live-poc-landmark", "orange tower", "--live-poc-media", "direct", "--live-poc-interrupt-signaling")):
-            result = self.invoke("fixture", "--live-poc", *args, env=env)
-            self.assertEqual(result.returncode, 2)
-            self.assertIn("require OPENAI_API_KEY and TXING_MCP_TUNNEL_ID", result.stderr)
-
-    def test_live_chat_requires_local_observation_and_credentials(self):
-        env = {**os.environ, "OPENAI_API_KEY": "", "TXING_MCP_TUNNEL_ID": ""}
-        for args in (("--chat-provider", "live-luna"),
-                     ("--local-chat", "--chat-provider", "live-luna", "--control"),
-                     ("--local-chat", "--chat-provider", "live-luna", "--live-poc", "telemetry"),
-                     ("--local-chat", "--chat-media", "direct"),
-                     ("--local-chat", "--chat-provider", "live-luna", "--chat-media", "relay"),
-                     ("--local-chat", "--chat-provider", "other")):
-            with self.subTest(args=args):
-                result = self.invoke("fixture", *args, env=env)
-                self.assertEqual(result.returncode, 2)
-                self.assertNotIn("require OPENAI_API_KEY", result.stderr)
-        for media_args in ((), ("--chat-media", "direct")):
-            result = self.invoke("fixture", "--local-chat", "--chat-provider", "live-luna", *media_args, env=env)
-            self.assertEqual(result.returncode, 2)
-            self.assertIn("Live chat requires OPENAI_API_KEY and TXING_MCP_TUNNEL_ID", result.stderr)
+    def test_removed_modes_are_rejected_before_credentials_or_network(self):
+        for flag in ("--local-chat", "--chat-provider", "--live-poc", "--harness-synthetic"):
+            with self.subTest(flag=flag):
+                self.assertEqual(self.invoke("fixture", flag).returncode, 2)
 
     def test_occupied_port_precedes_sdk_configuration_reads(self):
         (ROOT / "tmp").mkdir(exist_ok=True)
@@ -94,17 +51,17 @@ class ManualCliTests(unittest.TestCase):
                 occupied.bind(("127.0.0.1", 0))
                 port = occupied.getsockname()[1]
                 result = self.invoke("fixture", str(port), "--control", "--ca",
-                                     str(ROOT / "agent/probe/hooks.json"), env=env)
+                                     str(ROOT / "agent/cloud/hooks.json"), env=env)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(f"bind 127.0.0.1:{port}", result.stderr)
                 self.assertIn("choose another [udp-port]", result.stderr)
                 attached = self.invoke("--attach", "fixture", str(port), "--control", "--ca",
-                                       str(ROOT / "agent/probe/hooks.json"), env=env)
+                                       str(ROOT / "agent/cloud/hooks.json"), env=env)
                 self.assertEqual(attached.returncode, 2)
                 self.assertIn(f"bind 127.0.0.1:{port}", attached.stderr)
 
     def test_endpoint_cannot_be_the_listener(self):
         result = self.invoke("fixture", "16051", "--qgc-port", "16051", "--ca",
-                             str(ROOT / "agent/probe/hooks.json"))
+                             str(ROOT / "agent/cloud/hooks.json"))
         self.assertEqual(result.returncode, 2)
         self.assertIn("must use different UDP ports", result.stderr)

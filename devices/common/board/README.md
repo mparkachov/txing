@@ -40,4 +40,4 @@ Current KVS master builds fetch and build the pinned AWS KVS WebRTC C SDK under
 checked out as a repository submodule. Use `just common::board::clean <device>`
 to remove these legacy outputs. The active build disables the SDK's third-party
 source builds; distro packages provide OpenSSL, libcurl, libwebsockets,
-libsrtp2, usrsctp, zlib, log4cplus, protobuf, and gRPC.
+libsrtp2, usrsctp, zlib, log4cplus, json-c, protobuf, and gRPC.

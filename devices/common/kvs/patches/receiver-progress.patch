@@ -1,0 +1,18 @@
+--- a/src/include/com/amazonaws/kinesis/video/webrtcclient/Stats.h
++++ b/src/include/com/amazonaws/kinesis/video/webrtcclient/Stats.h
+@@ -420,4 +420,5 @@
+     DOUBLE fractionLost;              //!< The fraction packet loss reported for this SSRC
+     UINT64 reportsReceived;           //!< Total number of RTCP RR blocks received for this SSRC
+     UINT64 roundTripTimeMeasurements; //!< Total number of RTCP RR blocks received for this SSRC that contain a valid round trip time
++    UINT32 lastReportedSequence;      //!< Extended highest sequence number in the last RR for this SSRC
+ } RtcRemoteInboundRtpStreamStats, *PRtcRemoteInboundRtpStreamStats;
+--- a/src/source/PeerConnection/Rtcp.c
++++ b/src/source/PeerConnection/Rtcp.c
+@@ -134,6 +134,7 @@
+     MUTEX_LOCK(pTransceiver->statsLock);
+     pTransceiver->remoteInboundStats.reportsReceived++;
++    pTransceiver->remoteInboundStats.lastReportedSequence = extHiSeqNumReceived;
+     if (fractionLost > -1.0) {
+         pTransceiver->remoteInboundStats.fractionLost = fractionLost;
+     }
+     pTransceiver->remoteInboundStats.roundTripTimeMeasurements++;

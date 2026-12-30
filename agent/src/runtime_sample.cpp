@@ -84,6 +84,22 @@ bool runtime_verified_for(const ControllerSnapshot& snapshot, const std::string&
             view.GetBool("assignmentVerified") && number(view, "assignmentAgeMs") < 15000 - elapsed_ms;
     } catch (...) { return false; }
 }
+std::string pending_mcp_binding(const ControllerSnapshot& snapshot, const std::string& thing,
+                                const std::string& sample, std::int64_t elapsed_ms) {
+    if (!snapshot.state.run || !snapshot.state.run->live_mcp ||
+        !runtime_verified_for(snapshot, thing, sample, elapsed_ms)) return {};
+    JsonValue document(Aws::String(sample.c_str()));
+    const auto view = document.View();
+    if (!view.ValueExists("mcpQualified") || !view.GetObject("mcpQualified").IsBool() ||
+        view.GetBool("mcpQualified") || field(view, "conversationProvider") != "live-mcp" ||
+        !number(view, "telemetryMessages") || number(view, "videoFrames") != 0) return {};
+    const auto prefix = snapshot.state.run->run_id + ".";
+    const auto binding = field(view, "mcpBinding");
+    if (binding.size() != prefix.size() + 32 || binding.compare(0, prefix.size(), prefix) ||
+        binding.find_first_not_of("0123456789abcdef", prefix.size()) != std::string::npos) return {};
+    return binding;
+}
+
 std::string microvm_https_endpoint(const std::string& endpoint) {
     auto host = endpoint;
     if (host.rfind("https://", 0) == 0) host.erase(0, 8);
@@ -146,6 +162,39 @@ std::string runtime_sample_patch(const ControllerSnapshot& snapshot, const std::
     runtime.WithString("runId", state.run->run_id.c_str()).WithInt64("sampledAt", sampled_at)
         .WithObject("mavlink", std::move(mavlink)).WithObject("video", std::move(video_status))
         .WithObject("control", std::move(control_status));
+    if (state.run->live_mcp) {
+        // Reconstruct from bounded fields. Never project attachment data,
+        // binding IDs, token material or runtime-provided messages.
+        const auto source = object(view, "chat");
+        const auto flag = [&](const char* name) {
+            return source.ValueExists(name) && source.GetObject(name).IsBool() && source.GetBool(name);
+        };
+        const auto model = field(source, "model");
+        const bool configured = model == "gpt-6.3-astra" || model == "gpt-6-luna";
+        const bool connected = flag("connected");
+        const bool granted = view.ValueExists("mcpQualified") && view.GetObject("mcpQualified").IsBool() &&
+            view.GetBool("mcpQualified");
+        const auto verified = number(source, "verifiedAt");
+        auto reason = field(source, "reason");
+        const bool ready = configured && connected && granted && flag("available") && reason.empty() &&
+            verified > 0 && verified >= state.activation.activation->started_at && verified <= sampled_at &&
+            telemetry_state == 2 && number(view, "videoFrames") == 0;
+        if (!ready && reason != "configuration" && reason != "service" && reason != "mcp" &&
+            reason != "live" && reason != "mcp_failed" && reason != "verification_failed" && reason != "verifying") reason = "service";
+        const bool failed = reason == "verification_failed";
+        JsonValue chat, live, backend, mcp;
+        live.WithString("state", connected ? "connected" : granted && reason == "live" ? "connecting" : "disconnected")
+            .WithBool("videoConnected", connected && flag("videoConnected"));
+        if (configured) backend.WithString("id", model.c_str());
+        else backend.WithNull("id");
+        backend.WithString("state", ready ? "verified" : failed || !configured ? "failed" : "pending");
+        mcp.WithString("state", ready ? "verified" : !granted ? "starting" : reason == "mcp_failed" ? "failed" : "granted");
+        chat.WithBool("available", ready).WithObject("live", std::move(live))
+            .WithObject("model", std::move(backend)).WithObject("mcp", std::move(mcp));
+        if (ready) chat.WithInt64("verifiedAt", verified).WithNull("reason");
+        else chat.WithNull("verifiedAt").WithString("reason", reason.c_str());
+        runtime.WithObject("chat", std::move(chat));
+    }
     JsonValue reported;
     reported.WithString("endpoint", microvm_https_endpoint(endpoint).c_str()).WithObject("runtime", std::move(runtime));
     JsonValue state_value; state_value.WithObject("reported", std::move(reported));

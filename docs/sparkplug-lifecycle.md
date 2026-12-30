@@ -277,6 +277,32 @@ Town remains a compatibility exception outside witness ownership:
 }
 ```
 
+### Cloud rig shadow updates
+
+For a registered `cloud` rig, Witness reads the versioned `sparkplug` shadow
+seeded at enrollment. Each accepted `NBIRTH` or `NDEATH` replaces the metrics
+in **one** conditional update. The update also writes the topic, timestamp,
+sequence and observation time. It sets retired fields to null, including
+fields nested inside retained objects. A routine census therefore never
+temporarily removes `redcon`. A birth that actually omits `redcon` withdraws
+readiness. An `NDATA` patch can merge only into a live projection of the
+same rig and town. Restoring REDCON 1 requires a fresh, timestamped `NBIRTH`.
+
+Witness orders reports by the publisher's millisecond timestamp. For an
+unstamped report, such as a death, it uses the IoT rule's original observation
+time. It ignores unstamped claims of REDCON 1.
+Older reports and duplicates do not write. At the same timestamp, death takes
+precedence over sleep and sleep over wake. The wake acknowledgement and the
+immediate census can share a timestamp. Witness keeps the acknowledgement
+in either arrival order because the command and census use different sequence
+counters. A later census replaces the command fields normally.
+
+On a version conflict Witness rechecks the registration, rereads the shadow
+and recomputes ordering and deletions. It stops after five attempts. If the
+shadow is missing or unversioned, a read fails or retries run out, Witness
+fails the invocation. Consumers still require positive evidence of
+readiness. See [Witness verification](components/witness.md#verify-cloud-rig-refreshes).
+
 ## Current REDCON Semantics
 
 The root [README](../README.md) is the canonical lifecycle contract. In brief:

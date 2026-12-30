@@ -275,6 +275,8 @@ class DeviceManifest:
     board_video_channel_template: str | None = None
     mavlink_channel_template: str | None = None
     agent_conversation_channel_template: str | None = None
+    live_signaling_channel_template: str | None = None
+    agent_delegation_model: str | None = None
 
     @property
     def device_dir(self) -> Path:
@@ -317,6 +319,12 @@ class DeviceManifest:
 
     def render_agent_conversation_channel_name(self, *, device_id: str) -> str | None:
         template = self.agent_conversation_channel_template
+        if template is None:
+            return None
+        return template.format(device_id=device_id)
+
+    def render_live_signaling_channel_name(self, *, device_id: str) -> str | None:
+        template = self.live_signaling_channel_template
         if template is None:
             return None
         return template.format(device_id=device_id)
@@ -412,10 +420,20 @@ def _load_manifest(
     )
     web = _load_web_contract(raw, manifest_file=manifest_file)
 
+    agent_delegation_model = None
+    if "agent" in raw or "agent" in capabilities:
+        if "agent" not in capabilities:
+            raise DeviceManifestError(f"{manifest_file} agent settings require the 'agent' capability")
+        agent = _require_table(raw, "agent", manifest_file=manifest_file)
+        agent_delegation_model = _require_text(agent, "delegation_model", manifest_file=manifest_file)
+        if agent_delegation_model not in {"gpt-6.3-astra", "gpt-6-luna"}:
+            raise DeviceManifestError(f"{manifest_file} has an unsupported agent.delegation_model")
+
     resources = raw.get("resources")
     board_video_channel_template: str | None = None
     mavlink_channel_template: str | None = None
     agent_conversation_channel_template: str | None = None
+    live_signaling_channel_template: str | None = None
     if resources is not None:
         if not isinstance(resources, dict):
             raise DeviceManifestError(
@@ -452,6 +470,22 @@ def _load_manifest(
             agent_conversation_channel_template = _require_text(
                 conversation, "channel_name", manifest_file=manifest_file
             )
+        if "live_signaling" in resources:
+            live = _require_table(resources, "live_signaling", manifest_file=manifest_file)
+            live_signaling_channel_template = _require_text(
+                live, "channel_name", manifest_file=manifest_file
+            )
+    for name, template in (
+        ("agent_conversation", agent_conversation_channel_template),
+        ("live_signaling", live_signaling_channel_template),
+    ):
+        expected = "{device_id}-" + name.replace("_", "-")
+        if "agent" in capabilities and template != expected:
+            raise DeviceManifestError(
+                f"{manifest_file} capability 'agent' requires resources.{name}.channel_name = {expected}"
+            )
+        if "agent" not in capabilities and template is not None:
+            raise DeviceManifestError(f"{manifest_file} resources.{name} requires the 'agent' capability")
     if "mavlink" in capabilities and mavlink_channel_template is None:
         raise DeviceManifestError(
             f"{manifest_file} capability 'mavlink' requires resources.mavlink.channel_name"
@@ -477,6 +511,8 @@ def _load_manifest(
         board_video_channel_template=board_video_channel_template,
         mavlink_channel_template=mavlink_channel_template,
         agent_conversation_channel_template=agent_conversation_channel_template,
+        live_signaling_channel_template=live_signaling_channel_template,
+        agent_delegation_model=agent_delegation_model,
     )
 
 

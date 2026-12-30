@@ -74,6 +74,7 @@ Resources:
                 Resource:
                   - !Sub arn:${AWS::Partition}:kinesisvideo:${AWS::Region}:${AWS::AccountId}:channel/virtual-quad-*-board-video/*
                   - !Sub arn:${AWS::Partition}:kinesisvideo:${AWS::Region}:${AWS::AccountId}:channel/virtual-quad-*-mavlink/*
+                  - !Sub arn:${AWS::Partition}:kinesisvideo:${AWS::Region}:${AWS::AccountId}:channel/virtual-quad-*-live-signaling/*
               - Effect: Allow
                 Action: events:PutEvents
                 Resource: !Sub arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/default
@@ -88,6 +89,8 @@ Resources:
       Role: !GetAtt ControllerRole.Arn
       Timeout: 900
       MemorySize: 3008
+      Environment:
+        Variables:
       Code:
         S3Bucket: !Ref LambdaArtifactsBucketName
         S3Key: lambda/txing-virtual-quad-lambda/current/bootstrap.zip

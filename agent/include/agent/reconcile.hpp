@@ -14,6 +14,7 @@ public:
     virtual std::optional<bool> supported() = 0;
     virtual std::optional<ProjectionObservation> projection() = 0;
     virtual std::optional<bool> runtime_verified(const ControllerSnapshot&) { return {}; }
+    virtual bool requires_live_proof() const { return false; }
     virtual std::string identity() = 0;
     virtual std::string request(const std::string& run_id, const Activation&, std::int64_t now) = 0;
     virtual void arm_launch(const RunReservation&, std::int64_t deadline, std::int64_t now) = 0;

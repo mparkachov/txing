@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import tempfile
+import tomllib
 import unittest
+from unittest.mock import patch
 
 from aws.device_catalog import (
     DeviceManifestError,
@@ -141,6 +143,30 @@ class DeviceCatalogTests(unittest.TestCase):
             contract = manifest.shadow_contract(shadow_name)
             self.assertIsInstance(json.loads(contract.schema.read_text(encoding="utf-8")), dict)
             self.assertIsInstance(json.loads(contract.default.read_text(encoding="utf-8")), dict)
+
+    def test_agent_requires_a_supported_delegation_model(self) -> None:
+        def load(device_type, model):
+            source = REPO_ROOT / "devices" / device_type / "manifest.toml"
+            raw = tomllib.loads(source.read_text(encoding="utf-8"))
+            if model is None:
+                raw.pop("agent", None)
+            else:
+                raw["agent"] = {"delegation_model": model}
+            with patch("aws.device_catalog.tomllib.loads", return_value=raw):
+                return load_device_manifest(device_type, repo_root=REPO_ROOT)
+
+        for device in ("tbot", "virtual-quad"):
+            manifest = load_device_manifest(device, repo_root=REPO_ROOT)
+            self.assertEqual(manifest.agent_delegation_model, "gpt-6.3-astra")
+            with self.assertRaises(DeviceManifestError):
+                load(device, None)
+        for model in ("gpt-6.3-astra", "gpt-6-luna"):
+            self.assertEqual(load("virtual-quad", model).agent_delegation_model, model)
+        for model in ("", "astra", 123):
+            with self.subTest(model=model), self.assertRaises(DeviceManifestError):
+                load("virtual-quad", model)
+        with self.assertRaisesRegex(DeviceManifestError, "require the 'agent' capability"):
+            load("unit", "gpt-6-luna")
 
     def test_loads_cloud_mcu_manifest(self) -> None:
         manifest = load_device_manifest("cloud-mcu", repo_root=REPO_ROOT)

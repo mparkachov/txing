@@ -82,8 +82,9 @@ Rig, MCU, board, and cloud-facing systems are correctness-critical.
 - REDCON `2`: MCP is MQTT JSON-RPC only.
 - The daemon maintains one active control slot. Many MCP sessions may observe,
   but only the active session may execute actuator tools.
-- Browser drive input must not silently take over from another active session;
-  takeover is explicit.
+- The [explicit Office action](../components/office.md#operator-takeover)
+  requests takeover regardless of the cached owner. Other drive input
+  and automatic acquisition cannot displace an active session.
 - `control.activate`, `takeover`, session identity, transport, and epoch
   enforcement are the active-control protocol baseline.
 - MCP status publishes `activeControl=null` when no session owns actuator

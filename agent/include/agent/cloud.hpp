@@ -17,7 +17,7 @@ struct CloudRun {
 };
 struct CloudRunDetails {
     CloudRun run;
-    std::string image;
+    std::string image, version{}, execution_role{};
 };
 
 // This non-secret JSON request is stored before launching and is reused

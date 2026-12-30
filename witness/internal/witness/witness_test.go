@@ -316,7 +316,7 @@ func TestResolveNodeMessageRejectsNonRigKind(t *testing.T) {
 func TestProjectNodeDeathReplacesMetricsWithDeathPayload(t *testing.T) {
 	townType := "town"
 	cloudType := "cloud"
-	aws := &fakeAWS{things: map[string]ThingDescription{
+	aws := &fakeAWS{shadow: map[string]any{"version": int64(7)}, things: map[string]ThingDescription{
 		"town": {ThingTypeName: &townType, Attributes: map[string]string{}},
 		"rig": {ThingTypeName: &cloudType, Attributes: map[string]string{
 			"kind":   "rigType",
@@ -333,10 +333,10 @@ func TestProjectNodeDeathReplacesMetricsWithDeathPayload(t *testing.T) {
 	if _, err := ProjectSparkplugMessage(context.Background(), message, 1710000003999, aws); err != nil {
 		t.Fatal(err)
 	}
-	if len(aws.updates) != 2 {
-		t.Fatalf("updates = %d", len(aws.updates))
+	if len(aws.updates) != 1 || aws.updates[0].payload["version"] != int64(7) {
+		t.Fatalf("expected one conditional update, got %+v", aws.updates)
 	}
-	reported := aws.updates[1].payload["state"].(map[string]any)["reported"].(map[string]any)
+	reported := aws.updates[0].payload["state"].(map[string]any)["reported"].(map[string]any)
 	payloadObject := reported["payload"].(map[string]any)
 	if payloadObject["timestamp"] != nil || payloadObject["seq"] != nil {
 		t.Fatalf("expected death payload null timestamp and seq: %#v", payloadObject)

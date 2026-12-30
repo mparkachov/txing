@@ -66,22 +66,22 @@ with a functioning camera. Failure-stage markers distinguish video closure,
 camera release entry and camera release completion without exposing media or
 credentials.
 
-The worker emits `TXING_MAVLINK_DIAGNOSTICS` from its existing cleanup loop at
-most once per five seconds per peer, and at teardown entry (`final=1`). Fixed
-operation groups cover receive callbacks, control bridge dispatch, uplink
-bridge writes, telemetry/reply sends including writer-lock waits, and actual
-SDK sends. Each group reports started/finished/failed counts, pending count and
-age, and last/maximum elapsed time. An SDK status code, wall-clock timestamp,
-steady-clock timestamp and local numeric peer instance complete the record.
-No frame/JSON content, credentials, SDP, TURN data or remote identity enters
-this diagnostic line.
+## Hosted agent authority
 
-Counter reads do not acquire callback, send or bridge locks. Samples are
-approximate across fields, and pending age uses the most recent operation
-start if multiple calls overlap. Teardown entry is not proof that cleanup
-finished. Blocking cleanup, signaling maintenance or output can delay later
-samples; a sampling gap alone does not identify a particular lock. Diagnostics
-do not change authority, retry, queues, deadlines or transport behavior.
+The agent receives MAVLink over an independent WebRTC peer. It copies
+telemetry locally for passive `get_status` and checks the result against its
+own current heartbeat. Neither verification nor an Office status question
+requires an active lease. TBot never connects the model to an uplink.
+
+On the simulator, active tool traffic additionally requires a verified
+assignment, live simulator evidence, current authenticated conversation
+and turn, the correct target and an exclusive device lease. The agent asks
+with `takeover=false`. Manual clients and tools cannot use each other's
+grants. A successful armed turn can retain the lease for up to 60 seconds
+awaiting the next question. The bridge denies new commands during that gap.
+Disconnect, cancellation, timeout, a changed epoch or stale evidence retires
+the old work. The previous owner cannot reclaim control by replaying a message.
+[Agent architecture](../agent-conversation-architecture.md#tools-and-control)
 
 ## Office operation and safety semantics
 
@@ -90,7 +90,8 @@ Office presents two operator modes for every MAVLink-capable board:
 - **View only** is the default. A connected peer can observe telemetry but
   cannot transmit control frames.
 - **Control** starts only after the operator acquires the active-control lease.
-  The explicit Office action requests `takeover=true` regardless of cached
+  The [explicit Office action](../components/office.md#operator-takeover)
+  requests `takeover=true` regardless of cached
   owner information, so a human can displace another controller without first
   refreshing the page.
   After the lease grant, Office selects Manual mode and sends an ordinary Arm

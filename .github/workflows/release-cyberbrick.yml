@@ -191,7 +191,7 @@ jobs:
           apk add --no-cache \
             gcompat build-base cmake pkgconf git perl ca-certificates curl \
             curl-dev openssl-dev openssl-libs-static log4cplus-dev libsrtp-dev \
-            libusrsctp-dev libwebsockets-dev zlib-dev zlib-static libcamera-dev \
+            libusrsctp-dev libwebsockets-dev zlib-dev zlib-static libcamera-dev json-c-dev \
             linux-headers protobuf-dev protobuf grpc-dev grpc-plugins \
             go binutils file tar gzip
           git config --global --add safe.directory '*'

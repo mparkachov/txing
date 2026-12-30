@@ -19,7 +19,7 @@ expected="$3"
 debian_image="debian:trixie"
 alpine_image="${TXING_BOARD_SMOKE_ALPINE_IMAGE:?set to the Alpine image selected for the build}"
 platform="linux/arm64"
-alpine_runtime_packages="ca-certificates curl-dev openssl-dev log4cplus-dev libsrtp-dev libusrsctp-dev libwebsockets-dev zlib-dev libcamera-dev protobuf-dev grpc-dev"
+alpine_runtime_packages="ca-certificates curl-dev openssl-dev log4cplus-dev libsrtp-dev libusrsctp-dev libwebsockets-dev zlib-dev libcamera-dev json-c-dev protobuf-dev grpc-dev"
 container_cli="${TXING_CONTAINER_CLI:-docker}"
 
 if [ ! -x "$binary" ]; then

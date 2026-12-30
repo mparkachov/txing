@@ -254,6 +254,26 @@ body {
   overflow-wrap: anywhere;
 }
 
+.agent-live-camera {
+  display: inline-flex;
+  color: var(--muted);
+  margin-inline-end: 0.25rem;
+}
+
+.agent-live-camera[data-connected="true"] {
+  color: var(--signal-online);
+}
+
+.agent-live-camera svg {
+  width: 1.15rem;
+  height: 1.15rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
 .agent-chat-retry {
   margin-inline-start: 0.5rem;
   padding: 0;
@@ -319,6 +339,7 @@ body {
 }
 
 .agent-chat-composer {
+  container-type: inline-size;
   grid-row: 3;
   margin-block-start: 0.5rem;
 }
@@ -337,6 +358,22 @@ body {
   background: var(--canvas);
   color: var(--text);
   font: inherit;
+}
+
+.agent-chat-live {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding-inline-end: 2.5rem;
+  border: 1px solid var(--panel-border-strong);
+  border-radius: var(--txing-radius);
+  background: var(--canvas);
+}
+
+.agent-chat-live input {
+  min-width: 0;
+  border: 0;
+  padding-inline-end: 0;
 }
 
 .agent-chat-send {
@@ -1629,40 +1666,6 @@ button.video-overlay-icon:enabled:hover,
 }
 
 .mavlink-debug-panel,
-.agent-debug-panel {
-  width: min(100%, 42rem);
-  margin: 0;
-  padding: 0.9rem 1rem;
-  border: 1px solid rgba(108, 238, 246, 0.32);
-  border-radius: 14px;
-  background: rgba(4, 9, 14, 0.52);
-}
-
-.agent-debug-controls,
-.agent-debug-parameter-queries {
-  display: grid;
-  gap: 0.35rem;
-  font-size: 0.8rem;
-}
-
-.agent-debug-controls p {
-  margin: 0.48rem 0 0;
-}
-
-.agent-debug-controls small {
-  color: var(--muted);
-}
-
-.agent-debug-controls button {
-  justify-self: start;
-}
-
-.agent-debug-parameter-queries label {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-}
-
 .mavlink-debug-heading {
   display: flex;
   align-items: center;

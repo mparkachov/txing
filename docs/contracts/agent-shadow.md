@@ -3,11 +3,12 @@
 The `agent` capability owns the `agent` named shadow for cloud operational
 diagnostics. TBot and virtual quad opt in through their manifest capability
 lists. Provisioning and discharge use the same declared
-capability-to-shadow mapping as other capabilities. Its
-[schema](../../devices/tbot/aws/agent-shadow.schema.json),
-[stopped default](../../devices/tbot/aws/default-agent-shadow.json), and
-[running example](../../devices/tbot/aws/fixtures/agent-shadow.json) are
-authoritative field definitions. It has no desired state or command interface.
+capability-to-shadow mapping as other capabilities. The
+[TBot schema](../../devices/tbot/aws/agent-shadow.schema.json) and
+[virtual quad schema](../../devices/virtual-quad/aws/agent-shadow.schema.json)
+define the fields for each device type. See the [stopped default](../../devices/tbot/aws/default-agent-shadow.json)
+and [running example](../../devices/tbot/aws/fixtures/agent-shadow.json) for
+the common execution fields. The shadow has no desired state or command interface.
 
 ## Ownership and interpretation
 
@@ -23,6 +24,7 @@ Runtime IAM must grant no `agent` shadow write permission.
 | --- | --- |
 | `run.id` | Opaque controller-persisted launch identity, allocated before launch and reused for ambiguous-launch retries |
 | `run.microvmId` | Hosting service identity, present once known; not a device identity or authentication credential |
+| `run.readinessProfile` | `live-mcp` identifies each hosted assignment from reservation onward. Missing chat evidence leaves this run unavailable in Office. |
 | `run.release` | Exact immutable agent release version in `MAJOR.MINOR.PATCH` form; replacements do not silently change existing runs |
 | `activation.id`, `startedAt`, `deadline` | Persistent device activation and its absolute cloud execution limit; shared by all replacement runs |
 | `lifecycle.state` | `stopped`, `starting`, `running`, `stopping`, `expired`, or `error`; describes cloud execution rather than WebRTC readiness |
@@ -31,6 +33,7 @@ Runtime IAM must grant no `agent` shadow write permission.
 | `runtime.runId`, `sampledAt` | Identity and receipt time of the controller's fresh runtime sample |
 | `runtime.mavlink.state`, `lastError` | Independent MAVLink connection state and actionable operation/error detail |
 | `runtime.video.state`, `framesReceived`, `lastFrameAt`, `lastError` | Independent video state, cumulative encoded frames delivered to the operator in this run, last frame receipt time, and its error |
+| `runtime.chat` | [Hosted readiness](#hosted-chat-readiness) for the current run, including independent direct video reception |
 | `runtime.control.state`, `lastError` | `observing`, `acquiring`, `held`, or `lost`; sampled session authority, not a grant to the reader |
 | `lastError` | Controller/launch/lifecycle error; does not replace individual connection/control errors |
 | `controller` | Durable reconciliation state: last verified projection version, source timestamp and activity, last inactive observation time, the start of any controller verification outage, and the current run's activation, phase, and exact non-secret launch request |
@@ -161,7 +164,7 @@ publishes it for virtual quad when MAVLink is ready at REDCON 2 or 1. The
 determines REDCON and flight authority. Missing or invalid availability is
 unverified. Explicit false or registry capability removal revokes execution.
 Office reads the `agent` shadow for every device declaring `agent`. The
-badge on both the rig card and device header turns green when Sparkplug
+badge on both the rig card and device header requires that Sparkplug
 reports eligibility and the agent shadow identifies a verified `running` run
 with an unexpired activation deadline. Virtual quad also requires the matching
 fresh simulator session. Office treats lifecycle verification aged 135 seconds
@@ -172,6 +175,40 @@ the badge available for longer, while the agent independently checks its run
 and device authority before accepting conversation work.
 The badge can show a running agent at REDCON 2 with the camera off. Debug shows
 the MAVLink and video connection states and control ownership separately.
+Both device types also require the chat proof below. Older assignments without a readiness profile remain unavailable in Office.
+
+### Hosted chat readiness
+
+For `run.readinessProfile=live-mcp` the controller still publishes the
+running assignment and endpoint during startup. The attachment service
+needs that endpoint before it can accept the grant. The controller verifies
+the same active assignment and projects only these fields from authenticated
+runtime status into `state.reported.runtime.chat`.
+
+| Field | Contract |
+| --- | --- |
+| `available` | True after an internal GPT-Live delegation to the configured model returns one successful passive `get_status` and the answer and tool agree with fresh independent MAVLink. Requires a serving conversation endpoint, live session, sideband, valid MCP grant and current telemetry. |
+| `live.state` | `connecting`, `connected` or `disconnected`. Connected includes the control channel. |
+| `live.videoConnected` | Boolean. True when the current direct video interval has receiver progress and fresh samples. Independent of Office playback and optional for chat. |
+| `model.id`, `model.state` | Pinned API identifier when configured. Verification state is `pending`, `verified` or `failed`. |
+| `mcp.state` | `starting`, `granted`, `verified` or `failed`. Installing a credential alone establishes only `granted`. |
+| `verifiedAt`, `reason` | Unix seconds of the current proof while available. Otherwise a bounded reason identifies configuration, service, tool, connection or verification issues. |
+
+Both badges and the chat panel require a matching `runtime.runId`, current
+activation, verified dependencies and `runtime.sampledAt` less than 15
+seconds old. The controller samples health independently of the verification
+question. The older execution timeout still applies to lifecycle evidence.
+Proof expires on a dependency loss or replacement. Recovery needs a fresh
+passive check. A camera transition alone preserves the proof.
+
+In the [hosted Live profile](../agent-conversation-architecture.md#one-hosted-session-across-camera-changes),
+`runtime.video.framesReceived` counts agent ingress and stays zero. The
+device sends directly to GPT-Live. Receiver feedback establishes packet
+progress. Independently corroborate the model's description to verify scene
+understanding. Keep tokens, bindings, media, transcripts, telemetry values
+and provider payloads out of the shadow. See the [schema](../../devices/virtual-quad/aws/agent-shadow.schema.json).
+
+### Control ownership
 
 Observation is the default for TBot and virtual quad. Explicit control
 acquires a free device lease with `takeover=false` and permits full MAVLink,
@@ -181,3 +218,8 @@ disconnect, WebRTC or lease loss, lifecycle shutdown, and process shutdown
 release control. Another grant requires a fresh request. See the
 [agent design](../components/agent.md), [virtual quadcopter lifecycle](../virtual-quadcopter-architecture.md#session-lifecycle-and-readiness)
 and [board protocol](board-mavlink.md).
+
+A virtual-quad MCP turn and a manual attachment contend for a free lease.
+Each has independent send and release authority. TBot exposes passive status
+to the model only. An explicit Office takeover supersedes any controller.
+A control sample is informational and cannot authorize a command.

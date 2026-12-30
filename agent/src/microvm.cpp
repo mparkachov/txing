@@ -1,8 +1,10 @@
 #include "agent/microvm.hpp"
-#include "agent/harness_provider.hpp"
-#include <openssl/rand.h>
+#include "agent/discovery.hpp"
+#include "agent/conversation_answer.hpp"
 #include "agent/aws.hpp"
 #include "agent/controller_shadow.hpp"
+#include "agent/hosted_mcp.hpp"
+#include "agent/live_session.hpp"
 #include "agent/runtime_sample.hpp"
 #include "agent/kvs.hpp"
 #include <aws/core/Aws.h>
@@ -122,30 +124,7 @@ void device_run(const MicrovmRun& run, MicrovmApplication& application, const st
         try { deadline.emplace(run.deadline, started_wall, started_steady); }
         catch (const std::invalid_argument&) { application.stopped("activation deadline invalid or expired"); return; }
     }
-    auto chain = Aws::MakeShared<Aws::Auth::DefaultAWSCredentialsProviderChain>("microvm-run");
-    auto credentials = Aws::MakeShared<AuditedCredentials>("microvm-run", chain);
-    if (run.harness_synthetic) {
-        SyntheticDiagnostic diagnostic;
-        try {
-            unsigned char random[24];
-            if (RAND_bytes(random, sizeof(random)) != 1) throw std::runtime_error("session randomness unavailable");
-            constexpr char hex[] = "0123456789abcdef";
-            std::string id;
-            for (auto byte : random) { id.push_back(hex[byte >> 4]); id.push_back(hex[byte & 15]); }
-            const auto started = std::chrono::steady_clock::now();
-            const auto configured = read_harness_config(run.region, ca, credentials);
-            const auto settings = read_harness_settings(run.region, ca, credentials);
-            const auto response = invoke_synthetic_harness(configured, id, run.region, ca, credentials, started + 60s, &diagnostic, settings.model);
-            if (response.stop_reason != "end_turn") throw std::runtime_error("synthetic continuation incomplete");
-            std::cerr << "synthetic harness completed session=" << id << " elapsedMs="
-                      << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count() << '\n';
-            application.stopped("synthetic harness completed session=" + id); return;
-        } catch (...) {
-            const auto reason = synthetic_failure_reason(diagnostic);
-            std::cerr << reason << '\n';
-            application.stopped(reason); return;
-        }
-    }
+    auto credentials = Aws::MakeShared<Aws::Auth::DefaultAWSCredentialsProviderChain>("microvm-run");
     Aws::Client::ClientConfiguration config;
     config.region = run.region.c_str(); config.caFile = ca.c_str();
     config.connectTimeoutMs = 2000; config.requestTimeoutMs = 2000;
@@ -155,29 +134,90 @@ void device_run(const MicrovmRun& run, MicrovmApplication& application, const st
     if (!run.run_id.empty() && run.simulation_bound != (type == "virtual-quad"))
         throw std::runtime_error("registered profile does not match the assigned run");
     auto selected = profile(type, run.thing, run.region, ca);
+    const auto make_transport = [credentials] { return make_kvs_transport(credentials); };
     KvsRuntime sdk;
+    const bool https = run.assigned();
     LifecyclePoller lifecycle([&, simulator = std::string{}]() mutable {
         if (device.agent_device_type(run.thing) != type) return Lifecycle{false, 4};
         if (run.run_id.empty() && type == "tbot") return device.lifecycle(run.thing);
         const auto projection = device.projection(run.thing, type);
         if (run.run_id.empty()) return observing_simulation(projection, simulator);
-        return assigned_run_lifecycle(run, projection, parse_controller_shadow(device.agent_shadow(run.thing)).state);
+        const auto shadow = device.agent_shadow(run.thing);
+        const auto current = assigned_run_lifecycle(run, projection, parse_controller_shadow(shadow).state);
+        if (https && current.born) {
+            const auto document = parse(shadow);
+            const auto reported = document.View().GetObject("state").GetObject("reported");
+            // Wait for the controller's authenticated runtime sample for this run.
+            const bool sampled = reported.ValueExists("runtime") && reported.GetObject("runtime").IsObject() &&
+                reported.GetObject("runtime").ValueExists("runId") &&
+                reported.GetObject("runtime").GetString("runId") == run.run_id.c_str();
+            application.mcp_endpoint(sampled && reported.ValueExists("endpoint") ?
+                field(reported, "endpoint") : std::string{});
+        }
+        return current;
     });
+    std::unique_ptr<HostedMcp> mcp;
+    std::unique_ptr<LiveCameraChat> live_camera;
+    std::optional<LiveBackend> configured_model;
+    if (run.assigned()) {
+        selected.simulator_mcp = run.simulation_bound;
+        selected.observe_video = false;
+        try {
+            configured_model = read_delegation_model(type, config, credentials);
+            auto signaling = selected.telemetry;
+            signaling.channel = run.thing + "-live-signaling";
+            auto connector = std::make_unique<HostedMcp>(application, run.run_id, run.simulation_bound, std::cerr);
+            LiveDirectConfig direct{std::move(signaling), make_transport};
+            direct.simulator = run.simulation_bound;
+            live_camera = std::make_unique<LiveCameraChat>(std::move(direct),
+                std::string{}, std::cerr, *configured_model);
+            mcp = std::move(connector);
+        } catch (const std::exception&) {
+            std::cerr << "hosted Live configuration or connector unavailable\n";
+        }
+    }
+    if (https) application.chat_status(configured_model, {}, false);
     const bool allows_control = selected.allows_control;
-    Session session(std::move(selected), [credentials] { return make_kvs_transport(credentials); },
-                    application, std::chrono::steady_clock::now());
+    Operator& observer = mcp ? static_cast<Operator&>(*mcp) : application;
+    Session session(std::move(selected), make_transport, observer, std::chrono::steady_clock::now());
     std::unique_ptr<ConversationMaster> conversation;
     if (deadline && !run.run_id.empty()) {
-        ConversationMaster::Harness harness{};
-        try {
-            const auto configured = read_harness_config(run.region, ca, credentials);
-            if (configured.privacy_confirmed) {
-                harness.settings = read_harness_settings(run.region, ca, credentials);
-                harness.session = &session; harness.arn = configured.arn;
-            }
-        } catch (const std::exception&) {
-            // Optional PoC configuration may be absent. Preserve Stage 1 chat.
-        }
+        ConversationMaster::Chat chat{};
+        ConversationMaster::ParameterGrant parameter_grants;
+        chat.session = &session;
+        chat.direct_camera = true;
+        chat.live_status = [&] {
+            if (live_camera) return live_camera->status();
+            LiveChatStatus missing;
+            missing.unavailable = true;
+            return missing;
+        };
+        chat.turn_handler = [&](const std::string& question, Time turn_deadline, const ConversationMaster::Verify& fresh,
+                                   LiveTurnOptions options) {
+            if (!live_camera) throw std::runtime_error("chat unavailable");
+            const auto current_activation = [&] {
+                const auto state = lifecycle.latest();
+                return live_session_activation(state, std::chrono::steady_clock::now());
+            };
+            const auto activation = current_activation();
+            const auto grant = application.qualified_mcp();
+            if (activation != run.activation_id || !mcp->available() || !grant || !fresh())
+                throw std::runtime_error("stale or unavailable current evidence");
+            auto answer = live_camera->turn(question, activation, turn_deadline, [&] {
+                return fresh() && mcp->available() && current_activation() == activation &&
+                    grant == application.qualified_mcp();
+            }, options);
+            answer.recheck = [&, activation, bound = std::weak_ptr<const MicrovmMcp>(grant),
+                              verify = std::move(answer.recheck)](const VehicleDiscovery& current) {
+                const auto original = bound.lock();
+                return live_session_activation(lifecycle.latest(), std::chrono::steady_clock::now()) == activation &&
+                    mcp->available() && original && original == application.qualified_mcp() &&
+                    (!verify || verify(current));
+            };
+            if (!answer.recheck(session.discovery().identity(std::chrono::steady_clock::now())))
+                throw std::runtime_error("stale or unavailable current evidence");
+            return answer;
+        };
         const auto active = [](const Lifecycle& state, Time now) {
             return state.born && state.redcon <= 2 && now < state.expires_at;
         };
@@ -204,10 +244,7 @@ void device_run(const MicrovmRun& run, MicrovmApplication& application, const st
                 run.thing, run.run_id, credentials, std::move(authorized), std::move(verify_assignment),
                 [region = run.region, ca, credentials] {
                     return office_conversation_authenticator(region, ca, credentials);
-                }, ConversationMaster::ParameterGrant{
-                    [&session] { return session.enable_parameter_queries(); },
-                    [&session](std::uint64_t grant) { session.disable_parameter_queries(grant); },
-                    [&session](std::uint64_t grant) { return session.parameter_query_status(grant); }}, std::move(harness));
+                }, std::move(parameter_grants), std::move(chat));
         } catch (const std::exception&) {
             std::cerr << "conversation initialization failed\n";
         }
@@ -216,6 +253,7 @@ void device_run(const MicrovmRun& run, MicrovmApplication& application, const st
     try {
         auto report_at = std::chrono::steady_clock::now();
         bool expired = false;
+        std::uint64_t identity = 0;
         while (!application.stopping()) {
             const auto now = std::chrono::steady_clock::now();
             const auto wall_seconds = std::chrono::duration_cast<std::chrono::seconds>(
@@ -227,12 +265,31 @@ void device_run(const MicrovmRun& run, MicrovmApplication& application, const st
                 now >= state->second && now - state->second < 15s && now < state->first.expires_at,
                 state ? state->second : Time{});
             if (!session.tick(now)) break;
+            if (live_camera) {
+                const auto media_now = std::chrono::steady_clock::now();
+                const auto activation = live_session_activation(state, media_now);
+                const bool video_enabled = live_camera_activation(state, media_now) == run.activation_id;
+                const auto vehicle = session.discovery().identity(media_now);
+                const bool eligible = !activation.empty() && activation == run.activation_id && vehicle.available &&
+                    media_now >= vehicle.heartbeat_received && media_now - vehicle.heartbeat_received < 2500ms;
+                if (identity != vehicle.identity_generation) {
+                    mcp->stop();
+                    identity = vehicle.identity_generation;
+                }
+                const bool connector = mcp->tick(media_now, eligible);
+                if (!application.mcp_binding(mcp->binding())) mcp->stop();
+                const auto grant = application.qualified_mcp();
+                const bool serving = conversation && conversation->serving();
+                if (grant) live_camera->install_key(application.take_live_key());
+                live_camera->tick(media_now, activation, grant, connector && grant, video_enabled, &vehicle, serving);
+                application.chat_status(configured_model, live_camera->status(), serving);
+                if (run.simulation_bound) {
+                    const auto viewer = conversation ? conversation->connected_viewer() : 0;
+                    mcp->lease().drive(session, media_now, eligible && video_enabled && connector && grant && viewer,
+                                       live_camera->active_turn(), viewer, live_camera->completed_turn());
+                }
+            }
             if (now >= report_at) {
-                // Lifecycle API signing and KVS consult the provider on their
-                // own threads. Never refresh credentials on the control tick.
-                // This snapshot takes only the audit mutex, without network IO.
-                application.credential_status(credentials->status());
-                std::cerr << "microvm status " << application.status() << '\n';
                 const auto failure = lifecycle.error();
                 if (!failure.empty()) std::cerr << failure << '\n';
                 report_at = now + 5s;
@@ -241,11 +298,15 @@ void device_run(const MicrovmRun& run, MicrovmApplication& application, const st
         }
         if (conversation) conversation->stop();
         application.authorized(false);
+        if (mcp) mcp->stop();
+        if (live_camera) live_camera->stop(application.stopping() ? "operator_exit" : "simulator_lifecycle_ended");
         session.shutdown(application.stopping() ? "hosting shutdown" : expired ? "activation deadline expired" : "lifecycle or assignment shutdown");
         application.actions(nullptr);
         application.stopped(session.stop_reason());
     } catch (...) {
         if (conversation) conversation->stop();
+        if (mcp) mcp->stop();
+        if (live_camera) live_camera->stop("simulator_lifecycle_ended");
         application.actions(nullptr);
         throw;
     }
@@ -271,34 +332,8 @@ Lifecycle assigned_run_lifecycle(const MicrovmRun& run, const ProjectionObservat
         return {false, 4};
     if (!projection_matches_active(assignment.activation, projection))
         throw std::runtime_error("stale or inconsistent lifecycle projection");
-    return {true, projection.redcon, projection.simulation ? projection.simulation->expires_at : Time::max()};
-}
-
-AuditedCredentials::AuditedCredentials(std::shared_ptr<Aws::Auth::AWSCredentialsProvider> source)
-    : source_(std::move(source)) {
-    if (!source_) throw std::invalid_argument("credential source required");
-}
-Aws::Auth::AWSCredentials AuditedCredentials::GetAWSCredentials() {
-    auto next = source_->GetAWSCredentials();
-    std::lock_guard<std::mutex> lock(mutex_);
-    ++calls_;
-    if (!next.IsEmpty() && (generations_ == 0 ||
-        next.GetAWSAccessKeyId() != previous_.GetAWSAccessKeyId() ||
-        next.GetAWSSecretKey() != previous_.GetAWSSecretKey() ||
-        next.GetSessionToken() != previous_.GetSessionToken())) ++generations_;
-    if (!next.IsEmpty()) previous_ = next;
-    return next;
-}
-std::string AuditedCredentials::status() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    Json result;
-    result.WithInt64("providerCalls", calls_).WithInt64("generations", generations_)
-        .WithBool("temporary", !previous_.GetSessionToken().empty());
-    const auto expiry = previous_.GetExpiration();
-    const bool finite = !previous_.IsEmpty() && expiry < Aws::Auth::AWSCredentials{}.GetExpiration();
-    result.WithBool("finiteExpiration", finite);
-    if (finite) result.WithInt64("expiresUnixMs", expiry.Millis());
-    return json(result);
+    return {true, projection.redcon, projection.simulation ? projection.simulation->expires_at : Time::max(),
+            run.activation_id};
 }
 
 MicrovmApplication::MicrovmApplication(Runner runner, std::function<void()> prepare, bool require_assignment)
@@ -316,7 +351,7 @@ HookReply MicrovmApplication::hook(const std::string& path, const std::string& b
     if (path == "/terminate" || path == "/suspend") {
         stop(); return reply(200, "stopped");
     }
-    if (path == "/resume") return reply(409, "this probe requires suspension and automatic resumption to be disabled");
+    if (path == "/resume") return reply(409, "this runtime requires suspension and automatic resumption to be disabled");
     if (path != "/run") return reply(404, "unknown hook");
     if (body.size() > 16384) return reply(413, "hook body too large");
     MicrovmRun next;
@@ -325,12 +360,6 @@ HookReply MicrovmApplication::hook(const std::string& path, const std::string& b
         if (envelope.size() != 2) throw std::invalid_argument("unexpected envelope fields");
         next.id = envelope.at("microvmId");
         auto payload = string_fields(envelope.at("runHookPayload"));
-        if (!require_assignment_ && payload.size() == 2 && payload.count("mode") &&
-            payload.at("mode") == "harness-synthetic" && payload.count("region") && payload.at("region") == "eu-central-1") {
-            next.harness_synthetic = true;
-            next.thing = "synthetic";
-            next.region = payload.at("region");
-        } else {
         next.simulation_bound = require_assignment_ && payload.count("deviceType");
         if (payload.size() != (require_assignment_ ? (next.simulation_bound ? 6u : 5u) : 2u) ||
             (next.simulation_bound && payload.at("deviceType") != "virtual-quad"))
@@ -347,9 +376,7 @@ HookReply MicrovmApplication::hook(const std::string& path, const std::string& b
                 !identifier(next.activation_id, 128)) throw std::invalid_argument("invalid cloud assignment");
         }
         if (!identifier(next.id, 256) || !identifier(next.thing, 128) || next.region != "eu-central-1")
-            throw std::invalid_argument("invalid probe identity or region");
-        }
-        if (!identifier(next.id, 256)) throw std::invalid_argument("invalid MicroVM identity");
+            throw std::invalid_argument("invalid runtime identity or region");
     } catch (...) { return reply(400, "invalid MicroVM identity or run payload"); }
     const auto deadline_error = [&]() -> unsigned {
         if (!require_assignment_) return 0;
@@ -369,7 +396,7 @@ HookReply MicrovmApplication::hook(const std::string& path, const std::string& b
     if (phase_ != "waiting-for-run") {
         return reply(run_.id == next.id && run_.thing == next.thing && run_.region == next.region &&
                      run_.run_id == next.run_id && run_.activation_id == next.activation_id && run_.deadline == next.deadline &&
-                     run_.simulation_bound == next.simulation_bound && run_.harness_synthetic == next.harness_synthetic &&
+                     run_.simulation_bound == next.simulation_bound &&
                      phase_ == "running" ? 200 : 409, "run already initialized");
     }
     try {
@@ -379,7 +406,7 @@ HookReply MicrovmApplication::hook(const std::string& path, const std::string& b
             phase_ = "failed";
             return reply(error, error == 409 ? "activation deadline expired" : "activation deadline invalid");
         }
-        run_ = std::move(next); started_ = std::chrono::steady_clock::now(); phase_ = "running";
+        run_ = std::move(next); phase_ = "running";
         worker_ = std::thread([this] {
             try { runner_(run_, *this); }
             catch (const std::exception& error) { stopped(safe_error(error.what())); }
@@ -392,29 +419,49 @@ HookReply MicrovmApplication::hook(const std::string& path, const std::string& b
     } catch (...) { phase_ = "failed"; return reply(503, "could not start runtime"); }
     return reply(200, "runtime initialized after restoration");
 }
-std::string MicrovmApplication::status() const {
+std::string MicrovmApplication::status(bool attachment) const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!prepared_) return "{\"phase\":\"" + phase_ +
-        "\",\"credentials\":{},\"telemetryMessages\":0,\"videoFrames\":0,\"microvmId\":\"\"}";
+        "\",\"telemetryMessages\":0,\"videoFrames\":0,\"microvmId\":\"\"}";
     Json result;
     result.WithString("buildId", TXING_AGENT_BUILD_ID).WithString("phase", phase_.c_str())
         .WithString("microvmId", run_.id.c_str()).WithString("thingId", run_.thing.c_str())
         .WithString("region", run_.region.c_str()).WithBool("attached", attached_)
-        .WithBool("controlHeld", held_).WithString("stopReason", reason_.c_str())
+        .WithBool("controlHeld", held_ || mcp_held_).WithString("stopReason", reason_.c_str())
         .WithInt64("telemetryMessages", telemetry_).WithInt64("videoFrames", video_)
         .WithInt64("attachmentDrops", outgoing_.dropped());
+    if (run_.assigned()) result.WithString("conversationProvider", "live-mcp");
+    if (run_.assigned() && !mcp_endpoint_.empty() && !mcp_binding_.empty()) {
+        result.WithBool("mcpQualified", bool(mcp_));
+        if (attachment) result.WithString("mcpBinding", mcp_binding_.c_str());
+    }
     const auto now = std::chrono::steady_clock::now();
+    if (run_.assigned()) {
+        const bool current = phase_ == "running" && !stopping_ && assignment_fresh(now) &&
+            now >= chat_.sampled && now - chat_.sampled < std::chrono::seconds(1);
+        const bool connected = current && chat_.session && chat_.sideband;
+        const bool grant = current && mcp_ && now < mcp_expiration_ && chat_.mcp;
+        const bool ready = configured_model_ && connected && serving_ && grant &&
+            !chat_.unavailable && !chat_.proof_failed && chat_.verified_at > 0;
+        Json chat;
+        chat.WithBool("available", ready).WithBool("connected", connected)
+            .WithBool("videoConnected", connected && std::string_view(chat_.video) == "ready")
+            .WithString("model", configured_model_ ? live_backend_model(*configured_model_) : "")
+            .WithInt64("verifiedAt", ready ? chat_.verified_at : 0)
+            .WithString("reason", ready ? "" : !configured_model_ ? "configuration" :
+                !current || !serving_ ? "service" : !grant ? "mcp" : !connected ? "live" :
+                chat_.mcp_failed ? "mcp_failed" : chat_.proof_failed ? "verification_failed" : "verifying");
+        result.WithObject("chat", std::move(chat));
+    }
     if (!run_.run_id.empty()) result.WithString("runId", run_.run_id.c_str())
         .WithString("activationId", run_.activation_id.c_str()).WithInt64("deadline", run_.deadline)
         .WithBool("assignmentVerified", assignment_fresh(now));
     if (!run_.run_id.empty() && assignment_verified_at_ != Time{} && now >= assignment_verified_at_)
         result.WithInt64("assignmentAgeMs", std::chrono::duration_cast<std::chrono::milliseconds>(now - assignment_verified_at_).count());
-    if (started_ != Time{}) result.WithInt64("uptimeMs", std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - started_).count());
     Json frame; frame.WithString("codec", codec_.c_str()).WithInt64("bytes", frame_bytes_)
-        .WithInt64("presentation100ns", presentation_).WithInt64("receiptUnixMs", receipt_);
-    result.WithObject("lastVideo", std::move(frame)).WithObject("credentials", parse(credentials_));
-    Json control; control.WithString("state", control_state_.c_str()).WithString("error", control_error_.c_str());
+        .WithInt64("receiptUnixMs", receipt_);
+    result.WithObject("lastVideo", std::move(frame));
+    Json control; control.WithString("state", mcp_held_ ? "held" : control_state_.c_str()).WithString("error", mcp_held_ ? "" : control_error_.c_str());
     result.WithObject("control", std::move(control));
     for (const auto index : {0, 1}) {
         const auto error = safe_connection_diagnostic(errors_[index]);
@@ -422,6 +469,72 @@ std::string MicrovmApplication::status() const {
         result.WithObject(index ? "video" : "telemetry", std::move(link));
     }
     return json(result);
+}
+void MicrovmApplication::chat_status(std::optional<LiveBackend> model, const LiveChatStatus& chat, bool serving) {
+    std::lock_guard lock(mutex_);
+    configured_model_ = model;
+    chat_ = chat;
+    serving_ = serving;
+}
+void MicrovmApplication::mcp_endpoint(std::string endpoint) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!run_.assigned()) return;
+    if (!endpoint.empty()) endpoint = microvm_https_endpoint(endpoint);
+    if (endpoint != mcp_endpoint_) { mcp_.reset(); live_key_.clear(); chat_ = {}; }
+    mcp_endpoint_ = std::move(endpoint);
+}
+bool MicrovmApplication::mcp_binding(std::string binding) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!run_.assigned()) return false;
+    if (binding != mcp_binding_) { mcp_.reset(); live_key_.clear(); chat_ = {}; }
+    if (mcp_ && (std::chrono::steady_clock::now() >= mcp_expiration_ ||
+        std::chrono::system_clock::now().time_since_epoch() >= std::chrono::seconds(mcp_->expires_at))) {
+        mcp_.reset(); live_key_.clear();
+        mcp_binding_.clear();
+        return false;
+    }
+    mcp_binding_ = std::move(binding);
+    return true;
+}
+std::string MicrovmApplication::take_live_key() {
+    std::lock_guard lock(mutex_);
+    std::string key;
+    key.swap(live_key_);
+    return key;
+}
+HookReply MicrovmApplication::install_live_grant(const std::string& body) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!run_.assigned()) return reply(404, "unknown attachment endpoint");
+    const auto now = std::chrono::steady_clock::now();
+    if (stopping_ || phase_ != "running" || !assignment_fresh(now) || mcp_ ||
+        mcp_endpoint_.empty() || mcp_binding_.empty())
+        return reply(409, "grant unavailable");
+    try {
+        if (body.size() > 16384) return reply(413, "body too large");
+        const auto fields = string_fields(body);
+        const auto& token = fields.at("token");
+        const auto& expiry = fields.at("expiresAt");
+        if (fields.size() != 5 || !live_session::valid_api_key(fields.at("openaiApiKey")) || token.empty() || token.size() > 8000 ||
+            token.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != std::string::npos ||
+            expiry.empty() || expiry.find_first_not_of("0123456789") != std::string::npos)
+            return reply(400, "invalid grant");
+        const auto expires = std::stoll(expiry);
+        const auto wall = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        if (fields.at("endpoint") != mcp_endpoint_ || fields.at("binding") != mcp_binding_ ||
+            expires <= wall || expires > run_.deadline) return reply(409, "grant mismatch");
+        live_key_ = fields.at("openaiApiKey");
+        mcp_ = std::make_shared<MicrovmMcp>(MicrovmMcp{mcp_endpoint_, token, mcp_binding_, expires});
+        mcp_expiration_ = now + std::chrono::seconds(expires - wall);
+        return reply(200, "qualified");
+    } catch (const std::exception&) { return reply(400, "invalid grant"); }
+}
+MicrovmMcpRef MicrovmApplication::qualified_mcp() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto now = std::chrono::steady_clock::now();
+    if (!mcp_ || stopping_ || !assignment_fresh(now) || now >= mcp_expiration_ ||
+        std::chrono::system_clock::now().time_since_epoch() >= std::chrono::seconds(mcp_->expires_at)) return {};
+    return mcp_;
 }
 bool MicrovmApplication::assignment_fresh(Time now) const {
     return authorized_ && (!require_assignment_ || (assignment_verified_at_ != Time{} &&
@@ -498,6 +611,7 @@ void MicrovmApplication::actions(Actions* actions, bool allows_control) {
 void MicrovmApplication::authorized(bool value, Time verified_at) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (authorized_ && !value) {
+        mcp_.reset(); live_key_.clear(); mcp_binding_.clear();
         if (allows_control_ && actions_) actions_->release();
         attached_ = false;
         while (outgoing_.pop()) {}
@@ -505,10 +619,11 @@ void MicrovmApplication::authorized(bool value, Time verified_at) {
     authorized_ = value;
     assignment_verified_at_ = value ? verified_at : Time{};
 }
-void MicrovmApplication::credential_status(std::string status) { std::lock_guard<std::mutex> lock(mutex_); credentials_ = std::move(status); }
+
 void MicrovmApplication::stopped(std::string reason) {
     std::lock_guard<std::mutex> lock(mutex_); reason_ = std::move(reason); phase_ = "stopped";
     authorized_ = false; attached_ = false; actions_ = nullptr;
+    mcp_.reset(); live_key_.clear(); mcp_binding_.clear();
     while (outgoing_.pop()) {}
 }
 void MicrovmApplication::publish(std::string text) { publish({Bytes(text.begin(), text.end()), false}); }
@@ -524,13 +639,22 @@ void MicrovmApplication::telemetry(const Bytes& bytes) {
 }
 void MicrovmApplication::video(const EncodedVideo& frame) {
     std::lock_guard<std::mutex> lock(mutex_); ++video_;
-    codec_ = frame.codec; frame_bytes_ = frame.bytes.size(); presentation_ = frame.presentation_100ns;
+    codec_ = frame.codec; frame_bytes_ = frame.bytes.size();
     receipt_ = std::chrono::duration_cast<std::chrono::milliseconds>(frame.received.time_since_epoch()).count();
 }
 void MicrovmApplication::connection(Stream stream, Connection state, const std::string& error) {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto index = stream == Stream::video ? 1 : 0;
     connections_[index] = state; errors_[index] = error;
+}
+void MicrovmApplication::mcp_control(bool held, const std::string& reason) {
+    // Update the controller sample without granting the manual attachment.
+    std::lock_guard<std::mutex> lock(mutex_);
+    mcp_held_ = held;
+    if (!held && !held_) {
+        control_state_ = reason == "MCP turn completed" ? "observing" : "lost";
+        control_error_ = control_state_ == "lost" ? "control operation failed" : "";
+    }
 }
 void MicrovmApplication::control(bool held, const std::string& reason) {
     {

@@ -22,6 +22,8 @@ struct VehicleDiscovery {
     std::string availability = "peer_unavailable";
     std::uint8_t system = 0, component = 0, vehicle_type = 0, autopilot = 0;
     Time heartbeat_received{};
+    bool armed = false;
+    std::optional<std::uint32_t> custom_mode;
     std::optional<std::uint64_t> advertised_capabilities;
     Time capabilities_received{};
     std::vector<DiscoveryMessage> observed;

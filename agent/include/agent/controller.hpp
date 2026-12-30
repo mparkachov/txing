@@ -11,6 +11,7 @@ struct RunReservation {
     std::string run_id, activation_id, release, request;
     std::string microvm_id;
     RunPhase phase = RunPhase::reserved;
+    bool live_mcp = false;
 };
 struct ControllerState {
     ActivationState activation;

@@ -263,18 +263,29 @@ std::string FlightControl::HandleControl(std::uint64_t peer, const std::string& 
     if (type == "control.activate" && fields == 4) {
         const auto actor = StringField(request.get(), "actor");
         auto* takeover = Field(request.get(), "takeover", json_type_boolean);
-        if (!ValidText(actor, 256) || !takeover || json_object_get_boolean(takeover)) return invalid(id);
+        if (!ValidText(actor, 256) || !takeover) return invalid(id);
         if (!state_->Healthy(now) || state_->landing_at) {
             return Error(id, "control_busy", "simulator is not ready for flight control");
         }
-        if (state_->lease && state_->lease->peer != peer) {
+        if (state_->lease && state_->lease->peer == peer) {
+            state_->lease->expires = now + lease_duration;
+            return state_->Reply(id, "control.activated");
+        }
+        const bool replacing = state_->lease.has_value();
+        if (replacing && !json_object_get_boolean(takeover)) {
             return Error(id, "control_busy", "another viewer holds flight control");
         }
-        if (!state_->lease) {
-            ++state_->epoch;
-            state_->lease = State::Lease{peer, actor, now + lease_duration, std::nullopt};
-        } else {
-            state_->lease->expires = now + lease_duration;
+
+        // Transfer under the same lock as SendFrame. Revoke would start LAND.
+        // An earlier arm command can still take effect if the new peer drops out.
+        const auto last_uplink = replacing ? state_->lease->last_uplink : std::nullopt;
+        ++state_->epoch;
+        state_->lease = State::Lease{peer, actor, now + lease_duration, last_uplink};
+        if (replacing && state_->armed && state_->landed == MAV_LANDED_STATE_IN_AIR &&
+            state_->mode == guided_mode) {
+            // Supersede the old Guided target while the new operator centers the sticks.
+            if (state_->Velocity(0, 0, 0, 0)) state_->movement_at.reset();
+            else state_->movement_at = now - 500ms;
         }
         return state_->Reply(id, "control.activated");
     }

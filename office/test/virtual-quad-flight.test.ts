@@ -1,5 +1,6 @@
 import { centeredSticks } from '../src/mavlink-controller-input'
-import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test'
+import { quadViewerExpired, readQuadMavlinkStatus } from '../../devices/virtual-quad/web/virtual-quad-media-status'
 import { VirtualQuadFlight, readQuadPosition } from '../../devices/virtual-quad/web/virtual-quad-flight'
 import { buildMavlinkFrame, parseMavlinkFrame, type MavlinkFrame } from '../src/mavlink-wire'
 
@@ -12,10 +13,11 @@ afterAll(() => {
 
 const flush = async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }
 
-function fixture({ denyArm = false, occupied = false }: { denyArm?: boolean; occupied?: boolean } = {}) {
+function fixture({ denyArm = false, occupiedBy }: { denyArm?: boolean; occupiedBy?: string } = {}) {
   let cameraAt = performance.now()
   let canSend = true
-  let owner = occupied
+  let epoch = occupiedBy ? 1 : 0
+  let owner = occupiedBy ? { actor: occupiedBy, epoch, sessionId: 'previous' } : null
   let sequence = 0
   let mode = 0
   let armed = false
@@ -46,11 +48,14 @@ function fixture({ denyArm = false, occupied = false }: { denyArm?: boolean; occ
         'control.get_state': 'control.state', 'control.activate': 'control.activated',
         'control.release_active': 'control.released',
       }[request.type as string]
-      if (request.type === 'control.activate') owner = true
-      if (request.type === 'control.release_active') owner = false
+      if (request.type === 'control.activate') {
+        if (owner && !request.takeover) throw new Error('busy')
+        owner = { actor: request.actor, epoch: ++epoch, sessionId: 'pilot' }
+      }
+      if (request.type === 'control.release_active') owner = null
       flight.handleMessage(JSON.stringify({
         type: responseType, requestId: request.requestId,
-        state: { epoch: 1, leaseTtlMs: 5_000, activeControl: owner ? { actor: 'Test pilot', epoch: 1, sessionId: 'pilot' } : null },
+        state: { epoch, leaseTtlMs: 5_000, activeControl: owner },
       }))
     },
     sendBinary: (data) => {
@@ -90,6 +95,44 @@ function fixture({ denyArm = false, occupied = false }: { denyArm?: boolean; occ
 
 const fields = (frame: MavlinkFrame) => new DataView(frame.payload.buffer, frame.payload.byteOffset, frame.payload.byteLength)
 
+test('only the stalled video viewer expires, and a replacement needs its own frames', () => {
+  expect(quadViewerExpired(29_999, 0, -Infinity)).toBe(false)
+  expect(quadViewerExpired(30_000, 0, -Infinity)).toBe(true)
+  expect(quadViewerExpired(5_592, 0, 3_592)).toBe(true)
+  expect(quadViewerExpired(5_592, 0, 5_590)).toBe(false)
+  expect(quadViewerExpired(5_592, 0, 4_580, 4_592)).toBe(true)
+  expect(quadViewerExpired(5_592, 0, -Infinity, 4_592)).toBe(false)
+  expect(quadViewerExpired(14_592, 0, -Infinity, 4_592)).toBe(true)
+  expect(quadViewerExpired(5_592, 5_592, 3_592)).toBe(false)
+  expect(quadViewerExpired(35_592, 5_592, 3_592)).toBe(true)
+})
+
+test('ongoing telemetry to another viewer cannot keep a stalled Office lease alive', async () => {
+  const clock = spyOn(performance, 'now').mockReturnValue(1_000)
+  const stalled = fixture()
+  const healthy = fixture()
+  try {
+    await flush()
+    await stalled.flight.acquire()
+    clock.mockReturnValue(3_500)
+    stalled.recoverCamera()
+    healthy.altitude(0)
+    healthy.recoverCamera()
+    stalled.flight.tick()
+    await flush()
+    expect(readQuadMavlinkStatus(stalled.flight.view(), null)).toBe('waiting for heartbeat')
+    expect(stalled.flight.view()).toMatchObject({ held: false, canAcquire: false, canMove: false })
+    expect(stalled.text.at(-1)?.type).toBe('control.release_active')
+    expect(readQuadMavlinkStatus(healthy.flight.view(), null)).toBe('live')
+    stalled.flight.close()
+    expect(healthy.flight.view()).toMatchObject({ connected: true, heartbeat: true, camera: true })
+  } finally {
+    stalled.flight.close()
+    healthy.flight.close()
+    clock.mockRestore()
+  }
+})
+
 test('decodes flight positions for observation including a trimmed north heading', () => {
   const payload = new Uint8Array(24)
   const position = new DataView(payload.buffer)
@@ -109,7 +152,7 @@ test('explicit acquire, takeoff, body-relative flight, hover and landed confirma
     await flush()
     expect(flight.view()).toMatchObject({ held: false, canAcquire: true, armed: false })
     await flight.acquire()
-    expect(text.at(-1)).toMatchObject({ type: 'control.activate', takeover: false })
+    expect(text.at(-1)).toMatchObject({ type: 'control.activate', takeover: true })
     expect(binary).toHaveLength(0)
     await flight.takeOff()
     expect(binary.map((frame) => fields(frame).getUint16(28, true))).toEqual([176, 400, 22])
@@ -188,13 +231,36 @@ test('an arm rejection is shown with the autopilot reason and prevents takeoff',
   }
 })
 
-test('a new connection with the same actor stays view only when the previous lease is still visible', async () => {
-  const { flight, text, binary } = fixture({ occupied: true })
+test.each(['Test pilot', 'MCP qualification', 'another pilot', 'QGroundControl'])(
+  'only an explicit operator action takes control from %s', async (occupiedBy) => {
+    const { flight, text, binary } = fixture({ occupiedBy })
+    try {
+      await flush()
+      expect(flight.view()).toMatchObject({ held: false, owner: occupiedBy, canAcquire: true, canTakeOff: false })
+      await flight.takeOff()
+      expect(text.map(({ type }) => type)).toEqual(['control.get_state'])
+      await flight.acquire()
+      expect(text.at(-1)).toMatchObject({ type: 'control.activate', takeover: true })
+      expect(flight.view()).toMatchObject({ held: true, owner: 'Test pilot', canAcquire: false, canTakeOff: true })
+      expect(binary).toHaveLength(0)
+      await flight.release()
+      expect(text.at(-1)).toMatchObject({ type: 'control.release_active', epoch: 2 })
+    } finally {
+      flight.close()
+    }
+  },
+)
+
+test('a takeover still requires fresh camera input and is never replayed on recovery', async () => {
+  const { flight, text, binary, loseCamera, recoverCamera } = fixture({ occupiedBy: 'MCP qualification' })
   try {
     await flush()
-    expect(flight.view()).toMatchObject({ held: false, owner: 'Test pilot', canAcquire: false, canTakeOff: false })
+    loseCamera()
+    expect(flight.view().canAcquire).toBe(false)
     await flight.acquire()
-    await flight.takeOff()
+    recoverCamera()
+    flight.tick()
+    expect(flight.view().canAcquire).toBe(true)
     expect(text.map(({ type }) => type)).toEqual(['control.get_state'])
     expect(binary).toHaveLength(0)
   } finally {

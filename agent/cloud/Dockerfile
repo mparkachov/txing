@@ -1,5 +1,46 @@
 # The MicroVM service builds this context for ARM64. Never inject AWS keys,
 # profiles, a Thing ID, a runtime identity or KVS sessions into the image.
+FROM public.ecr.aws/lambda/microvms@sha256:c11ebc6785cc781bf9b6b2de43b5a9681a39141d3fdfb85a48600a6846dda2fd AS live-mcp-build
+RUN test "$(uname -m)" = aarch64 \
+    && dnf install -y python3.12 python3.12-pip tar findutils \
+    && dnf clean all
+WORKDIR /build/mcp
+COPY source.tar .
+RUN tar -xf source.tar agent/cloud/mcp/passive_startup.py agent/cloud/mcp/https_mcp.py agent/cloud/mcp/simulator.py \
+        agent/tests/mcp_telemetry/passive_backend_smoke.py agent/tests/mcp_telemetry/https_backend_smoke.py \
+        agent/tests/mcp_telemetry/simulator_smoke.py \
+    && rm source.tar
+RUN bundle=/opt/txing/live-mcp \
+    && mkdir -p "$bundle/python/bin" "$bundle/lib" "$bundle/site" \
+    && python3.12 -m pip install --no-cache-dir --no-compile --only-binary=:all: --target "$bundle/site" \
+        'mavlink-mcp==0.1.4' 'mcp==1.30.0' \
+    && PYTHONPATH="$bundle/site" python3.12 -B agent/cloud/mcp/passive_startup.py --status-only \
+    && cp agent/cloud/mcp/https_mcp.py agent/cloud/mcp/simulator.py "$bundle/" \
+    && cp -L /usr/bin/python3.12 "$bundle/python/bin/" \
+    && for libdir in lib lib64; do \
+         if [ -d "/usr/$libdir/python3.12" ]; then \
+           mkdir -p "$bundle/python/$libdir"; \
+           cp -LR "/usr/$libdir/python3.12" "$bundle/python/$libdir/"; \
+           rm -rf "$bundle/python/$libdir/python3.12/site-packages"; \
+         fi; \
+       done \
+    && find "$bundle" -type d -name __pycache__ -prune -exec rm -rf '{}' + \
+    && find "$bundle/python" "$bundle/site" -type f \( -name '*.so' -o -name python3.12 \) \
+         -exec ldd '{}' + > "$bundle/python-links.txt" \
+    && ! grep -q 'not found' "$bundle/python-links.txt" \
+    && awk '$2 == "=>" && $3 ~ /^\// {print $3}' "$bundle/python-links.txt" | sort -u > "$bundle/python-libraries.txt" \
+    && while IFS= read -r library; do \
+         case "$(basename "$library")" in libc.so.*|libm.so.*|libpthread.so.*|libdl.so.*|librt.so.*|libssl.so.*|libcrypto.so.*) continue ;; esac; \
+         cp -L "$library" "$bundle/lib/"; \
+       done < "$bundle/python-libraries.txt" \
+    && test -r "$bundle/lib/libpython3.12.so.1.0" \
+    && PYTHONHOME="$bundle/python" PYTHONPATH="$bundle/site" LD_LIBRARY_PATH="$bundle/lib" \
+         "$bundle/python/bin/python3.12" -B agent/tests/mcp_telemetry/passive_backend_smoke.py --status-only \
+    && PYTHONHOME="$bundle/python" PYTHONPATH="$bundle/site" LD_LIBRARY_PATH="$bundle/lib" \
+         "$bundle/python/bin/python3.12" -B agent/tests/mcp_telemetry/https_backend_smoke.py \
+    && PYTHONHOME="$bundle/python" PYTHONPATH="$bundle/site" LD_LIBRARY_PATH="$bundle/lib" \
+         "$bundle/python/bin/python3.12" -B agent/tests/mcp_telemetry/simulator_smoke.py
+
 FROM public.ecr.aws/lambda/microvms@sha256:c11ebc6785cc781bf9b6b2de43b5a9681a39141d3fdfb85a48600a6846dda2fd AS build
 RUN test "$(uname -m)" = aarch64
 # AL2023 starts with the minimal curl packages; explicitly replace them before
@@ -33,7 +74,7 @@ COPY source.tar /build/source.tar
 COPY source-sha256.txt /build/source-sha256.txt
 RUN tar -xf /build/source.tar -C /build/source && rm /build/source.tar
 RUN sha256sum --check /build/source-sha256.txt
-RUN cmake -S agent/probe -B /build/native \
+RUN cmake -S agent/cloud/native -B /build/native \
     && cmake --build /build/native --parallel 4 \
     && test -r /usr/lib64/libwebsockets.so \
     && test -r /usr/lib64/libusrsctp.so \
@@ -78,6 +119,7 @@ RUN dnf swap -y libcurl-minimal libcurl-full \
     && dnf clean all
 COPY --from=build /opt/txing /opt/txing
 COPY --from=build /opt/snapsafe /opt/snapsafe
+COPY --from=live-mcp-build /opt/txing/live-mcp /opt/txing/live-mcp
 COPY aws-roots.pem /opt/txing/aws-roots.pem
 ENV LD_LIBRARY_PATH="/opt/snapsafe:/opt/txing/lib"
 RUN ldd /opt/txing/txing-agent > /opt/txing/linked-libraries.txt \
@@ -94,7 +136,7 @@ RUN ldd /opt/txing/txing-agent > /opt/txing/linked-libraries.txt \
     && chmod -R a+rX /opt/txing /opt/snapsafe
 USER 10001:10001
 WORKDIR /opt/txing
-EXPOSE 8080 8081
+EXPOSE 8080 8081 8082
 ENTRYPOINT ["/opt/txing/txing-agent", "--microvm", "--require-assignment", "--ca", "/opt/txing/aws-roots.pem"]
 
 FROM scratch AS release-export
@@ -102,5 +144,5 @@ COPY --from=runtime /opt/txing/ /runtime/txing/
 COPY --from=runtime /opt/snapsafe/libssl.so.3 /opt/snapsafe/libcrypto.so.3 /runtime/snapsafe/
 COPY --from=build /out/ /controller/
 
-# Keep source-only cloud/probe-era invocations runnable without a target flag.
+# Default target for cloud image builds.
 FROM runtime AS cloud

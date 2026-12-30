@@ -30,7 +30,9 @@ EventBridge Scheduler schedule and publishes `NBIRTH redcon=4`, leaving the rig
 reachable/commandable without recurring Fleet Indexing, SQS tick batching,
 shadow updates, or Sparkplug tick publications. `NCMD.redcon=1` enables the
 schedule and runs the scheduler body once immediately so ticks resume without
-waiting for the next minute.
+waiting for the next minute. The wake acknowledgement and immediate census
+share a timestamp. [Witness preserves the command result](../../docs/sparkplug-lifecycle.md#cloud-rig-shadow-updates)
+and publishes each later census as one complete rig shadow update.
 
 The cloud MCU runtime Lambda is invoked by SQS ticks and Sparkplug `DCMD.redcon`.
 `DCMD.redcon` stores desired REDCON `3` or `4` in the `power` named shadow and

@@ -276,7 +276,7 @@ run "installing Alpine runtime package baseline into the new root" \
     wpa_supplicant openssh tzdata \
     curl jq ca-certificates \
     curl-dev openssl-dev log4cplus-dev libsrtp-dev libusrsctp-dev \
-    libwebsockets-dev zlib-dev libcamera-dev \
+    libwebsockets-dev zlib-dev libcamera-dev json-c-dev \
     protobuf-dev grpc-dev \
     libcamera-raspberrypi eudev v4l-utils iproute2
 
