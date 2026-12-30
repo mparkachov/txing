@@ -670,6 +670,15 @@ class AwsTemplatePolicyTests(unittest.TestCase):
         self.assertIn("kinesisvideo:ConnectAsMaster", device_statement)
         self.assertNotIn("kinesisvideo:ConnectAsViewer", device_statement)
 
+    def test_virtual_quad_live_signaling_uses_standard_lambda_environment(self) -> None:
+        template = (
+            REPO_ROOT / "devices/virtual-quad/lambda/cmd/txing-virtual-quad-lambda/template.yaml"
+        ).read_text(encoding="utf-8")
+        role, function = template.split("  ControllerRole:\n", 1)[1].split("  Controller:\n", 1)
+        self.assertIn("channel/virtual-quad-*-live-signaling/*", role)
+        # An empty Variables mapping packages as null and prevents change set creation.
+        self.assertNotIn("Environment:", function.split("  InvocationConfig:\n", 1)[0])
+
     def test_agent_has_scoped_conversation_and_cognito_permissions(self) -> None:
         template = (REPO_ROOT / "agent/stack.yaml").read_text(encoding="utf-8")
         role = template.split("  ExecutionRole:\n", 1)[1].split("  ControllerRole:\n", 1)[0]
