@@ -1,6 +1,6 @@
 import type { ConversationEvidence } from './agent-conversation'
 
-export function evidenceSummary(evidence: ConversationEvidence): string {
+export function evidenceSummary(evidence: ConversationEvidence): string | null {
   const data = evidence.data
   const status = typeof data.availability === 'string' ? data.availability.replaceAll('_', ' ') : 'unavailable'
   if (evidence.tool === 'inspect_telemetry' && data.availability === 'position_unqualified')
@@ -11,6 +11,7 @@ export function evidenceSummary(evidence: ConversationEvidence): string {
       (data.vehicleTypeName ?? data.vehicleType ?? data.autopilotName ?? data.autopilot) != null)
     return `Vehicle: ${String(data.vehicleTypeName ?? data.vehicleType ?? 'unknown')} · autopilot: ${String(data.autopilotName ?? data.autopilot ?? 'unknown')}`
   if (evidence.tool === 'inspect_telemetry') {
+    if ((data.message ?? data.field ?? data.values ?? data.degrees) == null) return null
     const values = Array.isArray(data.values) ? data.values.map((value: unknown) => {
       if (!value || typeof value !== 'object') return '?'
       const item = value as Record<string, unknown>
@@ -21,9 +22,10 @@ export function evidenceSummary(evidence: ConversationEvidence): string {
       ? ` · ${data.armed ? 'armed' : 'disarmed'}` : ''
     return `${String(data.message ?? 'Telemetry')}.${String(data.field ?? 'field')}: ${values}${data.unit ? ` ${String(data.unit)}` : ''}${degrees}${armed}${age}`
   }
-  if (evidence.tool === 'read_parameter')
+  if (evidence.tool === 'read_parameter' && (data.name ?? data.number ?? data.integer ?? data.valueAvailability) != null)
     return `${String(data.name ?? 'Parameter')}: ${String(data.number ?? data.integer ?? data.valueAvailability ?? 'unavailable')}${age}`
   if (evidence.tool === 'search_parameters') {
+    if (!Array.isArray(data.matches) && data.complete !== false && !data.matchesTruncated) return null
     const matches = Array.isArray(data.matches) ? data.matches : []
     const names = matches.flatMap((entry: unknown) => {
       if (!entry || typeof entry !== 'object') return []
@@ -33,6 +35,6 @@ export function evidenceSummary(evidence: ConversationEvidence): string {
     const displayed = names.slice(0, 12)
     return `Parameter search: ${matches.length} matches${displayed.length ? ` · ${displayed.join(', ')}` : ''}${names.length > displayed.length || data.matchesTruncated ? ' · more matches' : ''}${data.complete ? '' : ' · incomplete inventory'}`
   }
-  return evidence.tool.replaceAll('_', ' ')
+  return null
 }
 

@@ -7,6 +7,7 @@ import {
   openAgentConversationPeer,
   type AgentConversationRun,
   type ConversationState,
+  type ConversationTurn,
 } from './agent-conversation'
 import { evidenceSummary } from './agent-evidence'
 import { agentAvailabilityTransition, agentUnavailableReason, type AgentAvailability, type AgentShadowReadStatus } from './agent-availability-log'
@@ -42,6 +43,17 @@ export function AgentChat({ thingId, agentStatus, agentShadowStatus = 'ready', s
   if (!visible || !agentStatus.active || !discoveredRun) return null
   return <ConversationPanel key={discoveredRun.runId} run={discoveredRun}
     shadowVideo={agentStatus.liveVideoConnected === true} tokens={tokens} />
+}
+
+export function AgentReply({ reply, evidence = [] }: Pick<ConversationTurn, 'reply' | 'evidence'>) {
+  const details = evidence.flatMap((item) => {
+    const summary = evidenceSummary(item)
+    return summary === null ? [] : [<li key={item.id}><small>{summary}</small></li>]
+  })
+  return <>
+    <p><span className="agent-chat-speaker">Agent: </span>{reply}</p>
+    {details.length > 0 && <ul aria-label="Evidence">{details}</ul>}
+  </>
 }
 
 function ConversationPanel({ run, shadowVideo, tokens }: {
@@ -129,10 +141,7 @@ function ConversationPanel({ run, shadowVideo, tokens }: {
               <span className="agent-chat-speaker">You: </span>{turn.text}
             </p>
             {turn.status === 'answered' ? (
-              <>
-                <p><span className="agent-chat-speaker">Agent: </span>{turn.reply}</p>
-                {turn.evidence && <ul aria-label="Evidence">{turn.evidence.map((item) => <li key={item.id}><small>{evidenceSummary(item)}</small></li>)}</ul>}
-              </>
+              <AgentReply reply={turn.reply} evidence={turn.evidence} />
             ) : (
               <small>{turn.status === 'pending' ? 'Waiting for reply' : turn.status === 'failed' ? turn.failure ?? 'The agent could not complete this reply. Try again.' : 'Interrupted'}</small>
             )}

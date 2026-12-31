@@ -120,11 +120,16 @@ also checks [chat readiness](#hosted-live-chat) before enabling Send.
 The conversation stays open across the device and video
 views of the same run.
 
-Type a message and press Enter or select the send arrow. Check the
-reported evidence against the device before acting on an answer. **Busy**
-means another Office conversation holds the slot. Use **Retry** after that conversation ends or
-after a connection failure. An unanswered message is marked **Interrupted**
-when the connection ends. The panel hides and disconnects when the Agent
+Type a message and press Enter or select the send arrow. For a sequence of
+simulator tools, the reply lists each tool and its result in order. Office
+shows additional readings and warnings below the reply and omits standalone
+tool labels. Check the reported evidence against the device before acting
+on an answer.
+
+**Busy** means another Office conversation holds the slot. Use **Retry**
+after that conversation ends or after a connection failure. When the connection
+ends, Office marks unanswered messages **Interrupted**.
+The panel hides and disconnects when the Agent
 badge goes gray. The transcript scrolls within the panel and stays in memory
 for the current conversation. Session Log records changes between available
 and unavailable Agent badge states for the selected device, with the reason
