@@ -191,7 +191,9 @@ Native builds cache objects and SDK sources under `tmp/agent-build/`. CMake
 pins the AWS SDK for C++ and reads the shared KVS pin from
 `devices/common/kvs/sdk.commit`. The shared patches limit each ICE report
 to the SDK's batch capacity, defer remaining addresses to the next tick and
-suppress SDK profiling output while preserving warnings and errors. The agent
+suppress SDK profiling output while preserving warnings and errors. The
+[shared SCTP timer](../contracts/board-mavlink.md#sctp-recovery) drives
+data-channel retransmissions for all peers in the agent process. The agent
 also applies its libwebsockets event-loop patch to its own SDK checkout. `TXING_AGENT_BUILD_JOBS` defaults to four.
 Pass options with `just agent::build <cmake-options>` and rebuild the cache
 after changing the native toolchain or dependency prefix.

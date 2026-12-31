@@ -38,7 +38,8 @@ COPY devices/common/board/mavlink/include devices/common/board/mavlink/include
 COPY devices/common/kvs devices/common/kvs
 COPY devices/virtual-quad/runtime/CMakeLists.txt devices/virtual-quad/runtime/*.cpp devices/virtual-quad/runtime/*.hpp devices/virtual-quad/runtime/
 RUN cmake -S devices/virtual-quad/runtime -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTXING_KVS_REAL_SDK=ON \
-    && CMAKE_BUILD_PARALLEL_LEVEL="${BUILD_JOBS}" cmake --build /build --target virtual-quad-media virtual-quad-camera-test virtual-quad-flight-test virtual-quad-live-test \
+    && CMAKE_BUILD_PARALLEL_LEVEL="${BUILD_JOBS}" cmake --build /build --target virtual-quad-media virtual-quad-camera-test virtual-quad-flight-test virtual-quad-live-test txing-sctp-recovery-test \
+    && timeout 30 /build/kvs-master/txing-sctp-recovery-test \
     && /build/virtual-quad-camera-test \
     && /build/virtual-quad-flight-test \
     && /build/virtual-quad-live-test \

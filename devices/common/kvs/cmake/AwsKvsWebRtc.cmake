@@ -90,7 +90,7 @@ function(txing_link_kvs_sdk target)
   endif()
 
   # Bound each ICE report batch even on hosts with many local addresses.
-  set(_txing_kvs_patches ice-batch.patch no-profile-logs.patch)
+  set(_txing_kvs_patches ice-batch.patch no-profile-logs.patch sctp-timers.patch)
   if(TXING_KVS_PATCH_WSS_WRITE)
     list(APPEND _txing_kvs_patches signaling-wss-write.patch)
   endif()
@@ -218,5 +218,20 @@ function(txing_link_kvs_sdk target)
   add_dependencies(${target} txing_aws_kvs_webrtc_sdk)
   if(TXING_KVS_CAP_LIBRARY)
     target_link_libraries(${target} PRIVATE "${TXING_KVS_CAP_LIBRARY}")
+  endif()
+
+  if(BUILD_TESTING OR TXING_KVS_BUILD_SCTP_TEST)
+    add_executable(txing-sctp-recovery-test "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../sctp_recovery_test.cpp")
+    add_dependencies(txing-sctp-recovery-test txing_aws_kvs_webrtc_sdk)
+    target_compile_features(txing-sctp-recovery-test PRIVATE cxx_std_17)
+    target_include_directories(txing-sctp-recovery-test SYSTEM PRIVATE
+      "${TXING_AWS_KVS_WEBRTC_SDK_SOURCE_DIR}/src/source"
+      "${TXING_AWS_KVS_WEBRTC_SDK_INSTALL_DIR}/include"
+      "${TXING_AWS_KVS_WEBRTC_SDK_SYSTEM_DEPS_DIR}/include")
+    target_link_libraries(txing-sctp-recovery-test PRIVATE ${target})
+    if(BUILD_TESTING)
+      add_test(NAME txing-sctp-recovery COMMAND txing-sctp-recovery-test)
+      set_tests_properties(txing-sctp-recovery PROPERTIES TIMEOUT 30)
+    endif()
   endif()
 endfunction()

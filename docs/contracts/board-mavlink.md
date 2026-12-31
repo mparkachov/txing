@@ -57,6 +57,28 @@ SRTP, SCTP, and thread-pool runtime. Replacing or stopping one session must not
 deinitialize the runtime used by the other. Startup failures stop and join the
 control thread before the worker exits.
 
+### SCTP recovery
+
+The board worker, virtual quad and agent use the same pinned KVS SDK.
+Each process drives the SDK's threadless usrsctp timers once per elapsed
+interval using a monotonic clock. The timer belongs to the SDK lifetime.
+Closing a peer drains timer callbacks for that socket while other peers keep
+their transport state. SDK shutdown joins the timer thread before finishing
+usrsctp.
+
+SCTP can retransmit a missing packet on the same connection even when no
+later messages arrive. This does not renew a control lease, extend Office
+freshness deadlines or replay commands on a replacement connection. Check
+the current lease and epoch when processing delayed traffic. Video delivery
+and ICE connectivity alone cannot establish that MAVLink messages are fresh.
+
+The native `txing-sctp-recovery` test passes packets between real SDK
+sessions in memory. It interrupts telemetry, retires a peer with outstanding
+data and drops a final reply with no subsequent traffic. The virtual quad
+package build runs the same test on Linux ARM64.
+
+### Camera failure
+
 On a camera or video failure, the worker stops the video session to drain its
 viewer-count READY callbacks, then publishes video ERROR before releasing the
 camera. Camera cleanup can wait on removed hardware and must not delay video

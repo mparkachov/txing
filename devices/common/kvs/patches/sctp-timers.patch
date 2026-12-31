@@ -1,0 +1,139 @@
+--- a/src/source/Sctp/Sctp.c
++++ b/src/source/Sctp/Sctp.c
+@@ -1,5 +1,7 @@
+ #define LOG_CLASS "SCTP"
+ #include "../Include_i.h"
++#include <pthread.h>
++#include <time.h>
+
+ STATUS initSctpAddrConn(PSctpSession pSctpSession, struct sockaddr_conn* sconn)
+ {
+@@ -55,23 +57,64 @@
+     return retStatus;
+ }
+
++// usrsctp_init_nothreads leaves the process-wide retransmission clock to us.
++// Timer callbacks can synchronously write through the peer's DTLS session.
++static pthread_mutex_t sctpTimerLock = PTHREAD_MUTEX_INITIALIZER;
++static TID sctpTimerThread = INVALID_TID_VALUE;
++static BOOL sctpTimersStopping;
++
++static UINT64 sctpMonotonicMs(VOID)
++{
++    struct timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    return (UINT64) now.tv_sec * 1000 + now.tv_nsec / 1000000;
++}
++
++static PVOID runSctpTimers(PVOID unused)
++{
++    UINT64 last = sctpMonotonicMs();
++    UNUSED_PARAM(unused);
++    for (;;) {
++        THREAD_SLEEP(10 * HUNDREDS_OF_NANOS_IN_A_MILLISECOND);
++        pthread_mutex_lock(&sctpTimerLock);
++        if (sctpTimersStopping) {
++            pthread_mutex_unlock(&sctpTimerLock);
++            return NULL;
++        }
++        UINT64 now = sctpMonotonicMs();
++        if (now > last) {
++            usrsctp_handle_timers((UINT32) (now - last));
++            last = now;
++        }
++        pthread_mutex_unlock(&sctpTimerLock);
++    }
++}
++
+ STATUS initSctpSession()
+ {
+-    STATUS retStatus = STATUS_SUCCESS;
+-
++    STATUS retStatus;
+     usrsctp_init_nothreads(0, &onSctpOutboundPacket, NULL);
+-
+-    // Disable Explicit Congestion Notification
+     usrsctp_sysctl_set_sctp_ecn_enable(0);
+
++    sctpTimersStopping = FALSE;
++    retStatus = THREAD_CREATE(&sctpTimerThread, runSctpTimers, NULL);
++    if (STATUS_FAILED(retStatus)) {
++        usrsctp_finish();
++    }
+     return retStatus;
+ }
+
+ VOID deinitSctpSession()
+ {
+-    // need to block until usrsctp_finish or sctp thread could be calling free objects and cause segfault
++    pthread_mutex_lock(&sctpTimerLock);
++    sctpTimersStopping = TRUE;
++    pthread_mutex_unlock(&sctpTimerLock);
++    THREAD_JOIN(sctpTimerThread, NULL);
++    sctpTimerThread = INVALID_TID_VALUE;
++
+     while (usrsctp_finish() != 0) {
+         THREAD_SLEEP(DEFAULT_USRSCTP_TEARDOWN_POLLING_INTERVAL);
++        usrsctp_handle_timers(10);
+     }
+ }
+
+@@ -139,6 +182,9 @@
+
+     CHK(pSctpSession != NULL, retStatus);
+
++    // Drain in-flight timer callbacks before detaching the socket. Do not
++    // hold the process lock while waiting for the shutdown notification.
++    pthread_mutex_lock(&sctpTimerLock);
+     usrsctp_deregister_address(pSctpSession);
+     /* handle issue mentioned here: https://github.com/sctplab/usrsctp/issues/147
+      * the change in shutdownStatus will trigger onSctpOutboundPacket to return -1 */
+@@ -149,6 +195,7 @@
+         usrsctp_shutdown(pSctpSession->socket, SHUT_RDWR);
+         usrsctp_close(pSctpSession->socket);
+     }
++    pthread_mutex_unlock(&sctpTimerLock);
+
+     shutdownTimeout = GETTIME() + DEFAULT_SCTP_SHUTDOWN_TIMEOUT;
+     while (ATOMIC_LOAD(&pSctpSession->shutdownStatus) != SCTP_SESSION_SHUTDOWN_COMPLETED && GETTIME() < shutdownTimeout) {
+@@ -276,7 +323,7 @@
+
+     PSctpSession pSctpSession = (PSctpSession) addr;
+
+-    if (pSctpSession == NULL || ATOMIC_LOAD(&pSctpSession->shutdownStatus) == SCTP_SESSION_SHUTDOWN_INITIATED ||
++    if (pSctpSession == NULL || ATOMIC_LOAD(&pSctpSession->shutdownStatus) != SCTP_SESSION_ACTIVE ||
+         pSctpSession->sctpSessionCallbacks.outboundPacketFunc == NULL) {
+         if (pSctpSession != NULL) {
+             ATOMIC_STORE(&pSctpSession->shutdownStatus, SCTP_SESSION_SHUTDOWN_COMPLETED);
+--- a/src/source/PeerConnection/PeerConnection.c
++++ b/src/source/PeerConnection/PeerConnection.c
+@@ -1865,6 +1865,9 @@
+ {
+     ENTERS();
+     STATUS retStatus = STATUS_SUCCESS;
++#ifdef ENABLE_DATA_CHANNEL
++    BOOL sctpStarted = FALSE;
++#endif
+     CHK(!ATOMIC_LOAD_BOOL(&gKvsWebRtcInitialized), retStatus);
+     DLOGI("Initializing WebRTC library...");
+     SRAND(GETTIME());
+@@ -1880,6 +1883,7 @@
+     SET_INSTRUMENTED_ALLOCATORS();
+ #ifdef ENABLE_DATA_CHANNEL
+     CHK_STATUS(initSctpSession());
++    sctpStarted = TRUE;
+ #endif
+ #ifdef ENABLE_KVS_THREADPOOL
+     DLOGI("KVS WebRtc library using thread pool");
+@@ -1892,6 +1896,11 @@
+     ATOMIC_STORE_BOOL(&gKvsWebRtcInitialized, TRUE);
+
+ CleanUp:
++#ifdef ENABLE_DATA_CHANNEL
++    if (STATUS_FAILED(retStatus) && sctpStarted) {
++        deinitSctpSession();
++    }
++#endif
+     CHK_LOG_ERR(retStatus);
+
+     LEAVES();

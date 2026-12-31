@@ -125,7 +125,8 @@ shadow and requires a matching live observer for the current ready session.
 
 The MAVLink path uses the ordered, reliable `txing.mavlink.v1` data channel,
 one complete MAVLink 2 frame per binary message and the common JSON lease
-operations. The simulator owns lease arbitration and the loopback write
+operations. The native sender uses the [shared SCTP timer](contracts/board-mavlink.md#sctp-recovery)
+to recover missing packets within each peer connection. The simulator owns lease arbitration and the loopback write
 gate inside the media worker. Viewers start read-only.
 The browser enables flight commands with fresh telemetry and decoded video.
 An explicit [Office takeover](components/office.md#operator-takeover) sends
