@@ -2,13 +2,13 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { AuthTokens } from './auth'
 import { useAgentCapabilityActive, type AgentCapabilityStatus } from './agent-shadow-status'
 import {
-  AgentConversationSession,
   maxConversationTextBytes,
   openAgentConversationPeer,
   type AgentConversationRun,
   type ConversationState,
   type ConversationTurn,
 } from './agent-conversation'
+import { AgentChatRecovery } from './agent-chat-recovery'
 import { evidenceSummary } from './agent-evidence'
 import { agentAvailabilityTransition, agentUnavailableReason, type AgentAvailability, type AgentShadowReadStatus } from './agent-availability-log'
 import type { AppNotificationInput } from './app-notifications'
@@ -29,6 +29,7 @@ export function AgentChat({ thingId, agentStatus, agentShadowStatus = 'ready', s
   log?: (entry: AppNotificationInput) => void
 }) {
   const visible = useAgentCapabilityActive(agentStatus, sparkplugShadow, sparkplugReady)
+  const [recovery] = useState(() => new AgentChatRecovery())
   const previousAvailability = useRef<AgentAvailability | null>(null)
   useEffect(() => {
     const now = Date.now()
@@ -42,7 +43,7 @@ export function AgentChat({ thingId, agentStatus, agentShadowStatus = 'ready', s
   }, [thingId, visible, agentStatus, agentShadowStatus, sparkplugShadow, sparkplugReady, log])
   if (!visible || !agentStatus.active || !discoveredRun) return null
   return <ConversationPanel key={discoveredRun.runId} run={discoveredRun}
-    shadowVideo={agentStatus.liveVideoConnected === true} tokens={tokens} />
+    recovery={recovery} shadowVideo={agentStatus.liveVideoConnected === true} tokens={tokens} />
 }
 
 export function AgentReply({ reply, evidence = [] }: Pick<ConversationTurn, 'reply' | 'evidence'>) {
@@ -56,15 +57,16 @@ export function AgentReply({ reply, evidence = [] }: Pick<ConversationTurn, 'rep
   </>
 }
 
-function ConversationPanel({ run, shadowVideo, tokens }: {
+function ConversationPanel({ run, recovery, shadowVideo, tokens }: {
   run: AgentConversationRun
+  recovery: AgentChatRecovery
   shadowVideo: boolean
   tokens: () => Promise<AuthTokens>
 }) {
   const [view, setView] = useState<ConversationState | null>(null)
   const [draft, setDraft] = useState('')
   const [attempt, setAttempt] = useState(0)
-  const connection = useRef<AgentConversationSession | null>(null)
+  const connection = useRef<ReturnType<AgentChatRecovery['connect']> | null>(null)
   const transcript = useRef<HTMLOListElement>(null)
   const sessionEvents = useSessionEvents()
   const { thingId, runId, deadlineMs, requireLive } = run
@@ -77,22 +79,23 @@ function ConversationPanel({ run, shadowVideo, tokens }: {
     queueMicrotask(() => {
       if (cancelled) return
       let previous: ConversationState | null = null
-      const session = new AgentConversationSession({ thingId, runId, deadlineMs, requireLive }, tokens, (next) => {
+      const update = (next: ConversationState, recovering: boolean) => {
         for (const entry of conversationEvents(previous, next)) {
           if (entry.once) sessionEvents.event(entry.topic, entry.message, entry.error ? 'error' : 'neutral')
           else sessionEvents.transition(entry.topic, entry.state, entry.message, 'neutral', true)
         }
         previous = next
-        setView(next)
-      }, (timeout) => sessionEvents.event('agent-chat-timeout', timeout === 'activation' ?
-        'Agent activation deadline reached' : `Agent chat ${timeout} timed out`, timeout === 'activation' ? 'neutral' : 'error'))
-      connection.current = session
-      session.start(openAgentConversationPeer(thingId, tokens))
+        setView(recovering ? { ...next, phase: 'connecting', detail: 'Reconnecting…', liveEnded: true } : next)
+      }
+      connection.current = recovery.connect({ thingId, runId, deadlineMs, requireLive },
+        tokens, openAgentConversationPeer(thingId, tokens), update,
+        (timeout) => sessionEvents.event('agent-chat-timeout', timeout === 'activation' ?
+          'Agent activation deadline reached' : `Agent chat ${timeout} timed out`, timeout === 'activation' ? 'neutral' : 'error'))
     })
 
     const end = () => {
       cancelled = true
-      connection.current?.end('Connection ended.')
+      connection.current?.end()
       connection.current = null
     }
     window.addEventListener('pagehide', end)
@@ -100,7 +103,7 @@ function ConversationPanel({ run, shadowVideo, tokens }: {
       window.removeEventListener('pagehide', end)
       end()
     }
-  }, [thingId, runId, deadlineMs, requireLive, tokens, attempt, sessionEvents])
+  }, [thingId, runId, deadlineMs, requireLive, tokens, attempt, sessionEvents, recovery])
 
   useEffect(() => {
     if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight

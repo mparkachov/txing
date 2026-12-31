@@ -10,6 +10,8 @@ At REDCON-1 the device can send its camera stream directly to GPT-Live. The agen
 
 At REDCON-2 the same conversation can use telemetry while video is paused. The model cannot use an earlier image as evidence of the current view. Device type determines the delegation model and available tools. TBot chat observes status. The virtual quad can also accept simulated flight requests when it has control.
 
+Only one Office window can chat with the agent at a time. After a brief network interruption, the connected window tries to rejoin the same run. It leaves another window's active conversation in place and never resends an interrupted command. [Office chat recovery](https://github.com/mparkachov/txing/blob/main/docs/components/office.md#agent-chat)
+
 ## What `capability.agent` tells Office
 
 The metric tells Office whether the device is ready for an agent to operate. To find out whether a particular agent is running or can take control, follow the evidence for that assignment.

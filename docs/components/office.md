@@ -126,9 +126,15 @@ shows additional readings and warnings below the reply and omits standalone
 tool labels. Check the reported evidence against the device before acting
 on an answer.
 
-**Busy** means another Office conversation holds the slot. Use **Retry**
-after that conversation ends or after a connection failure. When the connection
-ends, Office marks unanswered messages **Interrupted**.
+One Office window can chat with an agent at a time. If the connection drops,
+the previously connected window shows **Reconnecting…** while it retries
+the same run. This also works when a brief loss of device status hides the
+panel and it reappears. Another window that already has chat keeps it.
+If you see **Busy**, use **Retry** after the other conversation ends.
+
+Office marks unanswered messages **Interrupted** and never resends them.
+Check the device state before repeating a command. After reconnection,
+Send waits for fresh status from the new connection.
 The panel hides and disconnects when the Agent
 badge goes gray. The transcript scrolls within the panel and stays in memory
 for the current conversation. Session Log records changes between available

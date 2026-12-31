@@ -115,6 +115,21 @@ token and supported features. The agent verifies the signature, user pool,
 client and expiry and binds the subject to the peer. One conversation can
 receive `ready`. Other viewers see `busy` and retain their own device peers.
 
+After a transport loss, only an Office window previously admitted to that
+device and run schedules automatic retries. Its device view retains the
+retry deadline and attempt count in memory across temporary panel removal.
+While the panel is unavailable, no retry runs. A new panel opens normally
+when availability returns. A transient transport failure or `busy` during
+recovery allows up to six additional attempts with delays of 2, 4, 8, 10,
+10 and 10 seconds. No retry starts after one minute or the activation
+deadline, whichever comes first.
+
+Each attempt opens a new peer and authenticates normally. The agent must
+release the previous peer before admitting a replacement. A second window
+that receives `busy` on its first join waits for manual Retry. Recovery stops
+on authentication rejection or a mismatched run. A new connection starts
+with no pending turns, parameter grants or Live evidence.
+
 An admitted client sends `message` with a monotonically increasing `id` and
 nonblank `text`. The agent serializes turns, waits for the current tool
 configuration and correlates the delegation, completion and evidence with

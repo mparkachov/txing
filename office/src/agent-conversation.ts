@@ -11,6 +11,7 @@ export type ParameterQueryStatus = 'disabled' | 'ready' | 'telemetry_unavailable
 export type ConversationTimeout = 'handshake' | 'reply' | 'parameter setting' | 'activation'
 export type ConversationState = {
   phase: 'connecting' | 'ready' | 'busy' | 'ended'
+  transportLost?: boolean
   detail: string
   turns: readonly ConversationTurn[]
   parameterQueries: { supported: boolean; enabled: boolean; pending: boolean; status: ParameterQueryStatus; detail: string }
@@ -122,11 +123,13 @@ export class AgentConversationSession {
       return
     }
     this.runTimeout = setTimeout(() => this.end('Agent run ended.'), this.run.deadlineMs - Date.now())
-    this.connectTimeout = setTimeout(() => { this.onTimeout('handshake'); this.end(unavailable) }, 28_000)
-    void open((channel) => this.bind(channel), this.lifetime.signal, () => this.end(
-      this.state.phase === 'connecting' ? unavailable : 'Connection ended.',
-    ))
-      .catch(() => this.end(unavailable))
+    this.connectTimeout = setTimeout(() => { this.onTimeout('handshake'); this.transportLost() }, 28_000)
+    void open((channel) => this.bind(channel), this.lifetime.signal, () => this.transportLost())
+      .catch(() => this.transportLost())
+  }
+
+  private transportLost(): void {
+    this.end(this.state.phase === 'connecting' ? unavailable : 'Connection ended.', 'transport')
   }
 
   private bind(channel: RTCDataChannel): void {
@@ -138,10 +141,8 @@ export class AgentConversationSession {
     channel.addEventListener('message', (event) => {
       if (typeof event.data === 'string') this.receive(event.data)
     })
-    channel.addEventListener('close', () => this.end(
-      this.state.phase === 'connecting' ? unavailable : 'Connection ended.',
-    ))
-    channel.addEventListener('error', () => this.end('Connection ended.'))
+    channel.addEventListener('close', () => this.transportLost())
+    channel.addEventListener('error', () => this.transportLost())
   }
 
   private receive(raw: string): void {
@@ -168,7 +169,7 @@ export class AgentConversationSession {
             return
           }
           this.credentialsSent = this.send({ type: 'auth', token: accessToken, features: ['parameter_queries_v1', 'telemetry_v1', ...liveFeatures] })
-          if (!this.credentialsSent) this.end(unavailable)
+          if (!this.credentialsSent) this.transportLost()
         }).catch(() => this.end('Sign in again to chat.'))
       } else if (this.credentialsSent && message?.type === 'ready' &&
                  Array.isArray(message.features) && message.features.includes('text')) {
@@ -250,7 +251,7 @@ export class AgentConversationSession {
     if (Date.now() >= this.run.deadlineMs) { this.end('Agent run ended.'); return false }
     const request = { id: this.nextParameterRequest++, enabled }
     if (!this.send({ type: 'parameter_queries', ...request })) {
-      this.end('The parameter query setting could not be sent.')
+      this.end('The parameter query setting could not be sent.', 'transport')
       return false
     }
     this.pendingParameterRequest = request
@@ -273,7 +274,7 @@ export class AgentConversationSession {
     const id = this.nextTurn++
     const scope = presentation ? { telemetryOnly: presentation.telemetryOnly } : {}
     if (!this.send({ type: 'message', id, text, ...scope })) {
-      this.end('The message could not be sent.')
+      this.end('The message could not be sent.', 'transport')
       return false
     }
     this.set({ ...this.state, turns: [...this.state.turns.slice(-99), { id, text, status: 'pending' }] })
@@ -289,7 +290,7 @@ export class AgentConversationSession {
     } catch { return false }
   }
 
-  end(detail: string, phase: 'ended' | 'busy' = 'ended'): void {
+  end(detail: string, reason?: 'busy' | 'transport'): void {
     if (this.lifetime.signal.aborted) return
     if (detail === 'Agent run ended.' && Date.now() >= this.run.deadlineMs) this.onTimeout('activation')
     this.send({ type: 'close' })
@@ -301,7 +302,8 @@ export class AgentConversationSession {
     clearTimeout(this.parameterTimeout)
     clearTimeout(this.liveTimeout)
     this.pendingParameterRequest = undefined
-    this.set({ phase, detail, telemetry: false, ...(this.state.live ? { liveEnded: true } : {}),
+    this.set({ phase: reason === 'busy' ? 'busy' : 'ended', detail, transportLost: reason === 'transport',
+      telemetry: false, ...(this.state.live ? { liveEnded: true } : {}),
       turns: this.state.turns.map((turn) => turn.status === 'pending'
       ? { ...turn, status: 'interrupted' } : turn),
       parameterQueries: { supported: false, enabled: false, pending: false, status: 'disabled', detail: '' } })
