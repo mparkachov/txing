@@ -86,7 +86,7 @@ class Scenario {
 
 constexpr auto acquire = R"({"type":"control.activate","requestId":"a","actor":"Office","takeover":false})";
 constexpr auto take = R"({"type":"control.activate","requestId":"t","actor":"Office","takeover":true})";
-constexpr auto agent = R"({"type":"control.activate","requestId":"m","actor":"MCP qualification","takeover":false})";
+constexpr auto agent = R"({"type":"control.activate","requestId":"m","actor":"Agent","takeover":false})";
 constexpr auto renew = R"({"type":"control.renew_active","requestId":"n","epoch":1})";
 constexpr auto release = R"({"type":"control.release_active","requestId":"r","epoch":1})";
 

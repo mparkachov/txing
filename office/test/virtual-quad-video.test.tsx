@@ -25,7 +25,7 @@ test.each([[false], [true]])('virtual quad keeps Debug and MAVLink on the video 
 })
 
 test.each([
-  { owner: 'MCP qualification', label: 'Control held by Agent' },
+  { owner: 'Agent', label: 'Control held by Agent' },
   { owner: 'agent-parameter-query', label: 'Control held by Agent' },
   { owner: 'MCP operator', label: 'Control held by MCP operator' },
   { owner: 'QGroundControl', label: 'Control held by QGroundControl' },

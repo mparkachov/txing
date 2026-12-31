@@ -154,7 +154,7 @@ describe('Session Log transition tracking', () => {
   test('distinguishes the agent from another controller without logging MAVLink actor names', () => {
     const entries: AppNotificationInput[] = []
     const tracker = new SessionEventTracker('quad', (entry) => entries.push(entry))
-    for (const owner of [null, 'MCP qualification', 'agent-parameter-query', 'private owner', null]) {
+    for (const owner of [null, 'Agent', 'agent-parameter-query', 'private owner', null]) {
       recordMavlinkTransitions((...args) => tracker.transition(...args), {
         linkStatus: 'live', held: false, owner, gamepadStatus: 'Gamepad connected',
       })

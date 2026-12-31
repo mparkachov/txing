@@ -231,7 +231,7 @@ test('an arm rejection is shown with the autopilot reason and prevents takeoff',
   }
 })
 
-test.each(['Test pilot', 'MCP qualification', 'another pilot', 'QGroundControl'])(
+test.each(['Test pilot', 'Agent', 'another pilot', 'QGroundControl'])(
   'only an explicit operator action takes control from %s', async (occupiedBy) => {
     const { flight, text, binary } = fixture({ occupiedBy })
     try {
@@ -252,7 +252,7 @@ test.each(['Test pilot', 'MCP qualification', 'another pilot', 'QGroundControl']
 )
 
 test('a takeover still requires fresh camera input and is never replayed on recovery', async () => {
-  const { flight, text, binary, loseCamera, recoverCamera } = fixture({ occupiedBy: 'MCP qualification' })
+  const { flight, text, binary, loseCamera, recoverCamera } = fixture({ occupiedBy: 'Agent' })
   try {
     await flush()
     loseCamera()
