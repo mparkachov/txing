@@ -24,8 +24,15 @@ type Position = {
 }
 type FlightCommand = 'Taking off' | 'Landing'
 
-const modes: Record<number, string> = { 0: 'Stabilize', 4: 'Guided', 9: 'Land' }
-const decodeMode = (mode: number): string => modes[mode] ?? `Mode ${mode}`
+// Match the pinned pymavlink Copter modes used by the agent. Code 12 is reserved.
+const modes: Record<number, string> = {
+  0: 'Stabilize', 1: 'Acro', 2: 'Alt Hold', 3: 'Auto', 4: 'Guided', 5: 'Loiter',
+  6: 'RTL', 7: 'Circle', 8: 'Position', 9: 'Land', 10: 'OF Loiter', 11: 'Drift',
+  13: 'Sport', 14: 'Flip', 15: 'AutoTune', 16: 'PosHold', 17: 'Brake', 18: 'Throw',
+  19: 'Avoid ADSB', 20: 'Guided NoGPS', 21: 'Smart RTL', 22: 'FlowHold', 23: 'Follow',
+  24: 'ZigZag', 25: 'SystemID', 26: 'Autorotate', 27: 'Auto RTL', 28: 'Turtle', 29: 'Rate Acro',
+}
+const decodeMode = (mode: number): string => modes[mode] ?? String(mode)
 const textDecoder = new TextDecoder()
 
 const pad = (payload: Uint8Array, size: number): DataView => {

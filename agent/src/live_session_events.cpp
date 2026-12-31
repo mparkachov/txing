@@ -563,6 +563,8 @@ void Evidence::consume(const std::string& raw, Time now) {
                 failure = "unexpected_tool_request";
             } else if (item_type == "message" &&
                        string(item, "role") == "assistant") {
+                // Once the turn has tool results, Office uses only the verified transcript.
+                if (!simulator_results.empty() || backend_answer_overflow) return;
                 const auto content = member(item, "content");
                 if (!content.IsListType()) return;
                 const auto parts = content.AsArray();
@@ -570,7 +572,14 @@ void Evidence::consume(const std::string& raw, Time now) {
                     const auto part = parts[index];
                     if (string(part, "type") != "output_text") continue;
                     const auto text = string(part, "text");
-                    if (backend_answer.size() + text.size() > 1024) { failure = "visual_answer_too_long"; return; }
+                    if (backend_answer.size() + text.size() > 1024) {
+                        // Simulator commentary can precede the first tool. Discard it
+                        // now and reject the turn if it still needs prose at completion.
+                        backend_answer.clear();
+                        backend_answer_overflow = true;
+                        if (!simulator_tools || passive_turn) failure = "visual_answer_too_long";
+                        return;
+                    }
                     backend_answer += text;
                 }
             }
@@ -578,6 +587,10 @@ void Evidence::consume(const std::string& raw, Time now) {
             const auto response = member(nested, "response");
             if (!expected_model(backend, string(response, "model"))) {
                 failure = "live_model_mismatch";
+                return;
+            }
+            if (backend_answer_overflow && simulator_results.empty()) {
+                failure = "visual_answer_too_long";
                 return;
             }
             if ((!response_id.empty() && string(response, "id") != response_id) ||

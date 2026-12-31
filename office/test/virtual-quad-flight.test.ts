@@ -1,5 +1,9 @@
 import { centeredSticks } from '../src/mavlink-controller-input'
 import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import MavlinkDebugPanel from '../src/MavlinkDebugPanel'
+import { recordMavlinkTransitions } from '../src/mavlink-transition-events'
 import { quadViewerExpired, readQuadMavlinkStatus } from '../../devices/virtual-quad/web/virtual-quad-media-status'
 import { VirtualQuadFlight, readQuadPosition } from '../../devices/virtual-quad/web/virtual-quad-flight'
 import { buildMavlinkFrame, parseMavlinkFrame, type MavlinkFrame } from '../src/mavlink-wire'
@@ -89,11 +93,40 @@ function fixture({ denyArm = false, occupiedBy }: { denyArm?: boolean; occupiedB
     loseCamera: () => { cameraAt = -Infinity },
     recoverCamera: () => { cameraAt = performance.now() },
     blockSend: () => { canSend = false },
+    reportMode: (customMode: number) => {
+      mode = customMode
+      telemetry(1, 0)
+    },
     altitude: (millimeters: number) => telemetry(2, millimeters),
   }
 }
 
 const fields = (frame: MavlinkFrame) => new DataView(frame.payload.buffer, frame.payload.byteOffset, frame.payload.byteLength)
+
+test('Copter heartbeat modes have a single prefix in the debug panel and Session Log', () => {
+  const { flight, reportMode, binary } = fixture()
+  try {
+    for (const [mode, label] of [
+      [0, 'Stabilize'], [4, 'Guided'], [6, 'RTL'], [9, 'Land'], [21, 'Smart RTL'],
+      [29, 'Rate Acro'], [12, '12'], [99, '99'],
+    ] as const) {
+      reportMode(mode)
+      const state = flight.view()
+      const markup = renderToStaticMarkup(createElement(MavlinkDebugPanel, {
+        vehicleName: 'Virtual quadcopter', connection: 'MAVLink live', owner: 'No active controller', flight: state,
+      }))
+      expect(markup).toContain(`Disarmed · Mode ${label}</p>`)
+      const events: string[] = []
+      recordMavlinkTransitions((key, _, message) => {
+        if (key === 'mavlink-mode') events.push(message)
+      }, { ...state, linkStatus: 'live', gamepadStatus: '' })
+      expect(events).toEqual([`Vehicle mode ${label}`])
+    }
+    expect(binary).toHaveLength(0)
+  } finally {
+    flight.close()
+  }
+})
 
 test('only the stalled video viewer expires, and a replacement needs its own frames', () => {
   expect(quadViewerExpired(29_999, 0, -Infinity)).toBe(false)

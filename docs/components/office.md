@@ -253,6 +253,12 @@ for connection, control ownership, and telemetry details. **Control held by Agen
 means the agent holds the MAVLink lease for a tool call or parameter lookup.
 The video overlay and Session Log use the same **Agent** label.
 
+For the virtual quad, the panel and Session Log show the Copter flight
+mode from the latest heartbeat. For example, mode 6 appears as **RTL**
+(Return to Launch). Unknown modes retain their numeric code. Check
+**Landed** and **Disarmed** separately. These fields do not verify
+where the quad landed.
+
 ### Troubleshooting a disconnect
 
 Check the Session Log for the first affected peer and the active run.

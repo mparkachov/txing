@@ -573,7 +573,7 @@ void hosted_automatic_verification(bool rover) {
             !provider->closes && provider->questions == 5 && camera.status().turn == 2,
             "recovery did not preserve the media session or leaked an internal turn");
     const auto verified = camera.status().verified_at;
-    const auto read = [&](std::string question, const char* expected, std::string item) {
+    const auto read = [&](std::string question, const char* expected, const std::vector<std::string>& items) {
         const auto n = provider->questions + 1;
         const auto id = std::to_string(n);
         auto reply = std::async(std::launch::async, [&] {
@@ -583,9 +583,13 @@ void hosted_automatic_verification(bool rover) {
         const auto choice = provider->choice.View();
         require(provider->label == "virtual_quad_simulator" && provider->endpoint == "https://fixture/mcp/simulator" &&
                 provider->headers.View().GetString("X-Txing-Turn") == id.c_str(), "operator read reused the startup catalog");
-        require(choice.IsObject() && choice.GetString("type") == "mcp" &&
-                choice.GetString("server_label") == provider->label.c_str() && choice.GetString("name") == expected,
-                "explicit read allowed a status substitution");
+        if (expected) {
+            require(choice.IsObject() && choice.GetString("type") == "mcp" &&
+                    choice.GetString("server_label") == provider->label.c_str() && choice.GetString("name") == expected,
+                    "explicit read allowed a status substitution");
+        } else {
+            require(choice.IsString() && choice.AsString() == "required", "mixed read lost the catalog");
+        }
         provider->emit(R"({"type":"session.updated","session":{"id":"live_fixture","status":"active"},"client_event_id":"office_camera_)" +
                        id + R"(_tools"})");
         tick(10ms);
@@ -594,9 +598,10 @@ void hosted_automatic_verification(bool rover) {
         provider->emit(R"({"type":"session.delegation.created","client_event_id":"office_camera_)" + id +
             R"(","delegation":{"id":"d)" + id + R"(","target":"responses","response_id":"r"}})");
         const auto event = R"({"type":"response.event","delegation_id":"d)" + id + R"(","event":)";
-        if (item.empty()) provider->emit(event + R"({"type":"response.mcp_call.failed"}})");
+        if (items.empty()) provider->emit(event + R"({"type":"response.mcp_call.failed"}})");
         else {
-            provider->emit(event + R"({"type":"response.output_item.done","item":)" + item + "}}");
+            for (const auto& item : items)
+                provider->emit(event + R"({"type":"response.output_item.done","item":)" + item + "}}");
             provider->emit(event + R"({"type":"response.completed","response":{"status":"completed","id":"r","model":"gpt-6-luna"}}})");
         }
         tick(10ms);
@@ -612,21 +617,50 @@ void hosted_automatic_verification(bool rover) {
     failed(read("Read the parameter TXING_NO_PARAM using get_param exactly once. Report the result without retrying or changing anything.",
                 "get_param", {}));
     const auto capture = read("Call capture_camera exactly once and report its result. Do not use any other tool.", "capture_camera",
-        R"({"type":"mcp_call","server_label":"virtual_quad_simulator","name":"capture_camera","status":"completed","output":"no camera configured"})").get();
+        {R"({"type":"mcp_call","server_label":"virtual_quad_simulator","name":"capture_camera","status":"completed","output":"no camera configured"})"}).get();
     require(capture.text == "capture_camera — no camera configured", "camera tool output replaced with a visual answer");
     const auto parameter = R"({"type":"mcp_call","server_label":"virtual_quad_simulator","name":"get_param","status":"completed","output":"FENCE_ENABLE = 0"})";
-    failed(read("Read FENCE_ENABLE", "get_param", simulator_status));
-    failed(read("Read FENCE_RADIUS", "get_param", parameter));
-    require(read("Read FENCE_ENABLE and report its value.", "get_param", parameter).get().text == "get_param — FENCE_ENABLE = 0",
+    failed(read("Read FENCE_ENABLE", "get_param", {simulator_status}));
+    failed(read("Read FENCE_RADIUS", "get_param", {parameter}));
+    require(read("Read FENCE_ENABLE and report its value.", "get_param", {parameter}).get().text == "get_param — FENCE_ENABLE = 0",
             "parameter read lost the actual MCP result");
+
+    const auto message = [](const std::string& text) {
+        return R"({"type":"message","role":"assistant","content":[{"type":"output_text","text":")" + text + R"("}]})";
+    };
+    const auto describe = [](const std::string& text) {
+        return R"({"type":"mcp_call","server_label":"virtual_quad_simulator","name":"describe_vehicle","status":"completed","output":")" + text + R"("})";
+    };
+    const auto vehicle = describe("Quadrotor");
+    const auto armable = R"({"type":"mcp_call","server_label":"virtual_quad_simulator","name":"check_armable","status":"completed","output":"ready to arm"})";
+    const auto verbose = message(std::string(1022, 'x') + "—"); // 1,025 UTF-8 bytes
+    const auto preflight = "Call describe_vehicle, check_armable and get_status";
+    for (const auto& items : std::vector<std::vector<std::string>>{
+             {vehicle, armable, simulator_status, verbose},
+             {message(std::string(512, 'x')), message(std::string(513, 'y')), vehicle, armable, simulator_status}}) {
+        const auto answer = read(preflight, nullptr, items).get();
+        require(answer.text == "describe_vehicle — Quadrotor\ncheck_armable — ready to arm\nget_status — disarmed, mode STABILIZE" &&
+                answer.evidence.size() == 3, "unused model prose invalidated the verified preflight results");
+    }
+    const std::string scene = "Landmark A copper tower. Armed no. Mode STABILIZE.";
+    const auto at_limit = message(scene + std::string(1024 - scene.size(), ' '));
+    require(read("What does the camera show?", nullptr, {simulator_status, at_limit}).get().text.find("copper tower") != std::string::npos,
+            "visual answer at the byte limit was rejected");
+    failed(read("What does the camera show?", nullptr, {simulator_status, at_limit, message(" ")}));
+    failed(read(preflight, nullptr, {verbose, vehicle, R"({"type":"mcp_call","name":"check_armable","error":"failed"})"}));
+    const auto room = 4096 - std::string("describe_vehicle — ").size();
+    require(read("Call describe_vehicle", "describe_vehicle", {describe(std::string(room, 'v')), verbose}).get().text.size() == 4096,
+            "tool transcript at the byte limit was rejected");
+    failed(read("Call describe_vehicle", "describe_vehicle", {describe(std::string(room + 1, 'v'))}));
+    const auto recovery = provider->questions + 1;
     service = false;
     tick(10ms);
     service = true;
-    dispatch(11);
+    dispatch(recovery);
     require(provider->label == "txing_telemetry" && provider->choice.View().IsString() &&
             provider->choice.View().AsString() == "required", "recovery retained the previous named choice");
-    complete(11);
-    require(camera.status().verified_at && provider->questions == 11 && provider->exchanges == 1,
+    complete(recovery);
+    require(camera.status().verified_at && provider->questions == recovery && provider->exchanges == 1,
             "passive recovery failed after simulator reads");
     camera.tick(now, {});
     require(!camera.status().verified_at, "run teardown retained proof");

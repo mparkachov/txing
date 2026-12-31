@@ -93,6 +93,7 @@ private:
     std::deque<std::string> recent_events;
     std::unordered_set<std::string> retired_delegations;
     std::string backend_answer;
+    bool backend_answer_overflow = false;
     bool armed = false;
 };
 }

@@ -124,6 +124,14 @@ model. Tokens, turn IDs and authorizations from an old viewer cannot grant
 a new viewer access. Closing the conversation ends its pending work.
 [Office behavior](components/office.md#agent-chat)
 
+For scene and status answers, the agent verifies up to 1,024 UTF-8 bytes
+of model text against the required evidence. When a simulator turn includes
+a verified tool other than `get_status`, the agent builds the reply from
+the ordered tool results alone. Model commentary before or after a call
+does not count toward the 4,096-byte transcript limit. The limit includes
+tool names and separators. An oversized transcript fails the turn without
+returning a partial result or repeating a command.
+
 ## Tools and control
 
 The delegated model calls the packaged MCP server through MicroVM HTTPS.
