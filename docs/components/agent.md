@@ -331,7 +331,12 @@ runtime's connection, video, control and error samples. [Agent shadow contract](
 
 The [Witness shutdown watch](witness.md#agent-shutdown-watch) independently
 checks the specific run after its first recorded stop or deadline. The
-controller owns launch and agent-shadow publication. A drained REDCON 4
+controller owns launch and agent-shadow publication. It retains
+[verified shutdown evidence](../contracts/agent-shadow.md#verified-shutdown)
+even when Witness initiated termination. For diagnosis, match the controller's
+`agent_shutdown_verified` log entry to the activation and run in the shadow.
+Roll out the controller before relying on Office's shutdown indication.
+Earlier stopped assignments cannot supply a historical AWS receipt. A drained REDCON 4
 device waits for its next lifecycle event without recurring agent work.
 [Event-driven design](../cloud-agent-event-driven-architecture.md)
 

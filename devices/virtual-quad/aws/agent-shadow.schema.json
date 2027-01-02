@@ -75,6 +75,21 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 2048
+                },
+                "lastRunId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "pendingCleanup": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "uniqueItems": true,
+                  "minItems": 1
                 }
               },
               "description": "Controller reconciliation state; launch request contains no credentials or authentication tokens."
@@ -244,6 +259,91 @@
             "lastError": {
               "$ref": "#/$defs/error",
               "description": "Controller/lifecycle error. Independent runtime errors stay in their own fields."
+            },
+            "lastShutdown": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Last controller-confirmed terminal run. AWS terminatedAtMs uses Unix milliseconds. Other times use UTC epoch seconds.",
+              "required": [
+                "activationId",
+                "runId",
+                "reason",
+                "outcome",
+                "verifiedAt"
+              ],
+              "properties": {
+                "activationId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "runId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "microvmId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "requestedAt": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "terminatedAtMs": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "verifiedAt": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "reason": {
+                  "enum": [
+                    "device_inactive",
+                    "activation_expired",
+                    "activation_replaced",
+                    "controller_stop",
+                    "host_terminated",
+                    "hosting_cutoff"
+                  ]
+                },
+                "outcome": {
+                  "enum": [
+                    "terminated",
+                    "absence_verified"
+                  ]
+                }
+              },
+              "if": {
+                "properties": {
+                  "outcome": {
+                    "const": "terminated"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "microvmId"
+                ],
+                "properties": {
+                  "reason": {
+                    "not": {
+                      "const": "hosting_cutoff"
+                    }
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "microvmId": false,
+                  "terminatedAtMs": false,
+                  "reason": {
+                    "const": "hosting_cutoff"
+                  }
+                }
+              }
             }
           },
           "allOf": [
@@ -502,7 +602,7 @@
             "live",
             "verifying",
             "mcp_failed",
-          "verification_failed",
+            "verification_failed",
             null
           ]
         },

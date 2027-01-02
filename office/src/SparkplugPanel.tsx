@@ -1,6 +1,8 @@
 import { describeRedcon, getTxingRedconToneClass } from './sparkplug-model'
+import { displayRedcon, type ShutdownStatus } from './agent-shutdown'
 
 type SparkplugPanelProps = {
+  shutdown?: ShutdownStatus
   sparkplugRedcon: number | null
   targetRedcon: number | null
   isInteractive: boolean
@@ -21,6 +23,7 @@ function SparkplugRedconControl({
   onSelect,
   pendingRedcon,
   redcon,
+  verifiedShutdown,
   commandableRedconLevels,
 }: {
   isInteractive: boolean
@@ -29,6 +32,7 @@ function SparkplugRedconControl({
   onSelect: (redcon: RedconLevel) => void
   pendingRedcon: number | null
   redcon: number | null
+  verifiedShutdown?: string
   commandableRedconLevels: readonly RedconLevel[]
 }) {
   const commandableLevels = new Set(commandableRedconLevels)
@@ -42,6 +46,8 @@ function SparkplugRedconControl({
         const isActive = redcon === level
         const isCommandable = commandableLevels.has(level)
         const isTargetPending = pendingRedcon === level && pendingRedcon !== redcon
+        const description = level === 4 && verifiedShutdown
+          ? `${describeRedcon(level)} · ${verifiedShutdown}` : describeRedcon(level)
         const isDisabled =
           !isInteractive ||
           !isCommandable ||
@@ -63,11 +69,11 @@ function SparkplugRedconControl({
                 } ${isTargetPending ? 'sparkplug-redcon-button-pending' : ''}`}
                 aria-label={
                   isInteractive && isCommandable
-                    ? `Set ${describeRedcon(level)}`
-                    : describeRedcon(level)
+                    ? `Set ${description}`
+                    : description
                 }
                 aria-pressed={isActive}
-                title={describeRedcon(level)}
+                title={description}
                 disabled={isDisabled}
                 onClick={() => {
                   onSelect(level)
@@ -88,6 +94,7 @@ function SparkplugRedconControl({
 
 function SparkplugPanel({
   sparkplugRedcon,
+  shutdown,
   targetRedcon,
   isInteractive,
   isRedconCommandDisabled,
@@ -95,8 +102,8 @@ function SparkplugPanel({
   commandableRedconLevels,
   onRedconSelect,
 }: SparkplugPanelProps) {
-  const rowRedcon = sparkplugRedcon
-  const isPending = targetRedcon !== null && targetRedcon !== rowRedcon
+  const rowRedcon = displayRedcon(sparkplugRedcon, shutdown)
+  const isPending = targetRedcon !== null && targetRedcon !== sparkplugRedcon
 
   return (
     <section className="sparkplug-strip" aria-label="Sparkplug status">
@@ -108,12 +115,15 @@ function SparkplugPanel({
           isInteractive={isInteractive}
           isPending={isRedconCommandDisabled || isPending}
           isSleepCommandDisabled={isRedconSleepCommandDisabled}
+          verifiedShutdown={shutdown?.state === 'verified' ? shutdown.label : undefined}
           onSelect={onRedconSelect}
           pendingRedcon={isPending ? targetRedcon : null}
           redcon={rowRedcon}
           commandableRedconLevels={commandableRedconLevels}
         />
       </div>
+      {shutdown && shutdown.state !== 'verified' &&
+        <span className="shutdown-status" role="status" data-state={shutdown.state}>{shutdown.label}</span>}
     </section>
   )
 }

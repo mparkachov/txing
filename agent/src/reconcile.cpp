@@ -105,6 +105,7 @@ ReconcileResult reconcile(ReconcileBackend& io, std::int64_t now, const std::str
         // The next conditional write revokes its assignment; late results
         // and any leftover compute are handled as unassigned/orphaned VMs.
         io.arm_fenced_cleanup(*snapshot.state.run, decision_time);
+        snapshot.pending_cleanup.push_back(snapshot.state.run->run_id);
         snapshot.state.run.reset();
         snapshot.stop_requested_at = 0;
     }
@@ -161,17 +162,25 @@ ReconcileResult reconcile(ReconcileBackend& io, std::int64_t now, const std::str
     const auto host = io.get(saved_run.microvm_id);
     if (host.id != saved_run.microvm_id) throw std::runtime_error("MicroVM lookup returned wrong identity");
     if (host.state == "TERMINATED") {
-        snapshot.state.run->phase = RunPhase::stopping;
-        if (!confirm_run_stopped(snapshot.state, saved_run.run_id, saved_run.microvm_id))
-            throw std::logic_error("could not clear terminal run");
         // The earlier write advanced the version. Resample and compare before
         // clearing so a late terminal response cannot erase a replacement.
         auto latest = io.read();
         if (!latest.state.run || latest.state.run->run_id != saved_run.run_id ||
+            latest.state.run->activation_id != saved_run.activation_id ||
             latest.state.run->microvm_id != saved_run.microvm_id) return ReconcileResult::again;
+        const auto verified = current_time();
+        const auto& activation = latest.state.activation;
+        const auto reason = !activation.activation || activation.activation->id != saved_run.activation_id
+            ? "activation_replaced" : !activation.active ? "device_inactive"
+            : verified >= activation.activation->deadline ? "activation_expired"
+            : latest.stop_requested_at ? "controller_stop" : "host_terminated";
         latest.state.run->phase = RunPhase::stopping;
-        confirm_run_stopped(latest.state, saved_run.run_id, saved_run.microvm_id);
-        if (!io.save(latest, now, latest.verified_at)) return ReconcileResult::conflict;
+        if (!confirm_run_stopped(latest.state, saved_run.run_id, saved_run.microvm_id))
+            throw std::logic_error("could not clear terminal run");
+        latest.completed_shutdown = ShutdownEvidence{saved_run.activation_id, saved_run.run_id,
+            saved_run.microvm_id, reason, latest.stop_requested_at, host.terminated_at_ms, verified};
+        latest.stop_requested_at = 0;
+        if (!io.save(latest, verified, latest.verified_at)) return ReconcileResult::conflict;
         io.run_finished(saved_run);
         return ReconcileResult::again;
     }

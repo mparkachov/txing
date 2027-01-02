@@ -9,6 +9,7 @@ import {
   type ConversationTurn,
 } from './agent-conversation'
 import { AgentChatRecovery } from './agent-chat-recovery'
+import { watchAgentChatFocus } from './agent-chat-focus'
 import { evidenceSummary } from './agent-evidence'
 import { agentAvailabilityTransition, agentUnavailableReason, type AgentAvailability, type AgentShadowReadStatus } from './agent-availability-log'
 import type { AppNotificationInput } from './app-notifications'
@@ -68,6 +69,7 @@ function ConversationPanel({ run, recovery, shadowVideo, tokens }: {
   const [attempt, setAttempt] = useState(0)
   const connection = useRef<ReturnType<AgentChatRecovery['connect']> | null>(null)
   const transcript = useRef<HTMLOListElement>(null)
+  const messageInput = useRef<HTMLInputElement>(null)
   const sessionEvents = useSessionEvents()
   const { thingId, runId, deadlineMs, requireLive } = run
 
@@ -115,6 +117,10 @@ function ConversationPanel({ run, recovery, shadowVideo, tokens }: {
   }
 
   const ready = view?.phase === 'ready'
+  useEffect(() => {
+    if (ready && messageInput.current) return watchAgentChatFocus(messageInput.current)
+  }, [ready])
+
   const waiting = !!view?.turns.some((turn) => turn.status === 'pending')
   const live = view?.live
   const presentation = live && livePresentation(live, waiting)
@@ -153,7 +159,7 @@ function ConversationPanel({ run, recovery, shadowVideo, tokens }: {
       </ol>
       <form className="agent-chat-composer" onSubmit={submit}>
         <div className="agent-chat-input agent-chat-live">
-          <input type="text" aria-label="Message to the agent" placeholder="Message the agent" autoComplete="off"
+          <input ref={messageInput} type="text" aria-label="Message to the agent" placeholder="Message the agent" autoComplete="off"
             value={draft} disabled={!ready} onChange={(event) => setDraft(event.target.value)} />
           <AgentVideoIcon connected={videoConnected} />
           <button type="submit" className="agent-chat-send" aria-label="Send message" title="Send message"

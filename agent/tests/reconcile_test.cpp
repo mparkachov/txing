@@ -18,9 +18,14 @@ struct Fake : ReconcileBackend {
     unsigned ids = 0, launches = 0, terminations = 0;
     CloudRun host{"vm-1", "PENDING", "endpoint"};
     std::map<std::string, std::string> launched_requests;
-    std::function<void(ControllerSnapshot&)> during_launch;
+    std::function<void(ControllerSnapshot&)> during_launch, during_get;
     std::mutex mutex;
-    ControllerSnapshot read() override { std::lock_guard<std::mutex> lock(mutex); return stored; }
+    ControllerSnapshot read() override {
+        std::lock_guard<std::mutex> lock(mutex);
+        auto value = stored;
+        value.completed_shutdown.reset();
+        return value;
+    }
     bool save(const ControllerSnapshot& value, std::int64_t, std::int64_t verified) override {
         std::lock_guard<std::mutex> lock(mutex);
         if (conflict) {
@@ -54,7 +59,12 @@ struct Fake : ReconcileBackend {
         if (conflict_after_launch) { conflict_after_launch = false; conflict = true; }
         return host;
     }
-    CloudRun get(const std::string& id) override { std::lock_guard<std::mutex> lock(mutex); require(id == host.id, "wrong host lookup"); return host; }
+    CloudRun get(const std::string& id) override {
+        std::lock_guard<std::mutex> lock(mutex);
+        require(id == host.id, "wrong host lookup");
+        if (during_get) during_get(stored);
+        return host;
+    }
     void terminate(const std::string& id) override { std::lock_guard<std::mutex> lock(mutex); require(id == host.id, "wrong host termination"); ++terminations; host.state = "TERMINATING"; }
 };
 struct FakeDrain : DrainBackend {
@@ -144,6 +154,19 @@ void tests() {
     reconcile(quad, 117, "1.0.0", {});
     require(quad.launches == 3 && quad.stored.state.activation.activation->id == "quad-2",
             "replayed simulation generation regained authorization");
+
+    Fake late;
+    late.observed = ProjectionObservation{1, true, 1000, 1, SimulationActivation{"quad-1", 140}, true};
+    reconcile(late, 101, "1.0.0");
+    late.host.state = "TERMINATED";
+    late.during_get = [](ControllerSnapshot& current) {
+        current.state.run->run_id = "replacement";
+        current.state.run->microvm_id = "vm-2";
+        ++current.shadow_version;
+    };
+    reconcile(late, 102, "1.0.0");
+    require(late.stored.state.run && late.stored.state.run->run_id == "replacement" &&
+            !late.stored.completed_shutdown, "late terminal response cleared a replacement");
 
     Fake unknown_quad;
     unknown_quad.ambiguous = true;
@@ -335,9 +358,18 @@ void tests() {
     reconcile(io, deadline, "2.0.0");
     require(io.terminations == 1 && io.stored.state.run->phase == RunPhase::stopping,
             "expiry did not fence before termination");
+    reconcile(io, deadline + 1, "2.0.0");
+    require(io.stored.state.run && !io.stored.completed_shutdown && io.terminations == 1,
+            "TERMINATING produced a receipt or a duplicate termination");
     io.host.state = "TERMINATED";
+    io.during_get = [&](ControllerSnapshot&) { io.conflict = true; };
+    require(reconcile(io, deadline + 1, "2.0.0") == ReconcileResult::conflict &&
+            io.stored.state.run && !io.stored.completed_shutdown, "conflict published uncommitted evidence");
+    io.during_get = {};
     reconcile(io, deadline + 1, "2.0.0");
     require(!io.stored.state.run, "terminal run was not cleared");
+    require(io.stored.completed_shutdown && io.stored.completed_shutdown->reason == "activation_expired" &&
+            io.stored.completed_shutdown->verified_at == deadline + 1, "expiry missing terminal evidence");
     reconcile(io, deadline + 2, "2.0.0");
     require(!io.stored.state.run && io.launches == 2, "continuous active expiry rolled over");
     io.observed = ProjectionObservation{4, false, 4000};
@@ -452,6 +484,8 @@ void tests() {
                 "conflicting retirement launched or erased an unidentified reservation");
         reactivated.host = {"vm-2", "PENDING", "endpoint"};
         reconcile(reactivated, 104, "2.0.0");
+        require(reactivated.stored.pending_cleanup == std::vector<std::string>{old_run.run_id},
+                "replacement forgot unresolved superseded compute");
         const auto replacement = *reactivated.stored.state.run;
         require(reactivated.launches == 2 && replacement.run_id != old_run.run_id &&
                 replacement.activation_id != old_run.activation_id && replacement.release == "2.0.0" &&

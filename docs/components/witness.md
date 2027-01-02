@@ -35,6 +35,9 @@ assignment cancels the stale request. Witness can describe and terminate
 compute and schedule its next grace check. The controller handles launch,
 unknown launch identity recovery and final shadow publication. The platform
 hosting limit bounds ambiguous compute if the controller is unavailable.
+After Witness requests termination the existing controller follow-up must
+still verify the outcome and record [shutdown evidence](../contracts/agent-shadow.md#verified-shutdown).
+Witness never delays the device sleep projection to wait for this result.
 
 The `AgentWatchFailureQueueUrl` stack output identifies the queue for failed
 stop-rule deliveries, Scheduler deliveries and Lambda executions. Replay the

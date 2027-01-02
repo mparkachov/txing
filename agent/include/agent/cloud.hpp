@@ -14,6 +14,7 @@ struct CloudConfig {
 };
 struct CloudRun {
     std::string id, state, endpoint;
+    std::int64_t terminated_at_ms = 0;
 };
 struct CloudRunDetails {
     CloudRun run;

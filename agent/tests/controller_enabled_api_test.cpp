@@ -46,6 +46,7 @@ struct Fixture {
     std::int64_t ingest_time = source_time;
     std::string secret;
     std::string sample_payload;
+    std::string inventory;
     unsigned publishes = 0, host_reads = 0;
     bool sampling = false;
     bool active = false, agent_declared = true, agent_available = true, ambiguous = true, binding_conflict = true;
@@ -83,6 +84,8 @@ struct Fixture {
     Json host(const std::string& id) const {
         require(hosts.count(id), "unknown VM lookup");
         Json result; result.WithString("microvmId", id.c_str()).WithString("state", hosts.at(id).c_str());
+        if (hosts.at(id) == "TERMINATED" && id == "vm-1")
+            result.WithDouble("terminatedAt", 1798878240.125);
         if (sampling)
             result.WithString("endpoint", "fixture.lambda-microvm.eu-central-1.on.aws")
                 .WithString("imageArn", "arn:aws:lambda:eu-central-1:123456789012:microvm-image:agent")
@@ -172,6 +175,8 @@ struct Fixture {
             return {HttpResponseCode::OK, shadow.View().WriteCompact().c_str()};
         }
         const std::string vms = "/2025-09-09/microvms";
+        if (path == vms && method == HttpMethod::HTTP_GET && !inventory.empty())
+            return {HttpResponseCode::OK, inventory};
         if (path == vms && method == HttpMethod::HTTP_POST) {
             ++launch_calls;
             Json wire(Aws::String(body.c_str())); const auto view = wire.View();
@@ -405,11 +410,23 @@ void run(Fixture& fixture) {
     fixture.observe(false);
     repair(); repair();
     require(fixture.terminations == 1 && !fixture.snapshot().state.run, "eventless inactivity failed to drain the current VM");
+    const auto reported = [&] { return fixture.shadow.View().GetObject("state").GetObject("reported"); };
+    const auto receipt = reported().GetObject("lastShutdown");
+    require(receipt.GetString("activationId") == first.activation_id.c_str() &&
+            receipt.GetString("runId") == first.run_id.c_str() && receipt.GetString("microvmId") == "vm-1" &&
+            receipt.GetString("reason") == "device_inactive" && receipt.GetString("outcome") == "terminated" &&
+            receipt.GetInt64("requestedAt") > 0 && receipt.GetInt64("verifiedAt") >= receipt.GetInt64("requestedAt") &&
+            receipt.GetInt64("terminatedAtMs") == 1798878240125 &&
+            !reported().ValueExists("endpoint") && !reported().ValueExists("runtime"),
+            "terminal evidence lost the run identity, timing or authority boundary");
     const auto drained_reads = fixture.host_reads;
     refresh(hint);
     require(fixture.host_reads == drained_reads && !fixture.snapshot().state.run, "sample revived a stopped VM");
     fixture.observe(true);
     lifecycle();
+    require(reported().GetObject("lastShutdown").GetString("runId") == first.run_id.c_str() &&
+            reported().GetObject("controller").GetString("lastRunId") != first.run_id.c_str(),
+            "restart lost shutdown history or reused its reservation");
     require(fixture.launches.size() == 2 && fixture.snapshot().state.run->run_id != first.run_id &&
             fixture.snapshot().state.run->release == "2.0.0", "verified reactivation failed to launch a new release");
     const auto first_callback = fixture.callbacks.at(first.run_id);
@@ -446,9 +463,36 @@ void run(Fixture& fixture) {
     require(fixture.launches.size() == 4 && fixture.terminations == 4 && !fixture.snapshot().state.run,
             "removing the declared capability did not drain the assigned VM");
     const auto stopped_schedules = fixture.schedule_calls;
+    require(!reported().GetObject("lastShutdown").ValueExists("terminatedAtMs"),
+            "an older host's provider time survived merge");
     invoke(first_callback.c_str());
     require(fixture.schedule_calls == stopped_schedules && fixture.terminations == 4,
             "a drained device rearmed repair after delivery of an old callback");
+
+    // Superseded launches have no current run. A partial response must not
+    // clear the marker, and a later conclusive inventory can clear only its own.
+    auto latest = fixture.snapshot();
+    latest.pending_cleanup = {"older", "oldest"};
+    const auto previous = reported().GetObject("lastShutdown").WriteCompact();
+    const Json update(Aws::String(controller_shadow_patch(latest, Fixture::wall_ms() / 1000, latest.verified_at).c_str()));
+    fixture.shadow = merge(fixture.shadow.View(), update.View());
+    Json fenced;
+    fenced.WithString("source", fenced_source).WithString("thingName", "tbot-test")
+          .WithString("runId", "older").WithString("activationId", "previous")
+          .WithString("image", config.cloud.image.c_str()).WithInt64("hostingCutoff", now - 400);
+    fixture.inventory = R"({"items":[{"microvmId":"vm-unknown"}]})";
+    bool unresolved = false;
+    try { invoke(fenced.View().WriteCompact().c_str()); }
+    catch (const std::runtime_error& error) {
+        unresolved = std::string(error.what()).find("unresolved after hosting cutoff") != std::string::npos;
+    }
+    require(unresolved && fixture.snapshot().pending_cleanup == latest.pending_cleanup,
+            "unknown inventory state confirmed an ambiguous launch");
+    fixture.inventory = R"({"items":[{"microvmId":"vm-older","state":"TERMINATED"}]})";
+    invoke(fenced.View().WriteCompact().c_str());
+    require(fixture.snapshot().pending_cleanup == std::vector<std::string>{"oldest"} &&
+            reported().GetObject("lastShutdown").WriteCompact() == previous &&
+            fixture.schedule_calls == stopped_schedules, "fenced repair overwrote unrelated evidence or rearmed");
 }
 }
 

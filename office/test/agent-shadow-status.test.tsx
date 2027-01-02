@@ -119,6 +119,7 @@ describe('virtual quad agent shadow status', () => {
 
     expect(status(sparkplug('quad-1'))).toEqual({
       redcon: 1,
+      simulationShutdown: { stopped: false, lastSessionId: null },
       agentStatus: {
         active: true, label: 'running', activationDeadlineMs: now + 120_000, expiresAtMs: now + 15_000, liveVideoConnected: false,
       },

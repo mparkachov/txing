@@ -2,8 +2,10 @@ import type { AppNotificationInput, NotificationTone } from './app-notifications
 import type { RobotState, ShadowConnectionState } from './shadow-api'
 import type { McpTransportKind } from './mcp-descriptor'
 import type { DeviceTelemetry } from './device-adapter'
+import type { ShutdownStatus } from './agent-shutdown'
 
 export type DeviceTransitionInput = {
+  shutdown?: ShutdownStatus
   redcon: number | null; shadowConnection?: ShadowConnectionState
   mcpTransport?: McpTransportKind | null; robotState?: RobotState | null
   telemetry?: DeviceTelemetry | null
@@ -27,9 +29,16 @@ export function inventoryTransitions(previous: readonly string[], current: reado
   ]
 }
 
-export function recordDeviceTransitions(transition: Transition, { redcon, shadowConnection, mcpTransport, robotState, telemetry }: DeviceTransitionInput): void {
+export function recordDeviceTransitions(transition: Transition, { redcon, shutdown, shadowConnection, mcpTransport, robotState, telemetry }: DeviceTransitionInput): void {
   const value = redcon === null ? 'unavailable' : String(redcon)
-  transition('redcon', value, redcon === null ? 'REDCON unavailable' : `REDCON ${redcon}`)
+  if (shutdown) {
+    const confirmed = shutdown.state === 'verified'
+    transition('redcon', shutdown.state + shutdown.label,
+      confirmed ? `REDCON 4 · ${shutdown.label}` : shutdown.label,
+      confirmed ? 'success' : shutdown.state === 'pending' ? 'neutral' : 'error')
+  } else {
+    transition('redcon', value, redcon === null ? 'REDCON unavailable' : `REDCON ${redcon}`)
+  }
   if (shadowConnection === undefined) return
   const shadow = shadowConnection === 'connected' ? 'connected' : shadowConnection === 'idle' ? 'idle' : 'unavailable'
   transition('shadow-connection', shadow, shadow === 'connected' ? 'Device connection connected' :

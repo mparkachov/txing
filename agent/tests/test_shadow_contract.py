@@ -32,6 +32,31 @@ class AgentShadowContractTests(unittest.TestCase):
         self.assertValid(load("default-agent-shadow.json"))
         self.assertValid({"state": {"reported": {"lifecycle": {"state": "stopped"}}}})
 
+    def test_retained_shutdown_proof(self):
+        for kind in ("tbot", "virtual-quad"):
+            schema = json.loads((ROOT / "devices" / kind / "aws/agent-shadow.schema.json").read_text())
+            validator = Draft202012Validator(schema)
+            proof = dict(activationId="a", runId="r", microvmId="vm", reason="device_inactive",
+                         outcome="terminated", requestedAt=101, terminatedAtMs=102123, verifiedAt=104)
+            controller = dict(observed=True, active=False, projectionVersion=10, sourceTimestampMs=101000,
+                              inactiveObservedAt=101, lastRunId="r", pendingCleanup=["older"])
+            reported = dict(lifecycle=dict(state="stopped"), controller=controller, lastShutdown=proof)
+            doc = {"state": {"reported": reported}}
+            validator.validate(doc)
+            for name in ("activationId", "runId", "microvmId", "verifiedAt", "reason", "outcome"):
+                item = proof.pop(name)
+                self.assertFalse(validator.is_valid(doc), name)
+                proof[name] = item
+            for extra in (dict(outcome="terminating"), dict(terminatedAtMs=0), dict(endpoint="private"),
+                          dict(reason="hosting_cutoff"), dict(outcome="absence_verified")):
+                reported["lastShutdown"] = {**proof, **extra}
+                self.assertFalse(validator.is_valid(doc))
+            reported["lastShutdown"] = dict(activationId="a", runId="r", reason="hosting_cutoff",
+                                             outcome="absence_verified", verifiedAt=400)
+            validator.validate(doc)
+            reported["lastShutdown"]["microvmId"] = "vm"
+            self.assertFalse(validator.is_valid(doc))
+
     def test_hosted_chat_requires_verified_model_and_tools_but_allows_paused_video(self):
         for device_type in ("tbot", "virtual-quad"):
             with self.subTest(device_type=device_type):

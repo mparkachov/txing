@@ -10,6 +10,12 @@ The virtual-quad simulator runs in a standard ARM64 Lambda with a 900-second har
 
 [Simulator architecture](virtual-quadcopter-architecture.md) · [Agent operation](components/agent.md#cloud-operation) · [Agent shadow contract](contracts/agent-shadow.md) · [Witness shutdown watch](components/witness.md#agent-shutdown-watch)
 
+The immediate device sleep projection initiates cleanup. Office combines it
+with the controller's [retained shutdown record](contracts/agent-shadow.md#verified-shutdown)
+and, for the virtual quad, the stopped simulator session. This uses the
+existing readers and per-run follow-ups. A delayed or missing confirmation
+does not schedule idle polling or block a new wake.
+
 ## Lifecycle events and activation budgets
 
 Use committed device `sparkplug` shadow document events to wake the controller. Route actionable readiness, inactive and death observations for TBot and virtual quad. Filter out rig `NBIRTH`, intermediate metric clearing and unchanged inactive observations. Keep the first valid inactive observation available to the controller. Use Thing name prefixes for routing and verify the current registry declaration and lifecycle inside the controller. Capture both rule delivery failures and failed asynchronous executions with enough versioned event identity for replay. Duplicate or out-of-order deliveries must preserve current authority and deadlines.

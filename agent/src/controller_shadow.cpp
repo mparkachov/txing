@@ -1,5 +1,6 @@
 #include "agent/controller_shadow.hpp"
 #include <aws/core/utils/json/JsonSerializer.h>
+#include <algorithm>
 #include <limits>
 #include <stdexcept>
 
@@ -36,6 +37,57 @@ const char* phase_name(RunPhase value) {
     }
     throw std::logic_error("invalid run phase");
 }
+
+JsonValue shutdown_record(const ShutdownEvidence& evidence) {
+    JsonValue record;
+    record.WithString("activationId", evidence.activation_id.c_str())
+        .WithString("runId", evidence.run_id.c_str())
+        .WithString("reason", evidence.reason.c_str())
+        .WithString("outcome", evidence.microvm_id.empty() ? "absence_verified" : "terminated")
+        .WithInt64("verifiedAt", evidence.verified_at);
+    // IoT merges nested objects. Explicitly delete fields from the previous
+    // receipt when this host disappeared without a stop request or timestamp.
+    if (!evidence.microvm_id.empty()) record.WithString("microvmId", evidence.microvm_id.c_str());
+    else record.WithNull("microvmId");
+    if (evidence.requested_at > 0) record.WithInt64("requestedAt", evidence.requested_at);
+    else record.WithNull("requestedAt");
+    if (evidence.terminated_at_ms > 0) record.WithInt64("terminatedAtMs", evidence.terminated_at_ms);
+    else record.WithNull("terminatedAtMs");
+    return record;
+}
+
+void write_pending(JsonValue& controller, const std::vector<std::string>& runs) {
+    if (runs.empty()) {
+        controller.WithNull("pendingCleanup");
+        return;
+    }
+    Aws::Utils::Array<JsonValue> pending(runs.size());
+    for (std::size_t i = 0; i < runs.size(); ++i) pending[i].AsString(runs[i].c_str());
+    controller.WithArray("pendingCleanup", std::move(pending));
+}
+
+std::string shadow_update(std::int64_t version, JsonValue reported) {
+    JsonValue state; state.WithObject("reported", std::move(reported));
+    JsonValue update; update.WithInt64("version", version).WithObject("state", std::move(state));
+    return update.View().WriteCompact().c_str();
+}
+}
+
+std::optional<std::string> fenced_cleanup_patch(const ControllerSnapshot& snapshot, const std::string& run_id) {
+    auto pending = snapshot.pending_cleanup;
+    const auto marker = std::find(pending.begin(), pending.end(), run_id);
+    if (marker == pending.end()) return {};
+    pending.erase(marker);
+    JsonValue controller, reported;
+    write_pending(controller, pending);
+    reported.WithObject("controller", std::move(controller));
+    return shadow_update(snapshot.shadow_version, std::move(reported));
+}
+
+std::string shutdown_event(const std::string& thing, const ShutdownEvidence& evidence) {
+    auto event = shutdown_record(evidence);
+    event.WithString("event", "agent_shutdown_verified").WithString("thingName", thing.c_str());
+    return event.View().WriteCompact().c_str();
 }
 
 ControllerSnapshot parse_controller_shadow(const std::string& text) {
@@ -57,6 +109,16 @@ ControllerSnapshot parse_controller_shadow(const std::string& text) {
         return snapshot;
     }
     auto controller = object(reported, "controller");
+    if (controller.ValueExists("pendingCleanup")) {
+        if (!controller.GetObject("pendingCleanup").IsListType())
+            throw std::runtime_error("agent shadow: invalid pending cleanup");
+        const auto pending = controller.GetArray("pendingCleanup");
+        for (std::size_t i = 0; i < pending.GetLength(); ++i) {
+            if (!pending[i].IsString() || pending[i].AsString().empty())
+                throw std::runtime_error("agent shadow: invalid pending run");
+            snapshot.pending_cleanup.emplace_back(pending[i].AsString().c_str());
+        }
+    }
     if (controller.ValueExists("unverifiedSince")) snapshot.unverified_since = number(controller, "unverifiedSince");
     if (controller.ValueExists("stopRequestedAt")) snapshot.stop_requested_at = number(controller, "stopRequestedAt");
     const auto version = number(controller, "projectionVersion");
@@ -134,6 +196,16 @@ std::string controller_shadow_patch(const ControllerSnapshot& snapshot, std::int
         .WithInt64("unverifiedSince", snapshot.unverified_since)
         .WithBool("observed", state.activation.observed).WithBool("active", state.activation.active);
     JsonValue reported;
+    write_pending(controller, snapshot.pending_cleanup);
+    // The latest reservation and last completed run may differ, even within
+    // one activation. Keep this identity when clearing the current assignment.
+    if (state.run) controller.WithString("lastRunId", state.run->run_id.c_str());
+    if (snapshot.completed_shutdown) {
+        if (state.run) throw std::logic_error("cannot retire an assigned run");
+        const auto& evidence = *snapshot.completed_shutdown;
+        controller.WithString("lastRunId", evidence.run_id.c_str());
+        reported.WithObject("lastShutdown", shutdown_record(evidence));
+    }
     if (snapshot.last_error.empty()) reported.WithNull("lastError");
     else reported.WithString("lastError", snapshot.last_error.c_str());
     if (state.activation.activation) {
@@ -170,8 +242,6 @@ std::string controller_shadow_patch(const ControllerSnapshot& snapshot, std::int
         lifecycle.WithString("state", expired ? "expired" : "stopped");
     }
     reported.WithObject("controller", std::move(controller)).WithObject("lifecycle", std::move(lifecycle));
-    JsonValue state_value; state_value.WithObject("reported", std::move(reported));
-    JsonValue update; update.WithInt64("version", snapshot.shadow_version).WithObject("state", std::move(state_value));
-    return update.View().WriteCompact().c_str();
+    return shadow_update(snapshot.shadow_version, std::move(reported));
 }
 }

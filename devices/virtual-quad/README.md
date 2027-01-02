@@ -101,7 +101,8 @@ published health window expires. Debug shows the `simulation` session
 shadow at every REDCON level, including the last result after shutdown.
 The Session Log records simulator startup completion and the end of a
 session observed on the open page. Failures also open a notification.
-When you open an already stopped device, REDCON 4 shows its state.
+**Simulator stopped** confirms the end of the simulation. Office highlights
+REDCON 4 after it also verifies the [agent shutdown for that session](../../docs/components/office.md#verified-shutdown).
 
 At REDCON 2, Office can connect to MAVLink in **View only**. The MAVLink
 indicator in the video overlay reports the browser peer's connection and heartbeat

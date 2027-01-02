@@ -15,7 +15,7 @@ type SessionView = ReturnType<typeof useVirtualQuadSession>
 type Pending = { target: QuadTarget; action: VirtualQuadCommand; deadlineMs: number }
 
 const phaseLabel = {
-  stopped: 'Stopped',
+  stopped: 'Simulator stopped',
   operational: 'Simulator running',
   failed: 'Session failed',
 }

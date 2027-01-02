@@ -923,8 +923,17 @@ void controller_shadow() {
     observe_activation(snapshot.state.activation, {10, true, 10000, 1, {}, false, 100000}, 101, 3000, id);
     REQUIRE(reserve_run(snapshot.state, CurrentLifecycle::active, 101, "run-1", "1.0.0", "request"));
     snapshot.unverified_since = 100;
+    snapshot.pending_cleanup = {"older", "oldest"};
     const auto patch = controller_shadow_patch(snapshot, 101, 101);
     auto restored = parse_controller_shadow(patch);
+    REQUIRE(restored.pending_cleanup == snapshot.pending_cleanup);
+    REQUIRE(!fenced_cleanup_patch(restored, "other"));
+    const auto cleanup = fenced_cleanup_patch(restored, "older");
+    REQUIRE(cleanup && cleanup->find("\"pendingCleanup\":[\"oldest\"]") != std::string::npos &&
+            cleanup->find("\"version\":4") != std::string::npos &&
+            cleanup->find("run-1") == std::string::npos && cleanup->find("lastShutdown") == std::string::npos);
+    restored.pending_cleanup = {"oldest"};
+    REQUIRE(fenced_cleanup_patch(restored, "oldest")->find("\"pendingCleanup\":null") != std::string::npos);
     REQUIRE(restored.shadow_version == 4 && restored.unverified_since == 100 && restored.state.activation.projection_version == 10 &&
             restored.state.activation.activation->deadline == 3100 && restored.state.run->run_id == "run-1" &&
             restored.state.run->request == "request" && restored.state.run->phase == RunPhase::reserved);
@@ -939,6 +948,14 @@ void controller_shadow() {
     REQUIRE(confirm_run_stopped(running.state, "run-1", "vm-1"));
     const auto stopped = parse_controller_shadow(controller_shadow_patch(running, 103, 102));
     REQUIRE(!stopped.state.run && stopped.stop_requested_at == 0 && stopped.state.activation.activation->deadline == 3100);
+    running.completed_shutdown = ShutdownEvidence{"activation-1", "run-1", {}, "hosting_cutoff", 103, 0, 180};
+    const auto absent = controller_shadow_patch(running, 180, 102);
+    REQUIRE(absent.find("\"outcome\":\"absence_verified\"") != std::string::npos &&
+            absent.find("\"microvmId\":null") != std::string::npos &&
+            absent.find("\"terminatedAtMs\":null") != std::string::npos);
+    const auto event = shutdown_event("tbot-test", *running.completed_shutdown);
+    REQUIRE(event.find("agent_shutdown_verified") != std::string::npos &&
+            event.find("tbot-test") != std::string::npos && event.find("launchRequest") == std::string::npos);
     bool rejected = false;
     try { parse_controller_shadow(R"({"version":5,"state":{"reported":{"lifecycle":{"state":"expired"},"activation":{"id":"old","startedAt":1,"deadline":3001}}}})"); }
     catch (...) { rejected = true; } REQUIRE(rejected);

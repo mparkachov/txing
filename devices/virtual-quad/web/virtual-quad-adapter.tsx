@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import type { DeviceSessionProps, SessionDeviceWebAdapter } from '../../../office/src/device-adapter'
 import { readAgentStatus } from '../../../office/src/agent-shadow-status'
-import { extractReportedRedcon, extractSparkplugCapabilityAvailability } from '../../../office/src/sparkplug-model'
+import {
+  extractReportedRedcon, extractSparkplugCapabilityAvailability, hasLiveSparkplugDeviceProjection,
+} from '../../../office/src/sparkplug-model'
 import { VirtualQuadLiveView, VirtualQuadMavlinkDiagnostics } from './VirtualQuadLiveView'
 import { readQuadMediaAvailability } from './virtual-quad-media-status'
 import { useVirtualQuadRedcon } from './virtual-quad-redcon'
@@ -10,7 +12,20 @@ import {
   readVirtualQuadNavigationTimeout,
   readVirtualQuadSession,
   useVirtualQuadSession,
+  virtualQuadProjectedSession,
 } from './virtual-quad-session'
+
+function shutdownStatus(
+  target: DeviceSessionProps['target'], session: ReturnType<typeof readVirtualQuadSession>, sparkplug: unknown,
+) {
+  const lastSessionId = session?.lastSessionId ?? null
+  return {
+    stopped: session?.phase === 'stopped' && hasLiveSparkplugDeviceProjection(sparkplug, target) &&
+      extractSparkplugCapabilityAvailability(sparkplug, 'simulation') === false &&
+      lastSessionId === virtualQuadProjectedSession(sparkplug),
+    lastSessionId,
+  }
+}
 
 function displayRedcon(redcon: number | null, fresh: boolean) {
   return redcon !== null && redcon < 3 && !fresh ? 3 : redcon
@@ -32,6 +47,7 @@ function VirtualQuadDeviceView({
   return children({
     sparkplug: projection,
     redcon: displayRedcon(redcon, fresh),
+    simulationShutdown: shutdownStatus(target, session, view.sparkplug),
     targetRedcon: commands.pendingRedcon,
     canStart: commands.canStart,
     canStop: commands.canStop,
@@ -72,6 +88,7 @@ const virtualQuadAdapter: SessionDeviceWebAdapter = {
     const redcon = extractReportedRedcon(sparkplug)
     return {
       redcon: displayRedcon(redcon, fresh),
+      simulationShutdown: shutdownStatus(target, session, sparkplug),
       agentStatus: readAgentStatus(agent, now, fresh ? session?.sessionId ?? null : null),
       simulationExpiresAtMs: fresh ? session?.availabilityExpiresAtMs ?? null : null,
     }

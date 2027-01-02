@@ -3,6 +3,7 @@ import type { McpTransportKind } from './mcp-descriptor'
 import type { RobotControlState } from './shadow-api'
 import type { AppNotificationInput } from './app-notifications'
 import type { AgentCapabilityStatus } from './agent-shadow-status'
+import type { SimulationShutdown } from './agent-shutdown'
 import type { ShadowName } from './shadow-protocol'
 import type { SparkplugRedconCommandTarget } from './sparkplug-command'
 
@@ -96,6 +97,7 @@ type RedconLevel = 1 | 2 | 3 | 4
 
 type DeviceSessionStatus = {
   redcon: number | null
+  simulationShutdown?: SimulationShutdown
   agentStatus?: AgentCapabilityStatus
   simulationExpiresAtMs?: number | null
 }

@@ -110,6 +110,28 @@ Virtual quad supplies its startup, flight, or shutdown deadline. TBot supplies
 the activation deadline for its currently verified running agent. Devices
 without a current timeout leave that space empty.
 
+## Verified shutdown
+
+On TBot and the virtual quad the rig card and device header highlight
+REDCON 4 once both device sleep and [hosted shutdown](../contracts/agent-shadow.md#verified-shutdown)
+are verified. The quad also requires a matching stopped simulator session.
+The device report still withdraws capabilities immediately, ends the command
+wait and leaves wake available. A gray Agent badge tells you that the
+agent is unavailable. Use the REDCON indicator to check full shutdown.
+
+| Office indication | What to check |
+| --- | --- |
+| Shutting down | The device has reported sleep and the controller is catching up. |
+| Agent terminating | The controller recorded a stop request for a known host. |
+| Shutdown delayed | Confirmation is outstanding after 120 seconds. Check the controller and Witness logs. |
+| Shutdown unverified | Evidence is missing, ambiguous or inconsistent. Check the Sparkplug, agent and applicable simulation shadows in Debug. |
+| REDCON 4 | The Session Log and indicator tooltip give the verified result. An AWS time is shown in UTC when available. Stop duration is approximate because the request time uses whole seconds. |
+
+The Session Log timestamps when Office observed each change. **Simulator stopped**
+only confirms the simulator phase. A device that last stopped before the
+controller recorded shutdown evidence can show **Shutdown unverified** until
+its next verified cycle. Keep the existing stopped record intact.
+
 ## Agent chat
 
 **Agent chat** appears below the main device content and above Debug when the
@@ -119,6 +141,11 @@ current run and the agent authenticates your Office session. Hosted GPT-Live
 also checks [chat readiness](#hosted-live-chat) before enabling Send.
 The conversation stays open across the device and video
 views of the same run.
+
+Office focuses **Message the agent** when chat connects or reconnects and
+when you return to its window or tab. It keeps your draft and scroll position.
+Manual control, an open controller, a menu or dialog, or focus in another
+interactive control takes precedence.
 
 Type a message and press Enter or select the send arrow. For a sequence of
 simulator tools, the reply lists each tool and its result in order. Office

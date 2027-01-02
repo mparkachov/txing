@@ -46,7 +46,9 @@ public:
         : device_(device), cloud_(cloud), timers_(timers), config_(config), thing_(std::move(thing)), enabled_(enabled) {}
     ControllerSnapshot read() override { return parse_controller_shadow(device_.agent_shadow(thing_)); }
     bool save(const ControllerSnapshot& snapshot, std::int64_t now, std::int64_t verified) override {
-        return device_.update_agent_shadow(thing_, controller_shadow_patch(snapshot, now, verified));
+        if (!device_.update_agent_shadow(thing_, controller_shadow_patch(snapshot, now, verified))) return false;
+        if (snapshot.completed_shutdown) std::cout << shutdown_event(thing_, *snapshot.completed_shutdown) << std::endl;
+        return true;
     }
     std::optional<bool> supported() override {
         if (!enabled_) return false;
@@ -235,9 +237,13 @@ bool same_run(const std::optional<ControllerSnapshot>& snapshot, const RunFollow
            snapshot->state.run->activation_id == work.activation;
 }
 bool resolve_fenced_compute(AwsDevice& device, CloudMicrovms& cloud, const RunFollowup& target) {
+    // An inventory started before the cutoff cannot establish absence, even
+    // if pagination or an unrelated host lookup finishes after the cutoff.
+    const bool past_cutoff = now_seconds() >= target.hosting_cutoff;
     const auto inventory = cloud.list(target.image);
     bool uncertain = std::any_of(inventory.begin(), inventory.end(), [](const auto& vm) {
-        return vm.id.empty() || vm.state == "TERMINATING" || vm.state == "UNKNOWN";
+        // Only running hosts can be disambiguated by runtime identity below.
+        return vm.id.empty() || (vm.state != "TERMINATED" && vm.state != "RUNNING");
     });
     for (const auto& id : orphan_candidates(inventory, {})) {
         try {
@@ -269,7 +275,7 @@ bool resolve_fenced_compute(AwsDevice& device, CloudMicrovms& cloud, const RunFo
             uncertain = true; // An unreachable candidate is not proof of ownership or terminal state.
         }
     }
-    return now_seconds() >= target.hosting_cutoff && !uncertain;
+    return past_cutoff && !uncertain;
 }
 void reconcile_thing(AwsDevice& device, CloudMicrovms& cloud, ControllerTimers& timers, const ControllerConfig& config,
                      const std::string& thing, unsigned attempts, const ProjectionObservation* trigger, bool enabled = true) {
@@ -339,6 +345,13 @@ void handle_followup(Aws::Utils::Json::JsonView event, bool fenced, AwsDevice& d
     const auto next = now < work.hosting_cutoff + 300 ? timers.followup(work, now) : std::string{};
     if (fenced) {
         if (resolve_fenced_compute(device, cloud, work)) {
+            // A superseded ambiguous launch may outlive its replacement.
+            // Remove only its own marker, never the active run or its receipt.
+            if (const auto latest = read_assignment(device, work.thing)) {
+                const auto patch = fenced_cleanup_patch(*latest, work.run);
+                if (patch && !device.update_agent_shadow(work.thing, *patch))
+                    throw std::runtime_error("fenced cleanup shadow conflict");
+            }
             if (!next.empty()) timers.cancel(next);
         } else if (next.empty()) {
             throw std::runtime_error("superseded agent compute still unresolved after hosting cutoff");
@@ -353,9 +366,12 @@ void handle_followup(Aws::Utils::Json::JsonView event, bool fenced, AwsDevice& d
         current->state.run->microvm_id.empty() && resolve_fenced_compute(device, cloud, work)) {
         current = read_assignment(device, work.thing);
         if (same_run(current, work) && current->state.run->phase == RunPhase::stopping && current->state.run->microvm_id.empty()) {
+            current->completed_shutdown = ShutdownEvidence{work.activation, work.run, {}, "hosting_cutoff",
+                current->stop_requested_at, 0, now_seconds()};
             current->state.run.reset();
             current->stop_requested_at = 0;
             if (device.update_agent_shadow(work.thing, controller_shadow_patch(*current, now_seconds(), current->verified_at))) {
+                std::cout << shutdown_event(work.thing, *current->completed_shutdown) << std::endl;
                 current.reset();
                 timers.cancel_deadline(work, saved_launch_deadline(original->state.run->request, work.run));
             }

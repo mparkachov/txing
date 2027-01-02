@@ -46,7 +46,7 @@ export const readVirtualQuadSession = (shadow: unknown): Session | null => {
   const sessionId = text(reported.sessionId)
   const run = reported.run && typeof reported.run === 'object' ? reported.run as Record<string, unknown> : null
   const terminal = phase === 'stopped' || phase === 'failed'
-  if (terminal ? sessionId !== null : sessionId === null) return null
+  if (terminal ? reported.sessionId != null || reported.run != null : sessionId === null) return null
   return {
     phase, terminalRevision, sessionId, lastSessionId: text(reported.lastSessionId),
     lastOutcome: text(reported.lastOutcome),

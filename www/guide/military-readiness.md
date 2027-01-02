@@ -44,6 +44,8 @@ For a live session, targets 1 through 3 accept equal or greater readiness. Sleep
 
 For example, a device can pass through REDCON-3 between samples. If the next report is REDCON-2, the request for 3 has succeeded. A later request to sleep still needs a report of 4.
 
+On TBot and the virtual quad, the device can report sleep while its hosted agent is still shutting down. Office waits for [cloud shutdown evidence](distributed-ai.md#what-capabilityagent-tells-office) before highlighting REDCON-4. The virtual quad must also finish its simulator session. You can still wake the device while verification is pending.
+
 ## Comparing the `unit` and TBot device types
 
 Both device types support all four REDCON levels. At every live level, the rig checks the [watch link](concept.md#watch-and-action-links) using the protocol for that device type.

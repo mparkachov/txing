@@ -38,8 +38,12 @@ Runtime IAM must grant no `agent` shadow write permission.
 | `lastError` | Controller/launch/lifecycle error; does not replace individual connection/control errors |
 | `controller` | Durable reconciliation state: last verified projection version, source timestamp and activity, last inactive observation time, the start of any controller verification outage, and the current run's activation, phase, and exact non-secret launch request |
 | `controller.stopRequestedAt` | First stopping-write time for the current run; repeated writes retain it so witness's two-minute repair grace cannot be postponed |
+| `controller.lastRunId` | Most recently reserved run, retained after clearing the assignment. A replacement within the same activation changes this ID. |
+| `controller.pendingCleanup` | Unresolved superseded launch IDs. Each scoped repair can clear only its own entry. Absent when empty. |
+| `lastShutdown` | Most recent [verified shutdown](#verified-shutdown) of an assigned run. Retained across new reservations. |
 
-All times are integer Unix epoch seconds in UTC. `sampledAt` is the controller's
+Times are integer Unix epoch seconds in UTC except for fields ending in `Ms`,
+which use Unix milliseconds. `sampledAt` is the controller's
 sample receipt time; it must not be refreshed by replaying a cached response.
 `lastFrameAt` is wall-clock receipt time for diagnostics, not the presentation
 timestamp delivered by the operator interface. Counters reset with `run.id`.
@@ -56,6 +60,45 @@ contain only `lifecycle.state=stopped`. Consumers treat missing nullable fields
 as null, not as retained values. Service `metadata`, `version`, `timestamp`, and
 `clientToken` may accompany the payload. Partial update requests are not full
 schema documents.
+
+## Verified shutdown
+
+The controller writes `state.reported.lastShutdown` in the same version-conditional
+update that clears `run`, `endpoint`, `runtime` and the run's controller fields.
+It rechecks the activation, run and host identities after the provider read.
+Conflicts require a fresh read. Normal updates omit the record. A new record
+explicitly deletes optional fields that no longer apply because IoT merges
+nested properties.
+
+| Field | Meaning |
+| --- | --- |
+| `activationId`, `runId` | Identities of the retired assignment, even if a new activation has already arrived |
+| `microvmId` | Required for a known host |
+| `requestedAt` | First persisted stop request when present. A host can exit independently. |
+| `terminatedAtMs` | Provider termination time when returned by AWS, with millisecond precision |
+| `verifiedAt` | Controller time after confirming the outcome |
+| `reason` | Observed context at verification, one of `device_inactive`, `activation_expired`, `activation_replaced`, `controller_stop`, `host_terminated` or `hosting_cutoff` |
+| `outcome` | `terminated` requires a matching GetMicrovm result of `TERMINATED`. `absence_verified` requires `hosting_cutoff` and a conclusive scoped inventory after the saved hosting limit for an unidentified launch. It has no host ID or termination time. |
+
+A termination request, `TERMINATING`, a missing host response and a lost
+launch response all leave shutdown unconfirmed. A superseded ambiguous
+launch blocks confirmation until its separate cleanup succeeds. After a
+successful receipt write the controller emits an `agent_shutdown_verified`
+event to its log with the Thing name and the fields above. The shadow holds
+one receipt. The log provides history without launch payloads, endpoints,
+credentials or conversation content.
+
+For [Office](../components/office.md#verified-shutdown), the live device
+projection must report REDCON 4 and explicit agent inactivity. Its version
+and source timestamp must match the controller's verified inactive observation.
+Require a stopped lifecycle, no current assignment, pending cleanup, authority
+or unresolved error, and a receipt matching both `activation.id` and
+`controller.lastRunId`. On the virtual quad the stopped simulation's last
+session must match the projected session and the receipt's activation.
+A controller-confirmed inactive device with no activation, reservation or
+receipt can sleep without a launch. The initial stopped default alone provides
+no such confirmation. A receipt remains valid while the identity and
+projection still match. It never grants authority or renews an activation.
 
 ## Lifecycle, authorization, and fencing
 

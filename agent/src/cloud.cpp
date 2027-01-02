@@ -150,7 +150,8 @@ CloudRunDetails CloudMicrovms::describe(const std::string& id) {
     const auto result = client_.GetMicrovm(request);
     if (!result.IsSuccess()) throw api_error("GetMicrovm", result.GetError());
     const auto& run = result.GetResult();
-    return {{run.GetMicrovmId().c_str(), state_name(run.GetState()), run.GetEndpoint().c_str()}, run.GetImageArn().c_str(),
+    return {{run.GetMicrovmId().c_str(), state_name(run.GetState()), run.GetEndpoint().c_str(),
+             run.GetTerminatedAt().Millis()}, run.GetImageArn().c_str(),
             run.GetImageVersion().c_str(), run.GetExecutionRoleArn().c_str()};
 }
 void CloudMicrovms::terminate(const std::string& id) {

@@ -229,5 +229,5 @@ test('virtual quad only announces a stop for a session observed on the open page
 
   expect(readVirtualQuadLifecycleMessage(stopped)).toBeNull()
   expect(readVirtualQuadLifecycleMessage(stopped, true, 'other-session')).toBeNull()
-  expect(readVirtualQuadLifecycleMessage(stopped, false, 'finished-session')?.message).toBe('Stopped')
+  expect(readVirtualQuadLifecycleMessage(stopped, false, 'finished-session')?.message).toBe('Simulator stopped')
 })

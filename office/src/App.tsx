@@ -42,6 +42,7 @@ import {
 } from './app-notifications'
 import { shouldSuppressBoardVideoRuntimeError, type DeviceSessionView } from './device-adapter'
 import { readAgentStatus } from './agent-shadow-status'
+import { agentShadowPollIntervalMs, displayRedcon, readShutdown } from './agent-shutdown'
 import { readAgentConversationRun } from './agent-conversation'
 import { AgentChat } from './AgentChat'
 import { SessionEventProvider } from './SessionEventProvider'
@@ -729,7 +730,7 @@ function App({ initialAuthError = '' }: AppProps) {
       }
     }
     void refresh()
-    const intervalId = window.setInterval(() => { void refresh() }, 5_000)
+    const intervalId = window.setInterval(() => { void refresh() }, agentShadowPollIntervalMs)
     return () => {
       cancelled = true
       window.clearInterval(intervalId)
@@ -1911,16 +1912,22 @@ function App({ initialAuthError = '' }: AppProps) {
         now,
       )
       : null
-    const redcon =
+    const rawRedcon =
       item.sparkplugShadowStatus === 'ready'
         ? (sessionStatus ? sessionStatus.redcon : extractReportedRedcon(item.sparkplugShadow))
         : null
+    const shutdown = readShutdown(rawRedcon, item.capabilities.includes('agent'), item.sparkplugShadow,
+      item.deviceShadows?.agent, now,
+      item.capabilities.includes('simulation') ? sessionStatus?.simulationShutdown ?? null : undefined)
+    const redcon = displayRedcon(rawRedcon, shutdown)
     const redconDescription =
       item.sparkplugShadowStatus === 'loading'
         ? 'Loading REDCON'
         : item.sparkplugShadowStatus === 'error'
           ? item.sparkplugShadowError
-          : describeRedcon(redcon)
+          : shutdown?.state === 'verified'
+            ? `${describeRedcon(redcon)} · ${shutdown.label}`
+            : shutdown?.label ?? describeRedcon(redcon)
 
     return (
       <SessionEventProvider thingId={item.thingName} log={appendSessionLogEntry}>
@@ -1931,16 +1938,19 @@ function App({ initialAuthError = '' }: AppProps) {
           handleRouteLinkClick(event, path)
         }}
       >
-        <DeviceTransitionLog redcon={redcon} />
+        <DeviceTransitionLog redcon={redcon} shutdown={shutdown} />
         <span className="catalog-status-summary">
           <span
             className={`catalog-status-redcon-ring ${getTxingRedconToneClass(redcon)}`}
             aria-label={redconDescription}
             title={redconDescription}
           >
-            {redcon ?? '?'}
+            {redcon ?? (shutdown?.state === 'pending' ? '…' : '?')}
           </span>
-          <span className="catalog-card-link-line">{label}</span>
+          <span className="catalog-card-link-line">{label}
+            {shutdown && shutdown.state !== 'verified' &&
+              <span className="shutdown-status" data-state={shutdown.state}>{shutdown.label}</span>}
+          </span>
         </span>
         <CapabilityStack
           thingName={item.thingName}
@@ -2110,6 +2120,10 @@ function App({ initialAuthError = '' }: AppProps) {
   const renderDevicePage = (session: DeviceSessionView | null): ReactElement => {
     const navigationCapabilityShadow = session ? session.sparkplug : routeCapabilityShadow
     const navigationRedcon = session ? session.redcon : reportedRedcon
+    const shutdown = readShutdown(navigationRedcon, hasAgentCapability,
+      session || isShadowConnected ? navigationCapabilityShadow : null,
+      currentAgentShadow?.shadow, currentAgentShadow?.readAtMs ?? 0,
+      routeHeaderMetadata?.capabilities.includes('simulation') ? session?.simulationShutdown ?? null : undefined)
     const navigationAgentStatus = session?.agentStatus ??
       readAgentStatus(currentAgentShadow?.shadow, currentAgentShadow?.readAtMs ?? 0)
     const navigationCapabilityStatus: CapabilityStackStatus =
@@ -2184,6 +2198,7 @@ function App({ initialAuthError = '' }: AppProps) {
               <div className="navigation-redcon">
                 <SparkplugPanel
                   sparkplugRedcon={navigationRedcon}
+                  shutdown={shutdown}
                   targetRedcon={session ? session.targetRedcon : pendingTargetRedcon}
                   isInteractive={session !== null || isSparkplugDeviceCommandAvailable}
                   isRedconCommandDisabled={session ? !session.canStart : isRedconCommandDisabled}
@@ -2456,6 +2471,7 @@ function App({ initialAuthError = '' }: AppProps) {
         <main className="page page-signed-in">
           {routeHeaderMetadata && <DeviceTransitionLog
             redcon={navigationRedcon}
+            shutdown={shutdown}
             shadowConnection={isSelectedDeviceValid ? shadowConnectionState : undefined}
             mcpTransport={isSelectedDeviceValid ? mcpTransport : undefined}
             robotState={isSelectedDeviceValid ? robotState : undefined}
