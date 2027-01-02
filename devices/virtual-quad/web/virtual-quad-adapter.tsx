@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { DeviceSessionProps, SessionDeviceWebAdapter } from '../../../office/src/device-adapter'
 import { readAgentStatus } from '../../../office/src/agent-shadow-status'
+import type { CapabilityTransitions } from '../../../office/src/capability-state'
 import {
   extractReportedRedcon, extractSparkplugCapabilityAvailability, hasLiveSparkplugDeviceProjection,
 } from '../../../office/src/sparkplug-model'
@@ -9,11 +10,25 @@ import { readQuadMediaAvailability } from './virtual-quad-media-status'
 import { useVirtualQuadRedcon } from './virtual-quad-redcon'
 import {
   isVirtualQuadProjectionFresh,
+  matchesVirtualQuadSession,
   readVirtualQuadNavigationTimeout,
   readVirtualQuadSession,
   useVirtualQuadSession,
   virtualQuadProjectedSession,
 } from './virtual-quad-session'
+
+function capabilityTransitions(
+  target: DeviceSessionProps['target'], session: ReturnType<typeof readVirtualQuadSession>, sparkplug: unknown, now: number,
+): CapabilityTransitions | undefined {
+  // Before the first heartbeat and after Stop, the lifecycle can be current
+  // even though the simulator has no live availability window.
+  if (!session || (session.phase !== 'starting' && session.phase !== 'stopping') ||
+      !matchesVirtualQuadSession(target, session, sparkplug)) return
+  const deadline = session.phase === 'starting' ? session.startupDeadlineMs : session.shutdownDeadlineMs
+  if (deadline === null) return
+  const expiresAtMs = Math.min(deadline, session.availabilityExpiresAtMs ?? deadline)
+  if (now < expiresAtMs) return { simulation: { label: session.phase, expiresAtMs } }
+}
 
 function shutdownStatus(
   target: DeviceSessionProps['target'], session: ReturnType<typeof readVirtualQuadSession>, sparkplug: unknown,
@@ -47,6 +62,7 @@ function VirtualQuadDeviceView({
   return children({
     sparkplug: projection,
     redcon: displayRedcon(redcon, fresh),
+    capabilityTransitions: capabilityTransitions(target, session, view.sparkplug, now),
     simulationShutdown: shutdownStatus(target, session, view.sparkplug),
     targetRedcon: commands.pendingRedcon,
     canStart: commands.canStart,
@@ -88,6 +104,7 @@ const virtualQuadAdapter: SessionDeviceWebAdapter = {
     const redcon = extractReportedRedcon(sparkplug)
     return {
       redcon: displayRedcon(redcon, fresh),
+      capabilityTransitions: capabilityTransitions(target, session, sparkplug, now),
       simulationShutdown: shutdownStatus(target, session, sparkplug),
       agentStatus: readAgentStatus(agent, now, fresh ? session?.sessionId ?? null : null),
       simulationExpiresAtMs: fresh ? session?.availabilityExpiresAtMs ?? null : null,

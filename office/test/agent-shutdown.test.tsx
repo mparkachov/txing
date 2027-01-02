@@ -107,7 +107,9 @@ test('only verified shutdown highlights 4 and records it, while wake remains ava
     const confirmed = shutdown.state === 'verified'
     expect(displayRedcon(4, shutdown)).toBe(confirmed ? 4 : null)
     expect(html.includes('aria-pressed="true"')).toBe(confirmed)
-    expect(html).toContain(shutdown.label)
+    expect(html).toContain(`· ${shutdown.label}"`)
+    expect(html.replace(/<[^>]*>/g, '')).not.toContain(shutdown.label)
+    expect(html).not.toContain('shutdown-status')
     expect(html.match(/<button[^>]*aria-label="Set REDCON 1[^>]*>/)?.[0]).not.toContain('disabled')
     recordDeviceTransitions((_, __, message) => { messages.push(message) }, { redcon: 4, shutdown })
     expect(messages.at(-1)?.startsWith('REDCON 4')).toBe(confirmed)

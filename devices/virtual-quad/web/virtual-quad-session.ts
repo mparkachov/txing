@@ -80,20 +80,26 @@ export const virtualQuadProjectedSession = (sparkplug: unknown): string | null =
   return data && typeof data === 'object' && 'sessionId' in data ? text(data.sessionId) : null
 }
 
+export const matchesVirtualQuadSession = (
+  target: QuadTarget,
+  session: Session | null,
+  sparkplug: unknown,
+): boolean => {
+  const timestamp = extractSparkplugPayloadTimestamp(sparkplug)
+  return session !== null && session.sessionId !== null &&
+    session.availabilityWatermarkMs !== null && timestamp !== null && timestamp >= session.availabilityWatermarkMs &&
+    virtualQuadProjectedSession(sparkplug) === session.sessionId &&
+    hasLiveSparkplugDeviceProjection(sparkplug, target)
+}
+
 export const isVirtualQuadProjectionFresh = (
   target: QuadTarget,
   session: Session | null,
   sparkplug: unknown,
   now: number,
-): boolean => {
-  const timestamp = extractSparkplugPayloadTimestamp(sparkplug)
-  return session !== null && session.sessionId !== null &&
-    (session.phase === 'starting' || session.phase === 'operational') &&
-    session.availabilityWatermarkMs !== null && session.availabilityExpiresAtMs !== null &&
-    timestamp !== null && timestamp >= session.availabilityWatermarkMs && now < session.availabilityExpiresAtMs &&
-    virtualQuadProjectedSession(sparkplug) === session.sessionId &&
-    hasLiveSparkplugDeviceProjection(sparkplug, target)
-}
+): boolean => session !== null && (session.phase === 'starting' || session.phase === 'operational') &&
+  session.availabilityExpiresAtMs !== null && now < session.availabilityExpiresAtMs &&
+  matchesVirtualQuadSession(target, session, sparkplug)
 
 type Snapshot = {
   target: QuadTarget

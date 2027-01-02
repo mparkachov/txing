@@ -1947,10 +1947,7 @@ function App({ initialAuthError = '' }: AppProps) {
           >
             {redcon ?? (shutdown?.state === 'pending' ? '…' : '?')}
           </span>
-          <span className="catalog-card-link-line">{label}
-            {shutdown && shutdown.state !== 'verified' &&
-              <span className="shutdown-status" data-state={shutdown.state}>{shutdown.label}</span>}
-          </span>
+          <span className="catalog-card-link-line">{label}</span>
         </span>
         <CapabilityStack
           thingName={item.thingName}
@@ -1959,6 +1956,8 @@ function App({ initialAuthError = '' }: AppProps) {
           sparkplugShadow={item.sparkplugShadow}
           sparkplugShadowStatus={item.sparkplugShadowStatus}
           agentStatus={sessionStatus?.agentStatus ?? readAgentStatus(item.deviceShadows?.agent, now)}
+          shutdown={shutdown}
+          transitions={sessionStatus?.capabilityTransitions}
           simulationExpiresAtMs={sessionStatus?.simulationExpiresAtMs}
         />
       </a>
@@ -2151,6 +2150,8 @@ function App({ initialAuthError = '' }: AppProps) {
           sparkplugShadow={navigationCapabilityShadow}
           sparkplugShadowStatus={navigationCapabilityStatus}
           agentStatus={navigationAgentStatus}
+          shutdown={shutdown}
+          transitions={session?.capabilityTransitions}
           simulationExpiresAtMs={session?.simulationExpiresAtMs}
           logAgent={!(isSelectedDeviceValid && hasAgentCapability)}
           className="navigation-capabilities"

@@ -1,6 +1,32 @@
 import type { AgentCapabilityStatus } from './agent-shadow-status'
+import type { ShutdownStatus } from './agent-shutdown'
 import type { ShadowName } from './shadow-protocol'
-import { extractSparkplugCapabilityAvailability } from './sparkplug-model'
+import { extractIsSparkplugUnavailable, extractSparkplugCapabilityAvailability } from './sparkplug-model'
+
+export type CapabilityTransitions = Partial<Record<ShadowName, {
+  label: string
+  expiresAtMs: number
+}>>
+
+// A transition affects the badge only. Availability, command gates and the
+// Session Log continue to use their own evidence even while the dot is yellow.
+export function capabilityBadge(
+  capability: ShadowName, state: ReturnType<typeof capabilityState>,
+  transition: CapabilityTransitions[string], shutdown: ShutdownStatus | undefined, now: number,
+) {
+  if (capability === 'agent' && shutdown) {
+    if (shutdown.state === 'verified') return { tone: 'inactive', label: 'stopped' }
+    return { tone: shutdown.state === 'unverified' ? 'inactive' : 'transition', label: shutdown.label }
+  }
+  if (state.label === 'starting' || state.label === 'stopping') {
+    const current = state.reported !== null && (state.label === 'stopping' || state.reported) &&
+      (!transition || now < transition.expiresAtMs)
+    return current ? { tone: 'transition', label: state.label } : { tone: 'inactive', label: 'unavailable' }
+  }
+  if (transition && now < transition.expiresAtMs && state.reported !== null &&
+      (capability !== 'agent' || state.reported)) return { tone: 'transition', label: transition.label }
+  return { tone: state.active ? 'active' : 'inactive', label: state.label }
+}
 
 export function capabilityState(capability: ShadowName, sparkplugShadow: unknown, sparkplugReady: boolean,
   agentStatus: AgentCapabilityStatus | undefined, agentActive: boolean,
@@ -25,5 +51,6 @@ export function capabilityState(capability: ShadowName, sparkplugShadow: unknown
       ? 'simulation readiness expired' : state === 'unavailable' ? `${capability} status unavailable` : `${capability} ${state}`
   const logState = capability === 'agent' && !active ? `${state}:${agentReason ?? ''}` :
     message === 'simulation readiness expired' ? 'expired' : state
-  return { active, label, state, message, logState }
+  const reported = extractIsSparkplugUnavailable(sparkplugShadow) ? null : observed
+  return { active, label, state, message, logState, reported }
 }

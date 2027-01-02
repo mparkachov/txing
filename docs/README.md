@@ -59,9 +59,12 @@ capabilities for each AWS IoT ThingType:
 - `tbot`: `sparkplug`, `thread`, `power`, `board`, `mavlink`, `video`, `agent`
 - `cyberbrick`: `sparkplug`, `ble`, `power`, `board`, `mavlink`, `video`
 - `cloud-mcu`: `sparkplug`, `sqs`, `power`, `ecs`
+- `virtual-quad`: `sparkplug`, `simulation`, `mavlink`, `video`, `agent`
 - `weather`: `sparkplug`, `ble`, `power`, `weather`
 - `power`: `sparkplug`, `ble`, `power`
+- `power-nrf`: `sparkplug`, `thread`, `power`
 - `power-si`: `sparkplug`, `thread`, `power`
 - `mac`: `sparkplug`, `power`, `board`, `mcp`, `video`
 
-There is no `device` named shadow in the current implementation.
+See [Office capability badges](components/office.md#capability-badges) for
+the status colors. There is no `device` named shadow in the current implementation.

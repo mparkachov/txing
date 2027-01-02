@@ -84,7 +84,21 @@ describe('virtual quad agent shadow status', () => {
   test('distinguishes stopped, stopping and replacement startup', () => {
     expect(read({ lifecycle: { ...reported.lifecycle, state: 'stopped' } })).toBe('stopped')
     expect(read({ lifecycle: { ...reported.lifecycle, state: 'stopping' } })).toBe('stopping')
+    expect(read({ lifecycle: { ...reported.lifecycle, state: 'stopping' } }, 'quad-2')).toBe('unavailable')
     expect(read({ lifecycle: { ...reported.lifecycle, state: 'starting' } })).toBe('starting')
+  })
+
+  test('only current startup checks are a transition and they leave chat unavailable', () => {
+    for (const reason of ['mcp', 'live', 'verifying', 'configuration', 'service', 'mcp_failed', 'verification_failed']) {
+      const chat = { ...reported.runtime.chat, available: false, reason }
+      const shadow = { state: { reported: { ...reported, runtime: { ...reported.runtime, chat } } } }
+      const status = readAgentStatus(shadow, now, 'quad-1')
+      const waiting = ['mcp', 'live', 'verifying'].includes(reason)
+      expect(status.active).toBe(false)
+      expect(!status.active && status.transitionUntilMs).toBe(waiting ? now + 15_000 : undefined)
+      expect(readAgentConversationRun(shadow, 'quad', now, 'quad-1')).toBeNull()
+      expect(readAgentStatus(shadow, now + 15_000, 'quad-1')).not.toHaveProperty('transitionUntilMs')
+    }
   })
 
   test('explains unavailable verification without changing the badge state', () => {
@@ -148,7 +162,7 @@ describe('virtual quad agent shadow status', () => {
       sparkplugShadowStatus="ready"
       agentStatus={{ active: false, label: 'stopping' }}
     />)
-    expect(markup).toContain('catalog-status-capability-inactive" title="agent: stopping"')
+    expect(markup).toContain('catalog-status-capability-transition" title="agent: stopping"')
     expect(markup).toContain('catalog-status-capability-active" title="video: active"')
   })
 
@@ -157,11 +171,24 @@ describe('virtual quad agent shadow status', () => {
       thingName="quad-1"
       label="Virtual quad"
       capabilities={['mavlink', 'agent']}
-      sparkplugShadow={{ state: { reported: { payload: { metrics: { capability: { mavlink: true } } } } } }}
+      sparkplugShadow={{ state: { reported: { payload: { metrics: { capability: { mavlink: true, agent: true } } } } } }}
       sparkplugShadowStatus="ready"
       agentStatus={{ active: false, label: 'starting' }}
     />)
     expect(markup).toContain('catalog-status-capability-active" title="mavlink: active"')
+    expect(markup).toContain('catalog-status-capability-transition" title="agent: starting"')
+  })
+
+  test('waiting for verification is yellow only while the sample and eligibility are current', () => {
+    const render = (agent: boolean, until: number) => renderToStaticMarkup(
+      <CapabilityStack thingName="bot" label="bot" capabilities={['agent']}
+        sparkplugShadow={{ state: { reported: { payload: { metrics: { capability: { agent } } } } } }}
+        sparkplugShadowStatus="ready" agentStatus={{ active: false, label: 'unavailable',
+          reason: 'verifying status', transitionUntilMs: until }} />,
+    )
+    expect(render(true, Date.now() + 10_000)).toContain('catalog-status-capability-transition" title="agent: verifying status"')
+    expect(render(false, Date.now() + 10_000)).toContain('catalog-status-capability-inactive')
+    expect(render(true, Date.now())).toContain('catalog-status-capability-inactive')
   })
 })
 

@@ -104,7 +104,9 @@ capability:indicator a owl:NamedIndividual, capability:OfficePresentation ;
 
 capability:badge a owl:NamedIndividual, capability:OfficePresentation ;
     skos:prefLabel "Capability badge"@en ;
-    skos:definition "The Office status display for an individual declared capability, derived from the evidence that applies to that kind."@en .
+    skos:definition "The Office status display for an individual declared capability, derived from the evidence that applies to that kind."@en ;
+    skos:scopeNote "Office shows yellow during an evidenced transition, green for verified availability and gray for inactivity or missing evidence. The transition changes only the presentation. Reported availability remains Boolean."@en ;
+    dcterms:source <../docs/components/office.md#capability-badges> .
 
 capability:presentedAs a owl:ObjectProperty, owl:FunctionalProperty ;
     skos:prefLabel "presented in Office as"@en ;

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { useAgentCapabilityActive, type AgentCapabilityStatus } from './agent-shadow-status'
 import type { ShadowName } from './shadow-protocol'
 import { useSessionEvents } from './session-events'
-import { capabilityState } from './capability-state'
+import type { ShutdownStatus } from './agent-shutdown'
+import { capabilityBadge, capabilityState, type CapabilityTransitions } from './capability-state'
 
 export type CapabilityStackStatus = 'loading' | 'ready' | 'error'
 
@@ -13,6 +14,8 @@ type CapabilityStackProps = {
   sparkplugShadow: unknown | null
   sparkplugShadowStatus: CapabilityStackStatus
   agentStatus?: AgentCapabilityStatus
+  shutdown?: ShutdownStatus
+  transitions?: CapabilityTransitions
   simulationExpiresAtMs?: number | null
   className?: string
   logAgent?: boolean
@@ -25,6 +28,8 @@ function CapabilityStack({
   sparkplugShadow,
   sparkplugShadowStatus,
   agentStatus,
+  shutdown,
+  transitions,
   simulationExpiresAtMs,
   className,
   logAgent = true,
@@ -32,6 +37,8 @@ function CapabilityStack({
   const [now, setNow] = useState(Date.now)
   const simulationFresh = simulationExpiresAtMs != null && now < simulationExpiresAtMs
   const agentActive = useAgentCapabilityActive(agentStatus, sparkplugShadow, sparkplugShadowStatus === 'ready')
+  const agentWait = agentStatus?.active === false && agentStatus.transitionUntilMs
+    ? { label: agentStatus.reason ?? agentStatus.label, expiresAtMs: agentStatus.transitionUntilMs } : undefined
   const { transition } = useSessionEvents()
   const previousCapabilities = useRef<readonly ShadowName[]>([])
   useEffect(() => {
@@ -47,11 +54,15 @@ function CapabilityStack({
       transition(`capability:${capability}`, state.logState, state.message, state.active ? 'success' : 'neutral')
     }
   }, [capabilities, sparkplugShadow, sparkplugShadowStatus, agentActive, agentStatus, simulationFresh, simulationExpiresAtMs, logAgent, transition])
+  const nextExpiry = Math.min(...[
+    simulationExpiresAtMs, agentWait?.expiresAtMs,
+    ...Object.values(transitions ?? {}).map(item => item?.expiresAtMs),
+  ].filter((at): at is number => at != null && at > now))
   useEffect(() => {
-    if (!simulationFresh) return
-    const timer = window.setTimeout(() => setNow(Math.max(simulationExpiresAtMs, Date.now())), Math.max(0, simulationExpiresAtMs - Date.now()))
+    if (!Number.isFinite(nextExpiry)) return
+    const timer = window.setTimeout(() => setNow(Math.max(nextExpiry, Date.now())), Math.max(0, nextExpiry - Date.now()))
     return () => window.clearTimeout(timer)
-  }, [simulationFresh, simulationExpiresAtMs])
+  }, [nextExpiry])
 
   const visibleCapabilities = capabilities.filter((capability) => capability !== 'sparkplug')
   if (visibleCapabilities.length === 0) {
@@ -63,17 +74,18 @@ function CapabilityStack({
   return (
     <span className={classes} aria-label={`Capability status for ${label}`}>
       {visibleCapabilities.reverse().map((capability) => {
-        const { active: isActive, label: statusLabel } = capabilityState(capability, sparkplugShadow,
+        const state = capabilityState(capability, sparkplugShadow,
           sparkplugShadowStatus === 'ready', agentStatus, agentActive, simulationFresh, simulationExpiresAtMs)
+        const progress = capability === 'agent' ? agentWait : transitions?.[capability]
+        const badge = capabilityBadge(capability, state, progress, shutdown, now)
+        const description = `${capability}: ${badge.label}`
         return (
           <span
             key={`${thingName}:${capability}`}
-            className={`catalog-status-capability ${
-              isActive
-                ? 'catalog-status-capability-active'
-                : 'catalog-status-capability-inactive'
-            }`}
-            title={`${capability}: ${statusLabel}`}
+            className={`catalog-status-capability catalog-status-capability-${badge.tone}`}
+            title={description}
+            role="img"
+            aria-label={description}
           >
             <span className="catalog-status-capability-dot" aria-hidden="true" />
             <span className="catalog-status-capability-label">{capability}</span>

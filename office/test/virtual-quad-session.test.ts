@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import quad from '../../devices/virtual-quad/web/virtual-quad-adapter'
 import { readQuadMavlinkStatus, readQuadMediaAvailability } from '../../devices/virtual-quad/web/virtual-quad-media-status'
 import { canStartVirtualQuad, readVirtualQuadCommandResult, readVirtualQuadLifecycleMessage } from '../../devices/virtual-quad/web/virtual-quad-redcon'
 import {
@@ -41,6 +42,24 @@ test('virtual quad session phase requires a matching reservation shape', () => {
   expect(readVirtualQuadSession(simulation('stopped', null))?.terminalRevision).toBe(8)
   expect(readVirtualQuadSession(simulation('stopped', 'new-session'))).toBeNull()
   expect(readVirtualQuadSession(simulation('starting', null))).toBeNull()
+})
+
+test('only the current simulator phase supplies a bounded transition, including outside live health', () => {
+  for (const phase of ['starting', 'stopping']) {
+    const report = simulation(phase, 'current').state.reported
+    const transitions = (projection: unknown, now = 2_000, availabilityExpiresAtMs: number | null = null) =>
+      quad.readCatalogStatus(target, { sparkplug: projection, simulation: { state: { reported: {
+        ...report, startupDeadlineMs: 9_000, shutdownDeadlineMs: 8_000, availabilityExpiresAtMs,
+      } } } }, now).capabilityTransitions
+    const match = sparkplug(1_000, 'current')
+    const expiresAtMs = phase === 'starting' ? 9_000 : 8_000
+    expect(transitions(match)).toEqual({ simulation: { label: phase, expiresAtMs } })
+    expect(transitions(match, expiresAtMs)).toBeUndefined()
+    expect(transitions(match, 2_000, 2_000)).toBeUndefined()
+    expect(transitions(sparkplug(999, 'current'))).toBeUndefined()
+    expect(transitions(sparkplug(1_000, 'previous'))).toBeUndefined()
+    expect(transitions(sparkplug(1_000, 'current', 'DDEATH'))).toBeUndefined()
+  }
 })
 
 function cameraTransition(phase = 'operational') {

@@ -196,9 +196,15 @@ Current capabilities:
 - `raspi`: `sparkplug`
 - `cloud`: `sparkplug`
 - `unit`: `sparkplug`, `ble`, `power`, `board`, `mcp`, `video`
+- `tbot`: `sparkplug`, `thread`, `power`, `board`, `mavlink`, `video`, `agent`
+- `cyberbrick`: `sparkplug`, `ble`, `power`, `board`, `mavlink`, `video`
 - `cloud-mcu`: `sparkplug`, `sqs`, `power`, `ecs`
+- `virtual-quad`: `sparkplug`, `simulation`, `mavlink`, `video`, `agent`
 - `weather`: `sparkplug`, `ble`, `power`, `weather`
 - `power`: `sparkplug`, `ble`, `power`
+- `power-nrf`: `sparkplug`, `thread`, `power`
+- `power-si`: `sparkplug`, `thread`, `power`
+- `mac`: `sparkplug`, `power`, `board`, `mcp`, `video`
 
 There is no `device` named shadow in the current implementation.
 

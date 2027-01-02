@@ -207,7 +207,7 @@ publishes it for virtual quad when MAVLink is ready at REDCON 2 or 1. The
 determines REDCON and flight authority. Missing or invalid availability is
 unverified. Explicit false or registry capability removal revokes execution.
 Office reads the `agent` shadow for every device declaring `agent`. The
-badge on both the rig card and device header requires that Sparkplug
+green badge on both the rig card and device header requires that Sparkplug
 reports eligibility and the agent shadow identifies a verified `running` run
 with an unexpired activation deadline. Virtual quad also requires the matching
 fresh simulator session. Office treats lifecycle verification aged 135 seconds
@@ -219,6 +219,8 @@ and device authority before accepting conversation work.
 The badge can show a running agent at REDCON 2 with the camera off. Debug shows
 the MAVLink and video connection states and control ownership separately.
 Both device types also require the chat proof below. Older assignments without a readiness profile remain unavailable in Office.
+The [yellow badge](../components/office.md#capability-badges) indicates a
+transition. It cannot grant chat access, preserve eligibility or confirm shutdown.
 
 ### Hosted chat readiness
 

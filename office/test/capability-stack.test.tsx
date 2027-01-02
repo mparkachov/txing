@@ -4,8 +4,53 @@ import { readFileSync } from 'node:fs'
 import CapabilityStack from '../src/CapabilityStack'
 import { parseCapabilitiesSet } from '../src/catalog-api'
 import { listDeviceWebAdapters } from '../src/device-registry'
+import type { ShutdownStatus } from '../src/agent-shutdown'
 
 describe('capability stack', () => {
+  test('shutdown details stay in the agent tooltip and accessible name across both views', () => {
+    const projection = { state: { reported: { payload: { metrics: {
+      redcon: 4, capability: { agent: false, video: false },
+    } } } } }
+    const render = (shutdown: ShutdownStatus, header: boolean) => renderToStaticMarkup(
+      <CapabilityStack thingName="bot" label="bot" capabilities={['agent', 'video']}
+        className={header ? 'navigation-capabilities' : undefined}
+        sparkplugShadow={header ? { namedShadows: { sparkplug: projection } } : projection}
+        sparkplugShadowStatus="ready" shutdown={shutdown} agentStatus={{ active: false, label: 'stopped' }} />,
+    )
+    for (const header of [false, true]) {
+      for (const [state, label, tone] of [
+        ['pending', 'Shutting down', 'transition'], ['pending', 'Agent terminating', 'transition'],
+        ['delayed', 'Shutdown delayed', 'transition'], ['unverified', 'Shutdown unverified', 'inactive'],
+        ['verified', 'Agent terminated at 12:00', 'inactive'],
+      ] as const) {
+        const html = render({ state, label }, header)
+        const detail = state === 'verified' ? 'stopped' : label
+        expect(html).toContain(`catalog-status-capability-${tone}" title="agent: ${detail}"`)
+        expect(html).toContain(`aria-label="agent: ${detail}"`)
+        expect(html).toContain('catalog-status-capability-inactive" title="video: inactive"')
+        expect(html.replace(/<[^>]*>/g, '')).toBe('videoagent')
+      }
+    }
+  })
+
+  test('a transition applies only to its capability and expires without changing availability', () => {
+    const now = Date.now()
+    const render = (expiresAtMs: number, messageType = 'DDATA') => renderToStaticMarkup(
+      <CapabilityStack thingName="bot" label="bot" capabilities={['video', 'power', 'mcp']}
+        sparkplugShadowStatus="ready" sparkplugShadow={{ state: { reported: {
+          topic: { messageType }, payload: { metrics: { capability: { video: true, power: true, mcp: false } } },
+        } } }} transitions={{ video: { label: 'stopping', expiresAtMs }, mcp: { label: 'starting', expiresAtMs } }} />,
+    )
+    const moving = render(now + 10_000)
+    expect(moving).toContain('catalog-status-capability-transition" title="video: stopping"')
+    expect(moving).toContain('catalog-status-capability-transition" title="mcp: starting"')
+    expect(moving).toContain('catalog-status-capability-active" title="power: active"')
+    const expired = render(now)
+    expect(expired).toContain('catalog-status-capability-active" title="video: active"')
+    expect(expired).toContain('catalog-status-capability-inactive" title="mcp: inactive"')
+    expect(render(now + 10_000, 'DDEATH')).not.toContain('catalog-status-capability-transition')
+  })
+
   test('renders visible active and inactive capability status chips', () => {
     const markup = renderToStaticMarkup(
       <CapabilityStack

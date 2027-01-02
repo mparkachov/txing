@@ -61,15 +61,34 @@ For `unit` devices, the Go unit daemon publishes retained
 `video`. Sparkplug projection reflects those into the capability stack; `video`
 becomes enabled only when the native KVS worker is ready.
 
-Catalog cards and route headers show every declared capability except
-`sparkplug`, which is represented by the REDCON indicator. The capability
-badges use the reported Sparkplug shadow projection. The virtual quad's
-`simulation` badge also respects the matching session's expiry from the
-`simulation` shadow. For every eligible device declaring `agent`, the Agent
-badge requires a currently verified running assignment in the `agent` shadow.
-Office also requires [verified chat readiness](#hosted-live-chat). Browser connection status
-appears in the video overlay.
+### Capability badges
+
+Catalog cards and route headers use the same badge for each declared
+capability. The REDCON indicator represents `sparkplug`. Hover over a badge
+for its status. Screen readers receive the same description.
+
+| Badge | Meaning |
+| --- | --- |
+| Green | The required availability checks pass and no transition is in progress. |
+| Yellow | Current evidence shows a transition, such as startup, verification or shutdown. |
+| Gray | The capability is inactive, unavailable, failed or lacks current evidence. |
+
+Yellow takes precedence over either steady color. It describes only the
+capability changing state. A REDCON request, a browser connection attempt
+or a missing report alone cannot turn a badge yellow. Capabilities that
+only report Boolean availability keep their green and gray states.
+The video overlay shows browser connections separately.
+
+Office reads availability from the Sparkplug projection. The virtual quad
+adapter also checks the matching simulation session. It reports startup and
+shutdown until the relevant deadline, even before the first heartbeat or
+after Stop withdraws availability. An eligible agent shows yellow during
+startup and while a fresh status sample reports waiting for MCP, GPT-Live
+or chat verification. Green requires a verified running assignment in the
+`agent` shadow and [verified chat readiness](#hosted-live-chat).
 [Agent badge and shadow contract](../contracts/agent-shadow.md#device-and-office-boundaries)
+
+### Device views
 
 The device registry selects a type-owned web adapter. The virtual-quad session
 adapter interprets the matching simulation and Sparkplug projections, supplies
@@ -116,8 +135,10 @@ On TBot and the virtual quad the rig card and device header highlight
 REDCON 4 once both device sleep and [hosted shutdown](../contracts/agent-shadow.md#verified-shutdown)
 are verified. The quad also requires a matching stopped simulator session.
 The device report still withdraws capabilities immediately, ends the command
-wait and leaves wake available. A gray Agent badge tells you that the
-agent is unavailable. Use the REDCON indicator to check full shutdown.
+wait and leaves wake available. The Agent badge is yellow while shutdown
+is pending or delayed. It turns gray on confirmed shutdown or when evidence
+is insufficient. Only a highlighted REDCON 4 confirms full shutdown.
+Hover over the Agent badge or REDCON 4 for details, or check the Session Log.
 
 | Office indication | What to check |
 | --- | --- |
@@ -162,8 +183,8 @@ If you see **Busy**, use **Retry** after the other conversation ends.
 Office marks unanswered messages **Interrupted** and never resends them.
 Check the device state before repeating a command. After reconnection,
 Send waits for fresh status from the new connection.
-The panel hides and disconnects when the Agent
-badge goes gray. The transcript scrolls within the panel and stays in memory
+The panel hides and disconnects when the Agent badge leaves green.
+The transcript scrolls within the panel and stays in memory
 for the current conversation. Session Log records changes between available
 and unavailable Agent badge states for the selected device, with the reason
 Office can identify. Unavailable or not-reported states describe Office's

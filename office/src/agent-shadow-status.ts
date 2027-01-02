@@ -13,7 +13,12 @@ const verificationMaxAgeMs = 135_000
 
 export type AgentCapabilityStatus =
   | { active: true; label: 'running'; activationDeadlineMs: number; expiresAtMs: number; liveVideoConnected?: boolean }
-  | { active: false; label: 'stopped' | 'stopping' | 'expired' | 'error' | 'unavailable' | 'starting'; reason?: string }
+  | {
+    active: false
+    label: 'stopped' | 'stopping' | 'expired' | 'error' | 'unavailable' | 'starting'
+    reason?: string
+    transitionUntilMs?: number
+  }
 
 export function useAgentCapabilityActive(
   status: AgentCapabilityStatus | undefined, sparkplugShadow: unknown, sparkplugReady: boolean,
@@ -33,10 +38,12 @@ export function useAgentCapabilityActive(
 export function readAgentStatus(shadow: unknown, nowMs: number, sessionId?: string | null): AgentCapabilityStatus {
   const reported = extractReportedState(shadow)
   const lifecycle = field(reported?.lifecycle, 'state')
-  if (lifecycle === 'stopped' || lifecycle === 'stopping' || lifecycle === 'expired' || lifecycle === 'error') {
+  if (lifecycle === 'stopped' || lifecycle === 'expired' || lifecycle === 'error') {
     return { active: false, label: lifecycle }
   }
   const activationId = field(reported?.activation, 'id')
+  if (lifecycle === 'stopping' && (sessionId == null || activationId === sessionId))
+    return { active: false, label: lifecycle }
   if (!reported) return { active: false, label: 'unavailable', reason: 'agent shadow unavailable' }
   if (typeof activationId !== 'string' || !activationId)
     return { active: false, label: 'unavailable', reason: 'agent activation missing' }
@@ -49,7 +56,7 @@ export function readAgentStatus(shadow: unknown, nowMs: number, sessionId?: stri
     return { active: false, label: 'unavailable', reason: 'agent activation deadline missing or invalid' }
   const activationDeadlineMs = deadline * 1_000
   if (activationDeadlineMs <= nowMs) return { active: false, label: 'expired' }
-  if (lifecycle === 'starting') return { active: false, label: 'starting' }
+  if (lifecycle === 'starting') return { active: false, label: 'starting', transitionUntilMs: activationDeadlineMs }
   if (lifecycle !== 'running') return { active: false, label: 'unavailable', reason: 'agent lifecycle unavailable' }
 
   const runId = field(reported.run, 'id')
@@ -73,6 +80,7 @@ export function readAgentStatus(shadow: unknown, nowMs: number, sessionId?: stri
       nowMs >= sampledAt * 1000 + 15_000) {
     return { active: false, label: 'unavailable', reason: 'agent chat verification missing or expired' }
   }
+  expiresAtMs = Math.min(expiresAtMs, sampledAt * 1000 + 15_000)
   const startedAt = field(reported.activation, 'startedAt')
   if (field(chat, 'available') !== true || field(live, 'state') !== 'connected' ||
       field(field(reported.runtime, 'mavlink'), 'state') !== 'connected' ||
@@ -86,10 +94,12 @@ export function readAgentStatus(shadow: unknown, nowMs: number, sessionId?: stri
       ['mcp_failed', 'MCP status check failed'], ['verification_failed', 'status verification failed'],
     ])
     const reason = field(chat, 'reason')
+    const waiting = field(chat, 'available') === false &&
+      (reason === 'mcp' || reason === 'live' || reason === 'verifying')
     return { active: false, label: 'unavailable',
+      transitionUntilMs: waiting ? expiresAtMs : undefined,
       reason: (typeof reason === 'string' && reasons.get(reason)) || 'agent chat unverified' }
   }
-  expiresAtMs = Math.min(expiresAtMs, sampledAt * 1000 + 15_000)
   return { active: true, label: 'running', activationDeadlineMs, expiresAtMs,
     liveVideoConnected: field(live, 'videoConnected') === true }
 }
