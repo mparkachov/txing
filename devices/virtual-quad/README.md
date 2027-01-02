@@ -95,9 +95,12 @@ compare a reported landmark to an independently observed detail.
 
 On the selected device route, select REDCON 1 to start and REDCON 4 to stop.
 The REDCON indicator and countdown show startup and shutdown progress.
-The `simulation` badge is yellow during confirmed startup and shutdown
-phases. It turns green when the session is operational with a fresh
-SITL heartbeat and gray when stopped or missing current evidence.
+The `simulation` badge is yellow during confirmed startup and shutdown,
+including while the matching Sparkplug report catches up. It turns green
+when the session is operational with a fresh SITL heartbeat and gray when
+stopped or missing current evidence. During Stop, the Agent badge can
+remain yellow after the host terminates while Office checks the final
+session and shutdown reports.
 Stop withdraws live availability immediately. Debug shows the `simulation` session
 shadow at every REDCON level, including the last result after shutdown.
 The Session Log records simulator startup completion and the end of a

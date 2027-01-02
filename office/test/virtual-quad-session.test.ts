@@ -83,6 +83,66 @@ function cameraTransition(phase = 'operational') {
   return { previous, lagging, ready, projection }
 }
 
+test('a same-session startup stays yellow while the first heartbeat projection catches up', () => {
+  const at = Date.now()
+  const previous = sparkplug(at - 6_000, 'current').state.reported
+  const initial = {
+    ...previous.payload.metrics, redcon: 3, redconCommandId: 'current',
+    redconCommandTarget: 1, redconCommandStatus: 'accepted',
+    capability: { sparkplug: true, simulation: false, agent: false, mavlink: false, video: false },
+  }
+  const read = (change = {}, now = at) => quad.readCatalogStatus(target, {
+    sparkplug: { state: { reported: { ...previous, payload: { ...previous.payload,
+      metrics: { ...initial, ...change },
+    } } } },
+    simulation: { state: { reported: {
+      phase: 'starting', sessionId: 'current', terminalRevision: 8, startupDeadlineMs: at + 80_000,
+      availabilityWatermarkMs: at - 100, availabilityExpiresAtMs: at + 14_900,
+      run: { simulation: true, mavlink: true, video: false },
+    } } },
+  }, now)
+  expect(read().capabilityTransitions?.simulation?.label).toBe('starting')
+  expect(read().simulationExpiresAtMs).toBeNull()
+  expect(read().agentStatus?.active).toBe(false)
+  expect(read().redcon).toBe(3)
+  for (const change of [
+    { redconCommandId: 'older' }, { redconCommandStatus: 'failed' },
+    { virtualQuad: { sessionId: 'older' } }, { capability: { sparkplug: false } },
+  ]) expect(read(change).capabilityTransitions).toBeUndefined()
+  expect(read({}, at + 14_900).capabilityTransitions).toBeUndefined()
+})
+
+test('Stop can reach either shadow first without extending readiness or a previous session', () => {
+  const at = Date.now()
+  const read = (phase: string, isStop: boolean, ageMs: number, sessionId = 'current', messageType = 'DDATA') => {
+    const report = sparkplug(at - ageMs, sessionId, messageType).state.reported
+    const metrics = {
+      ...report.payload.metrics, redcon: isStop ? 3 : 1,
+      redconCommandStatus: isStop ? 'accepted' : 'succeeded',
+      redconCommandTarget: isStop ? 4 : 1, redconCommandId: isStop ? 'stop' : sessionId,
+      capability: { sparkplug: true, simulation: !isStop, mavlink: !isStop, video: !isStop, agent: !isStop },
+    }
+    return quad.readCatalogStatus(target, {
+      sparkplug: { state: { reported: { ...report, payload: { ...report.payload, metrics } } } },
+      simulation: { state: { reported: {
+        phase, sessionId: 'current', terminalRevision: 8, shutdownDeadlineMs: at + 29_000,
+        availabilityWatermarkMs: phase === 'stopping' ? at - 1_000 : at - 10_000,
+        availabilityExpiresAtMs: phase === 'stopping' ? null : at + 5_000,
+      } } },
+    }, at)
+  }
+  for (const result of [read('operational', true, 500), read('stopping', false, 5_000)]) {
+    expect(result.capabilityTransitions?.simulation?.label).toBe('stopping')
+    expect(result.redcon).toBe(3)
+    expect(result.agentStatus?.active).toBe(false)
+  }
+  for (const result of [
+    read('operational', true, 500, 'previous'), read('stopping', false, 5_000, 'previous'),
+    read('operational', true, 500, 'current', 'DDEATH'), read('stopping', false, 5_000, 'current', 'DDEATH'),
+    read('operational', true, 30_000), read('stopping', false, 15_000), read('failed', true, 500),
+  ]) expect(result.capabilityTransitions).toBeUndefined()
+})
+
 test('initial video and recovery recheck a lagging projection before replacing the REDCON 2 view', async () => {
   for (const phase of ['starting', 'operational']) {
     const { previous, lagging, ready } = cameraTransition(phase)

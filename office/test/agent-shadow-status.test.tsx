@@ -101,6 +101,33 @@ describe('virtual quad agent shadow status', () => {
     }
   })
 
+  test('a fresh service sample with MCP still starting keeps the badge yellow and chat closed', () => {
+    const startup = {
+      available: false, reason: 'service', live: { state: 'disconnected' },
+      mcp: { state: 'starting' }, model: { id: 'gpt-6.3-astra', state: 'pending' },
+    }
+    const shadow = (chat: unknown) => ({ state: { reported: {
+      ...reported, runtime: { ...reported.runtime, chat },
+    } } })
+    for (const id of ['quad-1', undefined]) {
+      const sample = shadow(startup)
+      expect(readAgentStatus(sample, now, id)).toMatchObject({
+        active: false, reason: 'starting conversation service', transitionUntilMs: now + 15_000,
+      })
+      expect(readAgentConversationRun(sample, 'bot', now, id)).toBeNull()
+      expect(readAgentStatus(sample, now + 15_000, id)).not.toHaveProperty('transitionUntilMs')
+    }
+    expect(readAgentStatus(shadow(startup), now, 'other')).not.toHaveProperty('transitionUntilMs')
+    for (const change of [
+      { mcp: { state: 'granted' } }, { mcp: { state: 'failed' } }, { model: { state: 'failed' } },
+      { reason: 'configuration' }, { reason: 'verification_failed' }, { reason: 'mcp_failed' },
+    ]) {
+      const status = readAgentStatus(shadow({ ...startup, ...change }), now)
+      expect(status.active).toBe(false)
+      expect(!status.active && status.transitionUntilMs).toBeUndefined()
+    }
+  })
+
   test('explains unavailable verification without changing the badge state', () => {
     const status = (patch: Partial<typeof reported> = {}, sessionId: string | null = 'quad-1') =>
       readAgentStatus({ state: { reported: { ...reported, ...patch } } }, now, sessionId)

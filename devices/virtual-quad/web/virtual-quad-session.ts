@@ -7,6 +7,7 @@ import {
   extractSparkplugCapabilityAvailability,
   extractSparkplugMetrics,
   extractSparkplugPayloadTimestamp,
+  extractSparkplugRedconCommandStatus,
   hasLiveSparkplugDeviceProjection,
 } from '../../../office/src/sparkplug-model'
 
@@ -80,26 +81,63 @@ export const virtualQuadProjectedSession = (sparkplug: unknown): string | null =
   return data && typeof data === 'object' && 'sessionId' in data ? text(data.sessionId) : null
 }
 
-export const matchesVirtualQuadSession = (
-  target: QuadTarget,
-  session: Session | null,
-  sparkplug: unknown,
-): boolean => {
-  const timestamp = extractSparkplugPayloadTimestamp(sparkplug)
-  return session !== null && session.sessionId !== null &&
-    session.availabilityWatermarkMs !== null && timestamp !== null && timestamp >= session.availabilityWatermarkMs &&
-    virtualQuadProjectedSession(sparkplug) === session.sessionId &&
-    hasLiveSparkplugDeviceProjection(sparkplug, target)
-}
+const sessionTimestamp = (target: QuadTarget, sessionId: string | null, sparkplug: unknown) =>
+  sessionId !== null && virtualQuadProjectedSession(sparkplug) === sessionId &&
+    hasLiveSparkplugDeviceProjection(sparkplug, target) ? extractSparkplugPayloadTimestamp(sparkplug) : null
 
 export const isVirtualQuadProjectionFresh = (
   target: QuadTarget,
   session: Session | null,
   sparkplug: unknown,
   now: number,
-): boolean => session !== null && (session.phase === 'starting' || session.phase === 'operational') &&
-  session.availabilityExpiresAtMs !== null && now < session.availabilityExpiresAtMs &&
-  matchesVirtualQuadSession(target, session, sparkplug)
+): boolean => {
+  if (!session || (session.phase !== 'starting' && session.phase !== 'operational')) return false
+  const timestamp = sessionTimestamp(target, session.sessionId, sparkplug)
+  return session.availabilityExpiresAtMs !== null && now < session.availabilityExpiresAtMs &&
+    session.availabilityWatermarkMs !== null && timestamp !== null && timestamp >= session.availabilityWatermarkMs
+}
+
+// Same upper bounds as HealthLimit and CleanupLimit in lambda/internal/session/state.go.
+const healthLimitMs = 15_000
+const cleanupLimitMs = 30_000
+
+// Lifecycle writes and their Sparkplug projections arrive separately. An
+// accepted command for this same session can still describe a transition
+// across the gap. It never satisfies the readiness watermark above.
+export function readVirtualQuadTransition(
+  target: QuadTarget, session: Session | null, sparkplug: unknown, now: number,
+) {
+  if (!session || session.phase === 'failed' || session.availabilityWatermarkMs === null) return
+  const sessionId = session.phase === 'stopped' ? session.lastSessionId : session.sessionId
+  const timestamp = sessionTimestamp(target, sessionId, sparkplug)
+  if (!sessionId || timestamp === null) return
+
+  const receipt = extractSparkplugRedconCommandStatus(sparkplug)
+  const commandId = text(extractSparkplugMetrics(sparkplug)?.redconCommandId)
+  const live = extractSparkplugCapabilityAvailability(sparkplug, 'sparkplug') === true
+  const behind = timestamp < session.availabilityWatermarkMs
+  const stopAccepted = live && commandId && receipt?.targetRedcon === 4 && receipt.status === 'accepted' &&
+    extractReportedRedcon(sparkplug) === 3 && extractSparkplugCapabilityAvailability(sparkplug, 'simulation') === false
+  if (stopAccepted && session.phase !== 'stopping') {
+    // Either Stop arrived first or the final simulator write arrived first.
+    if (behind !== (session.phase === 'stopped') || timestamp > now) return
+    const expiresAtMs = Math.min(timestamp + cleanupLimitMs, session.shutdownDeadlineMs ?? Infinity)
+    if (now < expiresAtMs) return { sessionId, label: 'stopping', expiresAtMs }
+    return
+  }
+  if (session.phase === 'stopped') return
+
+  if (behind) {
+    if (!live || receipt?.targetRedcon !== 1 || commandId !== sessionId ||
+        (receipt.status !== 'accepted' && !(session.phase === 'stopping' && receipt.status === 'succeeded'))) return
+  } else if (session.phase === 'operational') return
+  const stopping = session.phase === 'stopping'
+  const deadline = stopping ? session.shutdownDeadlineMs : session.startupDeadlineMs
+  if (deadline === null) return
+  const expiresAtMs = Math.min(deadline, session.availabilityExpiresAtMs ?? deadline,
+    behind ? timestamp + healthLimitMs : deadline)
+  if (now < expiresAtMs) return { sessionId, label: stopping ? 'stopping' : 'starting', expiresAtMs }
+}
 
 type Snapshot = {
   target: QuadTarget

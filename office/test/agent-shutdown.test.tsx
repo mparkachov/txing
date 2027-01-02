@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import quad from '../../devices/virtual-quad/web/virtual-quad-adapter'
 import { displayRedcon, readShutdown, type ShutdownStatus } from '../src/agent-shutdown'
 import { recordDeviceTransitions } from '../src/device-transition-events'
+import CapabilityStack from '../src/CapabilityStack'
 import SparkplugPanel from '../src/SparkplugPanel'
 
 const now = 110_000
@@ -93,6 +94,43 @@ test('quad requires terminal simulation evidence for the same session and projec
     expect(result(shadow(invalid))?.state).toBe('unverified')
   expect(readShutdown(4, true, projection, shadow(stopped), now,
     { stopped: true, lastSessionId: 'newer' })?.state).toBe('unverified')
+})
+
+test('quad shutdown stays yellow across agent termination and the final device report', () => {
+  const at = Date.now()
+  const target = { kind: 'device', groupId: 'town', edgeNodeId: 'cloud', deviceId: 'quad' } as const
+  const simulation = shadow({ phase: 'stopping', terminalRevision: 3, sessionId: 'a',
+    availabilityWatermarkMs: at - 5_000, shutdownDeadlineMs: at + 25_000 })
+  const projection = { version: 11, ...shadow({ topic: { ...target, messageType: 'DDATA' },
+    payload: { timestamp: at - 5_000, metrics: { redcon: 3, virtualQuad: { sessionId: 'a' },
+      redconCommandStatus: 'accepted', redconCommandTarget: 4, redconCommandId: 'stop-a',
+      capability: { agent: false, simulation: false, video: false, sparkplug: true } } },
+  }) }
+  const badges = (agent: unknown, sim = simulation) => {
+    const view = quad.readCatalogStatus(target, { simulation: sim, sparkplug: projection, agent }, at)
+    expect(view.agentStatus?.active).toBe(false)
+    expect(view.simulationExpiresAtMs).toBeNull()
+    return renderToStaticMarkup(<CapabilityStack thingName="quad" label="quad"
+      capabilities={['simulation', 'agent', 'video']} sparkplugShadow={projection}
+      sparkplugShadowStatus="ready" agentStatus={view.agentStatus} transitions={view.capabilityTransitions} />)
+  }
+  for (const agent of [
+    { ...stopping, lifecycle: { state: 'running' } }, stopping, stopped,
+  ]) {
+    const html = badges(shadow(agent))
+    expect(html).toContain('capability-transition" title="agent: stopping"')
+    expect(html).toContain('capability-transition" title="simulation: stopping"')
+    expect(html).toContain('capability-inactive" title="video: inactive"')
+  }
+  const terminal = shadow({ phase: 'stopped', terminalRevision: 4, lastSessionId: 'a',
+    availabilityWatermarkMs: at })
+  expect(badges(shadow(stopped), terminal)).toContain('capability-transition" title="agent: stopping"')
+  for (const agent of [undefined, { ...stopped, activation: { id: 'old' } },
+    { ...stopped, lastShutdown: { ...lastShutdown, runId: 'previous' } },
+    { ...stopping, controller: { ...stopping.controller, runActivationId: 'old' } },
+    { ...stopping, activation: { id: 'old' } }, { ...stopped, lifecycle: { state: 'error' } }]) {
+    expect(badges(shadow(agent))).not.toContain('capability-transition" title="agent:')
+  }
 })
 
 test('only verified shutdown highlights 4 and records it, while wake remains available', () => {

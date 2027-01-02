@@ -79,12 +79,17 @@ or a missing report alone cannot turn a badge yellow. Capabilities that
 only report Boolean availability keep their green and gray states.
 The video overlay shows browser connections separately.
 
-Office reads availability from the Sparkplug projection. The virtual quad
-adapter also checks the matching simulation session. It reports startup and
-shutdown until the relevant deadline, even before the first heartbeat or
-after Stop withdraws availability. An eligible agent shows yellow during
-startup and while a fresh status sample reports waiting for MCP, GPT-Live
-or chat verification. Green requires a verified running assignment in the
+The virtual quad writes simulation state and publishes Sparkplug separately.
+During startup or shutdown, the badge can stay yellow while the second
+report catches up. Office checks the device, session, command receipt and
+deadlines. Green still requires fresh, matching availability evidence.
+
+An eligible agent shows yellow during startup and while a fresh status
+sample reports waiting for MCP, GPT-Live or chat verification. The first
+sample can report the conversation service unavailable while MCP is
+starting and the configured model is pending. Office shows yellow for
+that combination. A service error alone stays gray.
+Green requires a verified running assignment in the
 `agent` shadow and [verified chat readiness](#hosted-live-chat).
 [Agent badge and shadow contract](../contracts/agent-shadow.md#device-and-office-boundaries)
 
@@ -136,8 +141,11 @@ REDCON 4 once both device sleep and [hosted shutdown](../contracts/agent-shadow.
 are verified. The quad also requires a matching stopped simulator session.
 The device report still withdraws capabilities immediately, ends the command
 wait and leaves wake available. The Agent badge is yellow while shutdown
-is pending or delayed. It turns gray on confirmed shutdown or when evidence
-is insufficient. Only a highlighted REDCON 4 confirms full shutdown.
+is pending or delayed. On the virtual quad, the agent can terminate at
+REDCON 3 while the simulator is still stopping. The badge stays yellow
+for that activation until Office finishes checking shutdown. It turns
+gray on confirmation or when transition evidence is missing or expires.
+Only a highlighted REDCON 4 confirms full shutdown.
 Hover over the Agent badge or REDCON 4 for details, or check the Session Log.
 
 | Office indication | What to check |

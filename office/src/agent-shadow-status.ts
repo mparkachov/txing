@@ -42,7 +42,7 @@ export function readAgentStatus(shadow: unknown, nowMs: number, sessionId?: stri
     return { active: false, label: lifecycle }
   }
   const activationId = field(reported?.activation, 'id')
-  if (lifecycle === 'stopping' && (sessionId == null || activationId === sessionId))
+  if (lifecycle === 'stopping' && (sessionId === undefined || (sessionId !== null && activationId === sessionId)))
     return { active: false, label: lifecycle }
   if (!reported) return { active: false, label: 'unavailable', reason: 'agent shadow unavailable' }
   if (typeof activationId !== 'string' || !activationId)
@@ -74,6 +74,8 @@ export function readAgentStatus(shadow: unknown, nowMs: number, sessionId?: stri
   const sampledAt = field(reported.runtime, 'sampledAt')
   const proof = field(chat, 'verifiedAt')
   const model = field(chat, 'model')
+  const knownModel = liveModels.some((id) => id === field(model, 'id'))
+  const mcpState = field(field(chat, 'mcp'), 'state')
   const live = field(chat, 'live')
   if (profile !== 'live-mcp' || field(reported.runtime, 'runId') !== runId ||
       typeof sampledAt !== 'number' || !Number.isSafeInteger(sampledAt) || sampledAt * 1000 > nowMs ||
@@ -84,8 +86,7 @@ export function readAgentStatus(shadow: unknown, nowMs: number, sessionId?: stri
   const startedAt = field(reported.activation, 'startedAt')
   if (field(chat, 'available') !== true || field(live, 'state') !== 'connected' ||
       field(field(reported.runtime, 'mavlink'), 'state') !== 'connected' ||
-      field(field(chat, 'mcp'), 'state') !== 'verified' || field(model, 'state') !== 'verified' ||
-      !liveModels.some((id) => id === field(model, 'id')) ||
+      mcpState !== 'verified' || field(model, 'state') !== 'verified' || !knownModel ||
       typeof proof !== 'number' || !Number.isSafeInteger(proof) || proof <= 0 || proof > sampledAt ||
       typeof startedAt !== 'number' || !Number.isSafeInteger(startedAt) || proof < startedAt) {
     const reasons = new Map([
@@ -94,6 +95,13 @@ export function readAgentStatus(shadow: unknown, nowMs: number, sessionId?: stri
       ['mcp_failed', 'MCP status check failed'], ['verification_failed', 'status verification failed'],
     ])
     const reason = field(chat, 'reason')
+    // The first sample can arrive before the conversation endpoint is serving.
+    // A service error alone says nothing about whether setup is progressing.
+    const serviceStarting = reason === 'service' && mcpState === 'starting' &&
+      knownModel && field(model, 'state') === 'pending' && field(chat, 'available') === false
+    if (serviceStarting) return {
+      active: false, label: 'unavailable', reason: 'starting conversation service', transitionUntilMs: expiresAtMs,
+    }
     const waiting = field(chat, 'available') === false &&
       (reason === 'mcp' || reason === 'live' || reason === 'verifying')
     return { active: false, label: 'unavailable',
@@ -102,4 +110,19 @@ export function readAgentStatus(shadow: unknown, nowMs: number, sessionId?: stri
   }
   return { active: true, label: 'running', activationDeadlineMs, expiresAtMs,
     liveVideoConnected: field(live, 'videoConnected') === true }
+}
+
+// The simulator can still be stopping after the controller clears the run.
+// Only the matching activation participates in that transition.
+export function agentMatchesShutdown(shadow: unknown, sessionId: string): boolean {
+  const reported = extractReportedState(shadow)
+  if (!reported || reported.lastError != null || field(reported.activation, 'id') !== sessionId) return false
+  const state = field(reported.lifecycle, 'state')
+  if (state === 'stopped') {
+    const runId = field(reported.lastShutdown, 'runId')
+    return field(reported.lastShutdown, 'activationId') === sessionId &&
+      typeof runId === 'string' && runId !== '' && runId === field(reported.controller, 'lastRunId')
+  }
+  return (state === 'starting' || state === 'running' || state === 'stopping') &&
+    field(reported.controller, 'runActivationId') === sessionId
 }

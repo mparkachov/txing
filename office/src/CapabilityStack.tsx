@@ -76,7 +76,7 @@ function CapabilityStack({
       {visibleCapabilities.reverse().map((capability) => {
         const state = capabilityState(capability, sparkplugShadow,
           sparkplugShadowStatus === 'ready', agentStatus, agentActive, simulationFresh, simulationExpiresAtMs)
-        const progress = capability === 'agent' ? agentWait : transitions?.[capability]
+        const progress = transitions?.[capability] ?? (capability === 'agent' ? agentWait : undefined)
         const badge = capabilityBadge(capability, state, progress, shutdown, now)
         const description = `${capability}: ${badge.label}`
         return (

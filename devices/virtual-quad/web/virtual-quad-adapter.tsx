@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { DeviceSessionProps, SessionDeviceWebAdapter } from '../../../office/src/device-adapter'
-import { readAgentStatus } from '../../../office/src/agent-shadow-status'
+import { agentMatchesShutdown, readAgentStatus } from '../../../office/src/agent-shadow-status'
 import type { CapabilityTransitions } from '../../../office/src/capability-state'
 import {
   extractReportedRedcon, extractSparkplugCapabilityAvailability, hasLiveSparkplugDeviceProjection,
@@ -10,24 +10,23 @@ import { readQuadMediaAvailability } from './virtual-quad-media-status'
 import { useVirtualQuadRedcon } from './virtual-quad-redcon'
 import {
   isVirtualQuadProjectionFresh,
-  matchesVirtualQuadSession,
   readVirtualQuadNavigationTimeout,
   readVirtualQuadSession,
+  readVirtualQuadTransition,
   useVirtualQuadSession,
   virtualQuadProjectedSession,
 } from './virtual-quad-session'
 
 function capabilityTransitions(
-  target: DeviceSessionProps['target'], session: ReturnType<typeof readVirtualQuadSession>, sparkplug: unknown, now: number,
+  target: DeviceSessionProps['target'], session: ReturnType<typeof readVirtualQuadSession>,
+  sparkplug: unknown, agent: unknown, now: number,
 ): CapabilityTransitions | undefined {
-  // Before the first heartbeat and after Stop, the lifecycle can be current
-  // even though the simulator has no live availability window.
-  if (!session || (session.phase !== 'starting' && session.phase !== 'stopping') ||
-      !matchesVirtualQuadSession(target, session, sparkplug)) return
-  const deadline = session.phase === 'starting' ? session.startupDeadlineMs : session.shutdownDeadlineMs
-  if (deadline === null) return
-  const expiresAtMs = Math.min(deadline, session.availabilityExpiresAtMs ?? deadline)
-  if (now < expiresAtMs) return { simulation: { label: session.phase, expiresAtMs } }
+  const phase = readVirtualQuadTransition(target, session, sparkplug, now)
+  if (!phase) return
+  const transition = { label: phase.label, expiresAtMs: phase.expiresAtMs }
+  if (phase.label === 'stopping' && agentMatchesShutdown(agent, phase.sessionId))
+    return { simulation: transition, agent: transition }
+  return { simulation: transition }
 }
 
 function shutdownStatus(
@@ -62,7 +61,7 @@ function VirtualQuadDeviceView({
   return children({
     sparkplug: projection,
     redcon: displayRedcon(redcon, fresh),
-    capabilityTransitions: capabilityTransitions(target, session, view.sparkplug, now),
+    capabilityTransitions: capabilityTransitions(target, session, view.sparkplug, agentShadow, now),
     simulationShutdown: shutdownStatus(target, session, view.sparkplug),
     targetRedcon: commands.pendingRedcon,
     canStart: commands.canStart,
@@ -104,7 +103,7 @@ const virtualQuadAdapter: SessionDeviceWebAdapter = {
     const redcon = extractReportedRedcon(sparkplug)
     return {
       redcon: displayRedcon(redcon, fresh),
-      capabilityTransitions: capabilityTransitions(target, session, sparkplug, now),
+      capabilityTransitions: capabilityTransitions(target, session, sparkplug, agent, now),
       simulationShutdown: shutdownStatus(target, session, sparkplug),
       agentStatus: readAgentStatus(agent, now, fresh ? session?.sessionId ?? null : null),
       simulationExpiresAtMs: fresh ? session?.availabilityExpiresAtMs ?? null : null,

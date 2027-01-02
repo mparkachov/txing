@@ -14,10 +14,14 @@ export function capabilityBadge(
   capability: ShadowName, state: ReturnType<typeof capabilityState>,
   transition: CapabilityTransitions[string], shutdown: ShutdownStatus | undefined, now: number,
 ) {
+  // The simulator can start withdrawing capabilities before the Agent
+  // shadow changes. Only a stop tied to this activation can span that gap.
+  const stopping = transition?.label === 'stopping' && now < transition.expiresAtMs && state.reported !== null
   if (capability === 'agent' && shutdown) {
     if (shutdown.state === 'verified') return { tone: 'inactive', label: 'stopped' }
-    return { tone: shutdown.state === 'unverified' ? 'inactive' : 'transition', label: shutdown.label }
+    return { tone: shutdown.state === 'unverified' && !stopping ? 'inactive' : 'transition', label: shutdown.label }
   }
+  if (stopping) return { tone: 'transition', label: 'stopping' }
   if (state.label === 'starting' || state.label === 'stopping') {
     const current = state.reported !== null && (state.label === 'stopping' || state.reported) &&
       (!transition || now < transition.expiresAtMs)
