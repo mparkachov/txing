@@ -23,7 +23,6 @@ function SparkplugRedconControl({
   onSelect,
   pendingRedcon,
   redcon,
-  shutdown,
   commandableRedconLevels,
 }: {
   isInteractive: boolean
@@ -32,7 +31,6 @@ function SparkplugRedconControl({
   onSelect: (redcon: RedconLevel) => void
   pendingRedcon: number | null
   redcon: number | null
-  shutdown?: ShutdownStatus
   commandableRedconLevels: readonly RedconLevel[]
 }) {
   const commandableLevels = new Set(commandableRedconLevels)
@@ -46,8 +44,7 @@ function SparkplugRedconControl({
         const isActive = redcon === level
         const isCommandable = commandableLevels.has(level)
         const isTargetPending = pendingRedcon === level && pendingRedcon !== redcon
-        const description = level === 4 && shutdown
-          ? `${describeRedcon(level)} · ${shutdown.label}` : describeRedcon(level)
+        const description = describeRedcon(level)
         const isDisabled =
           !isInteractive ||
           !isCommandable ||
@@ -115,7 +112,6 @@ function SparkplugPanel({
           isInteractive={isInteractive}
           isPending={isRedconCommandDisabled || isPending}
           isSleepCommandDisabled={isRedconSleepCommandDisabled}
-          shutdown={shutdown}
           onSelect={onRedconSelect}
           pendingRedcon={isPending ? targetRedcon : null}
           redcon={rowRedcon}

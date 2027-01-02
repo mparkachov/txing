@@ -83,7 +83,7 @@ function CapabilityStack({
           <span
             key={`${thingName}:${capability}`}
             className={`catalog-status-capability catalog-status-capability-${badge.tone}`}
-            title={description}
+            title={capability === 'agent' ? undefined : description}
             role="img"
             aria-label={description}
           >

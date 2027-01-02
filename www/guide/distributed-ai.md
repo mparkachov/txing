@@ -27,7 +27,7 @@ The metric tells Office whether the device is ready for an agent to operate. To 
 
 The cloud controller owns the `agent` shadow. Local runs log locally. The Agent badge requires eligibility, verified cloud execution and current chat readiness. A green badge can coexist with a disconnected video session. The runtime enforcing the lease decides whether a control command may proceed.
 
-The Agent badge turns yellow during startup, readiness checks and pending shutdown. Sleep withdraws chat access immediately. Hover over the badge or REDCON-4, or open the Session Log, to see the details. **Shutdown delayed** means two minutes have passed without confirmation. **Shutdown unverified** means Office lacks sufficient evidence. A gray badge alone cannot confirm shutdown. Look for [verified REDCON-4](https://github.com/mparkachov/txing/blob/main/docs/components/office.md#verified-shutdown).
+The dot on the Agent badge turns yellow during startup, readiness checks and pending shutdown. Sleep withdraws chat access immediately. Open the Session Log for shutdown details. **Shutdown delayed** means two minutes have passed without confirmation. **Shutdown unverified** means Office lacks sufficient evidence. A gray badge alone cannot confirm shutdown. Look for [verified REDCON-4](https://github.com/mparkachov/txing/blob/main/docs/components/office.md#verified-shutdown).
 
 On devices with active control, an operator can select **Take control** in Office even when an agent or another operator holds the lease. [Operator takeover](https://github.com/mparkachov/txing/blob/main/docs/components/office.md#operator-takeover) takes effect when the device accepts the request. The previous controller then loses permission to send commands.
 

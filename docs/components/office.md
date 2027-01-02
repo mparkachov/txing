@@ -64,8 +64,9 @@ becomes enabled only when the native KVS worker is ready.
 ### Capability badges
 
 Catalog cards and route headers use the same badge for each declared
-capability. The REDCON indicator represents `sparkplug`. Hover over a badge
-for its status. Screen readers receive the same description.
+capability. The REDCON indicator represents `sparkplug`. Each REDCON tooltip
+shows the level, public name and color. The Agent badge has no tooltip.
+Screen readers announce the status of every capability.
 
 | Badge | Meaning |
 | --- | --- |
@@ -73,7 +74,8 @@ for its status. Screen readers receive the same description.
 | Yellow | Current evidence shows a transition, such as startup, verification or shutdown. |
 | Gray | The capability is inactive, unavailable, failed or lacks current evidence. |
 
-Yellow takes precedence over either steady color. It describes only the
+Only the dot turns yellow. The label keeps the same color as an active
+badge. Yellow takes precedence over either steady color. It describes only the
 capability changing state. A REDCON request, a browser connection attempt
 or a missing report alone cannot turn a badge yellow. Capabilities that
 only report Boolean availability keep their green and gray states.
@@ -146,15 +148,15 @@ REDCON 3 while the simulator is still stopping. The badge stays yellow
 for that activation until Office finishes checking shutdown. It turns
 gray on confirmation or when transition evidence is missing or expires.
 Only a highlighted REDCON 4 confirms full shutdown.
-Hover over the Agent badge or REDCON 4 for details, or check the Session Log.
+Open the Session Log for shutdown details.
 
-| Office indication | What to check |
+| Session Log entry | What to check |
 | --- | --- |
 | Shutting down | The device has reported sleep and the controller is catching up. |
 | Agent terminating | The controller recorded a stop request for a known host. |
 | Shutdown delayed | Confirmation is outstanding after 120 seconds. Check the controller and Witness logs. |
 | Shutdown unverified | Evidence is missing, ambiguous or inconsistent. Check the Sparkplug, agent and applicable simulation shadows in Debug. |
-| REDCON 4 | The Session Log and indicator tooltip give the verified result. An AWS time is shown in UTC when available. Stop duration is approximate because the request time uses whole seconds. |
+| REDCON 4 | The entry includes the verified result and the AWS termination time in UTC when available. Stop duration is approximate because the request time uses whole seconds. |
 
 The Session Log timestamps when Office observed each change. **Simulator stopped**
 only confirms the simulator phase. A device that last stopped before the

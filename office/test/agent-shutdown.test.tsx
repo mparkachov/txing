@@ -118,18 +118,18 @@ test('quad shutdown stays yellow across agent termination and the final device r
     { ...stopping, lifecycle: { state: 'running' } }, stopping, stopped,
   ]) {
     const html = badges(shadow(agent))
-    expect(html).toContain('capability-transition" title="agent: stopping"')
+    expect(html).toContain('capability-transition" role="img" aria-label="agent: stopping"')
     expect(html).toContain('capability-transition" title="simulation: stopping"')
     expect(html).toContain('capability-inactive" title="video: inactive"')
   }
   const terminal = shadow({ phase: 'stopped', terminalRevision: 4, lastSessionId: 'a',
     availabilityWatermarkMs: at })
-  expect(badges(shadow(stopped), terminal)).toContain('capability-transition" title="agent: stopping"')
+  expect(badges(shadow(stopped), terminal)).toContain('capability-transition" role="img" aria-label="agent: stopping"')
   for (const agent of [undefined, { ...stopped, activation: { id: 'old' } },
     { ...stopped, lastShutdown: { ...lastShutdown, runId: 'previous' } },
     { ...stopping, controller: { ...stopping.controller, runActivationId: 'old' } },
     { ...stopping, activation: { id: 'old' } }, { ...stopped, lifecycle: { state: 'error' } }]) {
-    expect(badges(shadow(agent))).not.toContain('capability-transition" title="agent:')
+    expect(badges(shadow(agent))).not.toContain('capability-transition" role="img" aria-label="agent:')
   }
 })
 
@@ -145,12 +145,13 @@ test('only verified shutdown highlights 4 and records it, while wake remains ava
     const confirmed = shutdown.state === 'verified'
     expect(displayRedcon(4, shutdown)).toBe(confirmed ? 4 : null)
     expect(html.includes('aria-pressed="true"')).toBe(confirmed)
-    expect(html).toContain(`· ${shutdown.label}"`)
-    expect(html.replace(/<[^>]*>/g, '')).not.toContain(shutdown.label)
+    expect(html).toContain('title="REDCON 4 · Cold Camp · Green"')
+    expect(html).toContain('aria-label="Set REDCON 4 · Cold Camp · Green"')
+    expect(html).not.toContain(shutdown.label)
     expect(html).not.toContain('shutdown-status')
     expect(html.match(/<button[^>]*aria-label="Set REDCON 1[^>]*>/)?.[0]).not.toContain('disabled')
     recordDeviceTransitions((_, __, message) => { messages.push(message) }, { redcon: 4, shutdown })
-    expect(messages.at(-1)?.startsWith('REDCON 4')).toBe(confirmed)
+    expect(messages.at(-1)).toBe(confirmed ? `REDCON 4 · ${shutdown.label}` : shutdown.label)
   }
   expect(readShutdown(4, false, sparkplug, null, now)).toBeUndefined()
   expect(render()).toContain('aria-pressed="true"')

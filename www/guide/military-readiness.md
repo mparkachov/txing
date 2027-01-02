@@ -21,7 +21,9 @@ The four levels and their ordering draw on [U.S. Army FM 71-1, Appendix E, Figur
 
 **REDCON carries no estimate or guarantee of time to readiness.** A txing may pass through REDCON-3 during startup or stay there indefinitely.
 
-Each [capability badge](https://github.com/mparkachov/txing/blob/main/docs/components/office.md#capability-badges) has its own color. Green means available, yellow means a reported transition is in progress, and gray means inactive or unverified. A yellow badge can appear at any readiness level. Hover over it for details.
+Hover over a REDCON level in Office to see its number, public name and color.
+
+Each [capability badge](https://github.com/mparkachov/txing/blob/main/docs/components/office.md#capability-badges) has its own status dot. Green means available, yellow means a reported transition is in progress, and gray means inactive or unverified. A yellow dot can appear at any readiness level. Open the Session Log for Agent shutdown details.
 
 Check [lifecycle availability](industry-standards.md#mqtt-and-sparkplug) before interpreting a level. After `NDEATH` for a rig or `DDEATH` for a txing, Office disables readiness commands for that rig or txing. It has **no live REDCON value** until the next birth.
 

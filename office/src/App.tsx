@@ -1925,9 +1925,7 @@ function App({ initialAuthError = '' }: AppProps) {
         ? 'Loading REDCON'
         : item.sparkplugShadowStatus === 'error'
           ? item.sparkplugShadowError
-          : shutdown?.state === 'verified'
-            ? `${describeRedcon(redcon)} · ${shutdown.label}`
-            : shutdown?.label ?? describeRedcon(redcon)
+          : describeRedcon(redcon)
 
     return (
       <SessionEventProvider thingId={item.thingName} log={appendSessionLogEntry}>

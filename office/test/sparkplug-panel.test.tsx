@@ -18,6 +18,12 @@ describe('sparkplug panel', () => {
 
     expect(markup).toContain('class="sparkplug-strip"')
     expect(markup).toContain('data-sparkplug-mode="readonly"')
+    expect(Array.from(markup.matchAll(/title="([^"]+)"/g), match => match[1])).toEqual([
+      'REDCON 1 · Hot Rig · Red',
+      'REDCON 2 · Ember Watch · Orange',
+      'REDCON 3 · Torch-Up · Yellow',
+      'REDCON 4 · Cold Camp · Green',
+    ])
     expect(markup).not.toContain('>BOT<')
     expect(markup).not.toContain('>REDCON<')
     expect(markup).toContain('sparkplug-redcon-button')

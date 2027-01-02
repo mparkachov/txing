@@ -189,7 +189,7 @@ describe('virtual quad agent shadow status', () => {
       sparkplugShadowStatus="ready"
       agentStatus={{ active: false, label: 'stopping' }}
     />)
-    expect(markup).toContain('catalog-status-capability-transition" title="agent: stopping"')
+    expect(markup).toContain('catalog-status-capability-transition" role="img" aria-label="agent: stopping"')
     expect(markup).toContain('catalog-status-capability-active" title="video: active"')
   })
 
@@ -203,7 +203,7 @@ describe('virtual quad agent shadow status', () => {
       agentStatus={{ active: false, label: 'starting' }}
     />)
     expect(markup).toContain('catalog-status-capability-active" title="mavlink: active"')
-    expect(markup).toContain('catalog-status-capability-transition" title="agent: starting"')
+    expect(markup).toContain('catalog-status-capability-transition" role="img" aria-label="agent: starting"')
   })
 
   test('waiting for verification is yellow only while the sample and eligibility are current', () => {
@@ -213,7 +213,7 @@ describe('virtual quad agent shadow status', () => {
         sparkplugShadowStatus="ready" agentStatus={{ active: false, label: 'unavailable',
           reason: 'verifying status', transitionUntilMs: until }} />,
     )
-    expect(render(true, Date.now() + 10_000)).toContain('catalog-status-capability-transition" title="agent: verifying status"')
+    expect(render(true, Date.now() + 10_000)).toContain('catalog-status-capability-transition" role="img" aria-label="agent: verifying status"')
     expect(render(false, Date.now() + 10_000)).toContain('catalog-status-capability-inactive')
     expect(render(true, Date.now())).toContain('catalog-status-capability-inactive')
   })
@@ -258,12 +258,12 @@ test('TBot badges, chat and timeout follow the verified running agent with video
       sparkplugShadowStatus="ready" agentStatus={agentStatus} />,
   )
   for (const catalog of [true, false]) {
-    expect(badge(catalog)).toContain('catalog-status-capability-inactive" title="agent: unavailable"')
-    expect(badge(catalog, ready)).toContain('catalog-status-capability-active" title="agent: running"')
+    expect(badge(catalog)).toContain('catalog-status-capability-inactive" role="img" aria-label="agent: unavailable"')
+    expect(badge(catalog, ready)).toContain('catalog-status-capability-active" role="img" aria-label="agent: running"')
     expect(badge(catalog, ready)).toContain('catalog-status-capability-inactive" title="video: inactive"')
     expect(badge(catalog, expiredVerification))
-      .toContain('catalog-status-capability-inactive" title="agent: unavailable"')
-    expect(badge(catalog, ready, false)).toContain('catalog-status-capability-inactive" title="agent: unavailable"')
+      .toContain('catalog-status-capability-inactive" role="img" aria-label="agent: unavailable"')
+    expect(badge(catalog, ready, false)).toContain('catalog-status-capability-inactive" role="img" aria-label="agent: unavailable"')
   }
 
   const chat = (agentStatus: typeof ready, eligible = true, sparkplugReady = true) => renderToStaticMarkup(

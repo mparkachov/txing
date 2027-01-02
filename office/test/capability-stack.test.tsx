@@ -7,7 +7,7 @@ import { listDeviceWebAdapters } from '../src/device-registry'
 import type { ShutdownStatus } from '../src/agent-shutdown'
 
 describe('capability stack', () => {
-  test('shutdown details stay in the agent tooltip and accessible name across both views', () => {
+  test('the Agent badge has an accessible status without a tooltip in both views', () => {
     const projection = { state: { reported: { payload: { metrics: {
       redcon: 4, capability: { agent: false, video: false },
     } } } } }
@@ -22,11 +22,13 @@ describe('capability stack', () => {
         ['pending', 'Shutting down', 'transition'], ['pending', 'Agent terminating', 'transition'],
         ['delayed', 'Shutdown delayed', 'transition'], ['unverified', 'Shutdown unverified', 'inactive'],
         ['verified', 'Agent terminated at 12:00', 'inactive'],
+        ['verified', 'No agent launched', 'inactive'],
       ] as const) {
         const html = render({ state, label }, header)
         const detail = state === 'verified' ? 'stopped' : label
-        expect(html).toContain(`catalog-status-capability-${tone}" title="agent: ${detail}"`)
-        expect(html).toContain(`aria-label="agent: ${detail}"`)
+        expect(html).toContain(`catalog-status-capability-${tone}" role="img" aria-label="agent: ${detail}"`)
+        expect(html.match(/title="[^"]*"/g)).toEqual(['title="video: inactive"'])
+        if (state === 'verified') expect(html).not.toContain(label)
         expect(html).toContain('catalog-status-capability-inactive" title="video: inactive"')
         expect(html.replace(/<[^>]*>/g, '')).toBe('videoagent')
       }
@@ -174,11 +176,14 @@ describe('capability stack', () => {
       const catalog = renderToStaticMarkup(<CapabilityStack {...common} sparkplugShadow={sparkplug} />)
       const device = renderToStaticMarkup(<CapabilityStack {...common}
         sparkplugShadow={{ namedShadows: { sparkplug } }} className="navigation-capabilities" />)
-      const titles = (markup: string) => Array.from(markup.matchAll(/title="([^"]+)"/g), ([, title]) => title)
       const expected = availability.filter(([name]) => name !== 'sparkplug').reverse()
         .map(([name, active]) => `${name}: ${name === 'agent' ? 'unavailable' : active ? 'active' : 'inactive'}`)
-      expect(titles(catalog)).toEqual(expected)
-      expect(titles(device)).toEqual(expected)
+      for (const markup of [catalog, device]) {
+        const labels = Array.from(markup.matchAll(/role="img" aria-label="([^"]+)"/g), match => match[1])
+        const titles = Array.from(markup.matchAll(/title="([^"]+)"/g), match => match[1])
+        expect(labels).toEqual(expected)
+        expect(titles).toEqual(expected.filter(label => !label.startsWith('agent:')))
+      }
     })
   }
 })
