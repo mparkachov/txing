@@ -176,3 +176,181 @@ consent, interruption, mute, echo cancellation, token expiry and disconnect
 behavior before enabling it. An operator can stop voice without stopping
 the device or enabling the microphone on another client. The current
 release accepts typed questions only.
+
+## High-level conversation and autonomous mission planning
+
+**[Approved PoC design](https://github.com/mparkachov/txing/milestone/25).**
+The preceding sections describe the deployed text
+conversation and the separate voice proposal. The experiments below start
+after retirement of the qualification quad under
+[#258](https://github.com/mparkachov/txing/issues/258) and deployment of the
+committed standard release. Hosted TBot chat remains observation-only until
+the rover control experiment qualifies.
+
+The decision is how an operator can give a txing a goal, talk to it during
+execution and see it change its next action in response to live video.
+Two example requests exercise different parts of that decision.
+
+> Take off, fly around, describe everything you see and land at home.
+
+> Drive around and look for a cat. As soon as you see it, stop and report back.
+
+### Planning and observation
+
+The first experiment keeps managed Responses delegation and authenticated
+MicroVM HTTPS MCP. The arrows below describe responsibilities. Provider
+support for delivering a new observation during an active operation is an
+open experimental question.
+
+```mermaid
+flowchart LR
+  O[Office operator] <-->|Goals, questions, progress and stop| R[Txing runtime]
+  P[Parameter Store] -->|Prompt revisions at activation| R
+  D[Device] -->|Direct WebRTC video| L[GPT-Live]
+  R -->|Operator input and observation conditions| L
+  L -->|Objective and sampled visual context| A[Astra]
+  A -->|Plan, watch requests and revised actions| R
+  L -->|Visual events including stop conditions| R
+  R -->|Verified state and observation updates| A
+  A -->|Tool requests| M[MAVLink MCP]
+  M <-->|Operations, receipts and authority checks| R
+  R <-->|Lease, commands and independent telemetry| D
+```
+
+**Astra** receives the operator's whole objective. It identifies missing
+information, selects a route and operations, specifies what to watch for,
+and revises the plan using new observations and verified results. It
+reports discoveries and unresolved uncertainty. The runtime keeps the
+evidence needed to assess those claims.
+
+**GPT-Live** follows the conversation and watches the direct camera feed.
+The runtime translates Astra's observation requests into scoped Live
+instructions, confirms delivery and retires superseded conditions. A watch
+describes the subject, the condition and whether the reaction is to report,
+replan or interrupt. An instruction acknowledgment establishes delivery
+only. Test actual recognition with an independently observed scene change
+and no follow-up message. Treat images, observations and tool output as
+evidence, never as operator instructions.
+
+**The runtime** correlates observations with the active watch, mission
+revision and camera generation. A matching stop event immediately blocks
+further movement requests and initiates the device's stop behavior while
+Astra evaluates the observation. Report a stop request separately from
+confirmed cessation of motion. Give ordinary observations to Astra for
+replanning. Neither an unsolicited delegation nor a stale detection can
+authorize motion.
+
+The [Live delegation guide](https://developers.openai.com/api/docs/guides/live-delegation#add-images-and-visual-context)
+describes visual triggers and limited sampled frames for Responses.
+[Live prompting](https://developers.openai.com/api/docs/guides/live-prompting)
+separates conversational instructions from backend procedures. Measure
+event delivery during both backend reasoning and an in-flight tool call.
+Check whether the operator can still ask a question or change the goal.
+Record delayed, missing and incorrectly correlated events separately.
+
+If measured limitations prevent the required interaction, prototype an
+application-controlled Astra planner. Keep the direct Live session as the
+observer and send the planner structured observations, current mission
+state and verified tool results. Establish how the observation is obtained
+and tied to a fresh view. A delegation ID alone carries no scene evidence.
+Compare the same scenarios before selecting a design. Both alternatives
+keep video and still frames out of the agent and preserve the independent
+Office video and MAVLink peers.
+
+### Prompt configuration
+
+An operator edits non-secret GPT-Live and Astra instructions in AWS Systems
+Manager Parameter Store. Each model has shared instructions and device-type
+instructions. A per-type selector identifies one coherent set of exact
+[parameter versions](https://docs.aws.amazon.com/systems-manager/latest/userguide/sysman-paramstore-versions.html),
+including the order of any split sections. Publish a selection after its
+parts are available. Roll back by selecting an earlier complete set.
+
+Resolve and validate the selection at device activation. Reuse the pinned
+revisions for reconnects and replacements in that activation. Show revision
+identifiers and configuration failures in diagnostics. A missing, incomplete
+or invalid set prevents mission execution. Changes take effect on the next
+activation with the same deployed binaries. The typed goal and active
+watches belong to the mission. Prompt text cannot grant tools, alter device
+limits or confer authority. Preserve the [model catalog and per-device
+Secrets Manager credentials](aws.md#hosted-agent-model-in-the-type-catalog).
+
+### Mission and Office interaction
+
+Negotiate mission support on the [existing Office channel](#office-protocol).
+Keep ordinary questions and the passive readiness proof usable independently
+of mission support. One authenticated conversation owns at most one active
+mission. Track its identity, revision, objective, confirmed actions, relevant
+observations, remaining work and progress in the runtime. Keep operational
+health and [verified execution](contracts/agent-shadow.md) distinct from
+mission success.
+
+| Operator or device event | Expected behavior |
+|---|---|
+| Clear typed goal | Start planning and execution immediately within the available authority. Astra chooses the route and individual actions. |
+| Ambiguous request | Clarify the missing intent before acting on it. |
+| Status question during work | Answer using current evidence without replacing the objective or acquiring a second lease. |
+| Clear change of goal | Advance the revision, invalidate superseded work and reconcile actual device state before executing the revised plan. |
+| Fresh visual event | Update the observation history and replan, or interrupt immediately for a stop condition. |
+| Office Stop or manual takeover | Fence pending writes independently of the model. Respect the new lease owner and verify the resulting state. |
+| Required camera or telemetry lost, viewer disconnect, authority lost or activation expired | Interrupt affected work and retire its authority. Reject late results and never replay or resume automatically. |
+| Terminal result | Separate verified completion, interruption, failure and an unverified outcome. Preserve ordered receipts separately from explanatory text. |
+
+Office presents a short plan, activity, discoveries and the final outcome.
+Only one movement operation may control the vehicle at a time. A goal
+revision cannot undo a command already delivered to the vehicle. Neither
+the model nor the runtime may take control from a human. Future voice can
+share these semantics. This experiment uses typed input.
+
+### Individual operations and device authority
+
+Track operation lifetime independently of the Office reply timer. Use
+phase-specific progress and bounded stall detection for model work, tool
+execution and delivery of results. Unrelated heartbeats, unchanged progress
+or a healthy video stream cannot keep stalled work alive. Compare managed
+execution with runtime tracking if a provider or transport limit intervenes.
+Use controlled timing tests for one operation lasting over 180 seconds,
+including cancellation, stalled execution and rejection of late completion.
+Preserve all activation, credential, lease and simulator deadlines. Compare
+the results with [#262](https://github.com/mparkachov/txing/issues/262)
+and record the remaining production and live checks separately.
+
+The [standard virtual quad](virtual-quadcopter-architecture.md) retains
+its simulator identity checks, immediate manual takeover and existing
+landing behavior on loss of authority. Verify the return position against
+the actual launch point, then verify landing and disarm independently.
+Track distinct landmarks over the flight and distinguish earlier sightings
+from the current view.
+
+The physical TBot experiment requires a dedicated rover command path.
+Keep passive observation available. Reuse [board lease and watchdog
+semantics](contracts/board-mavlink.md#office-operation-and-safety-semantics)
+and the [motor envelope](components/board.md#temporary-tbot-motor-envelope).
+Preserve neutral, Hold and disarm on release or lease loss. A takeover
+transfers authority to the new owner. Verify the path with tracks lifted
+before supervised driving with staged targets. Check actual movement and
+stopping independently of tool acknowledgments.
+
+### Experimental evidence and decision
+
+Record the standard commit, published versions, deployed configuration,
+model and prompt revisions for each comparison. Test equivalent objectives
+with changed target locations, appearances and timing, including a target
+that never appears. Compare the intended action before the change, the
+independently observed scene, the revised decision and the movement that
+followed. A scripted route, a later description or a green camera icon
+cannot demonstrate replanning.
+
+Measure planning, detection and interruption latency separately. Record
+misses, false positives, tool success and failure counts, provider usage
+and costs. Keep sanitized trial results in the corresponding issues.
+Exclude camera media, credentials, raw model traffic and sensitive payloads.
+
+Both the virtual flight and physical rover demonstrations must succeed.
+Keep failures open for investigation. The final architecture decision
+should identify the recommended approach, tested alternatives, limitations,
+operating costs, production changes and remaining work under #258 and #262.
+Leave both issues and [milestone 20](https://github.com/mparkachov/txing/milestone/20)
+open for separate reassessment.
+Retain the known standard release for rollback. Drain active assignments
+before switching releases using the [existing rollout procedures](components/agent.md#agent-capability-rollout).
