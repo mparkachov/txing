@@ -8,28 +8,30 @@ export type CapabilityTransitions = Partial<Record<ShadowName, {
   expiresAtMs: number
 }>>
 
+type CapabilityBadge = { tone: 'active' | 'inactive' } | { tone: 'transition'; label: string }
+
 // A transition affects the badge only. Availability, command gates and the
 // Session Log continue to use their own evidence even while the dot is yellow.
 export function capabilityBadge(
   capability: ShadowName, state: ReturnType<typeof capabilityState>,
-  transition: CapabilityTransitions[string], shutdown: ShutdownStatus | undefined, now: number,
-) {
+  transition: CapabilityTransitions[string], shutdown: ShutdownStatus['state'] | undefined, now: number,
+): CapabilityBadge {
   // The simulator can start withdrawing capabilities before the Agent
   // shadow changes. Only a stop tied to this activation can span that gap.
   const stopping = transition?.label === 'stopping' && now < transition.expiresAtMs && state.reported !== null
-  if (capability === 'agent' && shutdown) {
-    if (shutdown.state === 'verified') return { tone: 'inactive', label: 'stopped' }
-    return { tone: shutdown.state === 'unverified' && !stopping ? 'inactive' : 'transition', label: shutdown.label }
-  }
-  if (stopping) return { tone: 'transition', label: 'stopping' }
+  const agentShutdown = capability === 'agent' ? shutdown : undefined
+  if (agentShutdown === 'verified') return { tone: 'inactive' }
+  if (stopping || agentShutdown === 'pending' || agentShutdown === 'delayed')
+    return { tone: 'transition', label: 'stopping' }
+  if (agentShutdown === 'unverified') return { tone: 'inactive' }
   if (state.label === 'starting' || state.label === 'stopping') {
     const current = state.reported !== null && (state.label === 'stopping' || state.reported) &&
       (!transition || now < transition.expiresAtMs)
-    return current ? { tone: 'transition', label: state.label } : { tone: 'inactive', label: 'unavailable' }
+    return current ? { tone: 'transition', label: state.label } : { tone: 'inactive' }
   }
   if (transition && now < transition.expiresAtMs && state.reported !== null &&
       (capability !== 'agent' || state.reported)) return { tone: 'transition', label: transition.label }
-  return { tone: state.active ? 'active' : 'inactive', label: state.label }
+  return { tone: state.active ? 'active' : 'inactive' }
 }
 
 export function capabilityState(capability: ShadowName, sparkplugShadow: unknown, sparkplugReady: boolean,

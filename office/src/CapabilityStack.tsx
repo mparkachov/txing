@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { useAgentCapabilityActive, type AgentCapabilityStatus } from './agent-shadow-status'
 import type { ShadowName } from './shadow-protocol'
 import { useSessionEvents } from './session-events'
@@ -36,10 +36,18 @@ function CapabilityStack({
 }: CapabilityStackProps): ReactElement | null {
   const [now, setNow] = useState(Date.now)
   const simulationFresh = simulationExpiresAtMs != null && now < simulationExpiresAtMs
-  const agentActive = useAgentCapabilityActive(agentStatus, sparkplugShadow, sparkplugShadowStatus === 'ready')
+  const sparkplugReady = sparkplugShadowStatus === 'ready'
+  const agentActive = useAgentCapabilityActive(agentStatus, sparkplugShadow, sparkplugReady)
   const agentWait = agentStatus?.active === false && agentStatus.transitionUntilMs
     ? { label: agentStatus.reason ?? agentStatus.label, expiresAtMs: agentStatus.transitionUntilMs } : undefined
   const { transition } = useSessionEvents()
+  const visibleCapabilities = useMemo(() => capabilities
+    .filter(capability => capability !== 'sparkplug')
+    .map(capability => ({
+      capability,
+      state: capabilityState(capability, sparkplugShadow, sparkplugReady,
+        agentStatus, agentActive, simulationFresh, simulationExpiresAtMs),
+    })), [capabilities, sparkplugShadow, sparkplugReady, agentStatus, agentActive, simulationFresh, simulationExpiresAtMs])
   const previousCapabilities = useRef<readonly ShadowName[]>([])
   useEffect(() => {
     for (const removed of previousCapabilities.current) {
@@ -47,13 +55,11 @@ function CapabilityStack({
         transition(`capability:${removed}`, 'removed', `${removed} capability removed`)
     }
     previousCapabilities.current = capabilities
-    for (const capability of capabilities) {
-      if (capability === 'sparkplug' || (capability === 'agent' && !logAgent)) continue
-      const state = capabilityState(capability, sparkplugShadow, sparkplugShadowStatus === 'ready',
-        agentStatus, agentActive, simulationFresh, simulationExpiresAtMs)
+    for (const { capability, state } of visibleCapabilities) {
+      if (capability === 'agent' && !logAgent) continue
       transition(`capability:${capability}`, state.logState, state.message, state.active ? 'success' : 'neutral')
     }
-  }, [capabilities, sparkplugShadow, sparkplugShadowStatus, agentActive, agentStatus, simulationFresh, simulationExpiresAtMs, logAgent, transition])
+  }, [capabilities, visibleCapabilities, logAgent, transition])
   const nextExpiry = Math.min(...[
     simulationExpiresAtMs, agentWait?.expiresAtMs,
     ...Object.values(transitions ?? {}).map(item => item?.expiresAtMs),
@@ -64,7 +70,6 @@ function CapabilityStack({
     return () => window.clearTimeout(timer)
   }, [nextExpiry])
 
-  const visibleCapabilities = capabilities.filter((capability) => capability !== 'sparkplug')
   if (visibleCapabilities.length === 0) {
     return null
   }
@@ -73,17 +78,15 @@ function CapabilityStack({
 
   return (
     <span className={classes} aria-label={`Capability status for ${label}`}>
-      {visibleCapabilities.reverse().map((capability) => {
-        const state = capabilityState(capability, sparkplugShadow,
-          sparkplugShadowStatus === 'ready', agentStatus, agentActive, simulationFresh, simulationExpiresAtMs)
+      {visibleCapabilities.slice().reverse().map(({ capability, state }) => {
         const progress = transitions?.[capability] ?? (capability === 'agent' ? agentWait : undefined)
-        const badge = capabilityBadge(capability, state, progress, shutdown, now)
-        const description = `${capability}: ${badge.label}`
+        const badge = capabilityBadge(capability, state, progress, shutdown?.state, now)
+        const description = `${capability}: ${badge.tone === 'transition' ? badge.label : badge.tone}`
         return (
           <span
             key={`${thingName}:${capability}`}
             className={`catalog-status-capability catalog-status-capability-${badge.tone}`}
-            title={capability === 'agent' ? undefined : description}
+            title={description}
             role="img"
             aria-label={description}
           >

@@ -65,8 +65,12 @@ becomes enabled only when the native KVS worker is ready.
 
 Catalog cards and route headers use the same badge for each declared
 capability. The REDCON indicator represents `sparkplug`. Each REDCON tooltip
-shows the level, public name and color. The Agent badge has no tooltip.
-Screen readers announce the status of every capability.
+shows the level, public name and color.
+
+Each badge uses the same text for its hover tooltip and accessible name.
+The capability name is followed by `active`, `inactive` or the current
+transition, such as `agent: starting` or `simulation: stopping`. Open the
+Session Log for verification failures, shutdown timing and other details.
 
 | Badge | Meaning |
 | --- | --- |

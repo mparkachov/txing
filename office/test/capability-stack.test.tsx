@@ -6,8 +6,15 @@ import { parseCapabilitiesSet } from '../src/catalog-api'
 import { listDeviceWebAdapters } from '../src/device-registry'
 import type { ShutdownStatus } from '../src/agent-shutdown'
 
+function expectBadgeDescriptions(markup: string, expected: string[]) {
+  const labels = Array.from(markup.matchAll(/role="img" aria-label="([^"]+)"/g), match => match[1])
+  const titles = Array.from(markup.matchAll(/title="([^"]+)"/g), match => match[1])
+  expect(labels).toEqual(expected)
+  expect(titles).toEqual(expected)
+}
+
 describe('capability stack', () => {
-  test('the Agent badge has an accessible status without a tooltip in both views', () => {
+  test('Agent shutdown uses the same short tooltip and accessible name in both views', () => {
     const projection = { state: { reported: { payload: { metrics: {
       redcon: 4, capability: { agent: false, video: false },
     } } } } }
@@ -25,11 +32,10 @@ describe('capability stack', () => {
         ['verified', 'No agent launched', 'inactive'],
       ] as const) {
         const html = render({ state, label }, header)
-        const detail = state === 'verified' ? 'stopped' : label
-        expect(html).toContain(`catalog-status-capability-${tone}" role="img" aria-label="agent: ${detail}"`)
-        expect(html.match(/title="[^"]*"/g)).toEqual(['title="video: inactive"'])
-        if (state === 'verified') expect(html).not.toContain(label)
-        expect(html).toContain('catalog-status-capability-inactive" title="video: inactive"')
+        const status = tone === 'transition' ? 'stopping' : 'inactive'
+        expectBadgeDescriptions(html, ['video: inactive', `agent: ${status}`])
+        expect(html).toContain(`catalog-status-capability-${tone}" title="agent: ${status}"`)
+        expect(html).not.toContain(label)
         expect(html.replace(/<[^>]*>/g, '')).toBe('videoagent')
       }
     }
@@ -162,7 +168,7 @@ describe('capability stack', () => {
   })
 
   for (const { type } of listDeviceWebAdapters()) {
-    test(`${type} omits only Sparkplug in the catalog and device header`, () => {
+    test(`${type} shows matching capability tooltips and accessible names in the catalog and header`, () => {
       const manifest = Bun.TOML.parse(readFileSync(
         new URL(`../../devices/${type}/manifest.toml`, import.meta.url), 'utf8',
       )) as { capabilities: string[] }
@@ -171,19 +177,17 @@ describe('capability stack', () => {
       const sparkplug = { state: { reported: { payload: { metrics: {
         redcon: 2, capability: Object.fromEntries(availability),
       } } } } }
+      const expiresAtMs = Date.now() + 60_000
       const common = { thingName: type, label: type, capabilities, sparkplugShadowStatus: 'ready',
-        simulationExpiresAtMs: Date.now() + 60_000 } as const
+        simulationExpiresAtMs: expiresAtMs,
+        agentStatus: { active: true, label: 'running', expiresAtMs, activationDeadlineMs: expiresAtMs } } as const
       const catalog = renderToStaticMarkup(<CapabilityStack {...common} sparkplugShadow={sparkplug} />)
       const device = renderToStaticMarkup(<CapabilityStack {...common}
         sparkplugShadow={{ namedShadows: { sparkplug } }} className="navigation-capabilities" />)
       const expected = availability.filter(([name]) => name !== 'sparkplug').reverse()
-        .map(([name, active]) => `${name}: ${name === 'agent' ? 'unavailable' : active ? 'active' : 'inactive'}`)
-      for (const markup of [catalog, device]) {
-        const labels = Array.from(markup.matchAll(/role="img" aria-label="([^"]+)"/g), match => match[1])
-        const titles = Array.from(markup.matchAll(/title="([^"]+)"/g), match => match[1])
-        expect(labels).toEqual(expected)
-        expect(titles).toEqual(expected.filter(label => !label.startsWith('agent:')))
-      }
+        .map(([name, active]) => `${name}: ${active ? 'active' : 'inactive'}`)
+      expectBadgeDescriptions(catalog, expected)
+      expectBadgeDescriptions(device, expected)
     })
   }
 })

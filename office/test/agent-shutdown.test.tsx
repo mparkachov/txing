@@ -118,18 +118,18 @@ test('quad shutdown stays yellow across agent termination and the final device r
     { ...stopping, lifecycle: { state: 'running' } }, stopping, stopped,
   ]) {
     const html = badges(shadow(agent))
-    expect(html).toContain('capability-transition" role="img" aria-label="agent: stopping"')
+    expect(html).toContain('capability-transition" title="agent: stopping"')
     expect(html).toContain('capability-transition" title="simulation: stopping"')
     expect(html).toContain('capability-inactive" title="video: inactive"')
   }
   const terminal = shadow({ phase: 'stopped', terminalRevision: 4, lastSessionId: 'a',
     availabilityWatermarkMs: at })
-  expect(badges(shadow(stopped), terminal)).toContain('capability-transition" role="img" aria-label="agent: stopping"')
+  expect(badges(shadow(stopped), terminal)).toContain('capability-transition" title="agent: stopping"')
   for (const agent of [undefined, { ...stopped, activation: { id: 'old' } },
     { ...stopped, lastShutdown: { ...lastShutdown, runId: 'previous' } },
     { ...stopping, controller: { ...stopping.controller, runActivationId: 'old' } },
     { ...stopping, activation: { id: 'old' } }, { ...stopped, lifecycle: { state: 'error' } }]) {
-    expect(badges(shadow(agent))).not.toContain('capability-transition" role="img" aria-label="agent:')
+    expect(badges(shadow(agent))).not.toContain('capability-transition" title="agent:')
   }
 })
 
